@@ -5,3 +5,4 @@ __pycache__/
 Thumbs.db
 .pytest_cache/
 .auto_compact_state.json
+.auto_compact_worker_*.lock

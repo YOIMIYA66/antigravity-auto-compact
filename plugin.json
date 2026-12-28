@@ -1,8 +1,8 @@
 {
   "name": "auto-compact",
   "displayName": "Auto-Compact",
-  "version": "1.1.0",
-  "description": "Low-risk, 5-gate automatic /compact plugin for Google Antigravity Desktop with fully customizable percentage or token thresholds (empirically calibrated default: 55% / 15-min cooldown / min 12 calls), zero client patching, zero undocumented RPCs, and zero model token injection.",
+  "version": "1.2.0",
+  "description": "Low-risk, 5-gate automatic /compact plugin for Google Antigravity Desktop with wait-for-focus polling, workspace & per-model thresholds, Compact Guard deduplication, macOS 5-gate parity, zero client patching, and zero model token injection.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "YOIMIYA66",
@@ -12,7 +12,7 @@
   "repository": "https://github.com/YOIMIYA66/antigravity-auto-compact",
   "suggestedPrompts": [
     "Show my current Auto-Compact configuration, thresholds, and safety gates",
-    "Customize Auto-Compact trigger threshold to 280K and cooldownSeconds to 900",
-    "Check the latest Auto-Compact trigger/skip log for this conversation"
+    "Run Auto-Compact --doctor to verify safety gates, config layers, and recent conversations",
+    "Customize Auto-Compact trigger threshold to 280K and waitForFocusSeconds to 180"
   ]
 }

@@ -1,31 +1,35 @@
 #!/usr/bin/env python3
-"""Auto-Compact v1.1.0: Low-risk, 5-gate, fully customizable automatic /compact plugin.
+"""Auto-Compact v1.2.0: Low-risk, 5-gate, fully customizable automatic /compact plugin.
 
 Architecture:
 - Uses ONLY official Antigravity lifecycle hooks (`Stop` + `PreInvocation`) and
   strictly read-only local SQLite telemetry (`?mode=ro`, `immutable=1` fallback).
 - Zero client patching, zero undocumented RPCs, zero network calls, zero model
   token injection (`systemMessage: ""` + `metadata.user_markdown`).
-- Fully customizable thresholds (percentage `"55%"` / `55` OR exact tokens `"280K"` /
-  `"0.3M"` / `280000`), persistent user config (`~/.gemini/config/auto-compact.json`
-  survives `git pull`), env overrides, and CLI `--show` / `--set key=value` / `--reset`.
-- Anti-frequency guards: once per compaction cycle + configurable `cooldownSeconds`
-  (default 900s / 15 min) + `minCallsSinceCompact` (default 12 calls) + `maxAutoCompactions`
-  (default 4, set 0 for unlimited).
+- Strict UTF-8 stdin decoding and ASCII-escaped UTF-8 hook JSON stdout so Windows
+  CJK locales (`cp936`) never fail Go `protojson.Unmarshal`.
+- 4-layer config (bundled < workspace `.agents/auto-compact.json` < user persistent
+  `~/.gemini/config/auto-compact.json` < env vars) + per-model `thresholdsByModel`.
+- Deferred wait-for-focus window (`waitForFocusSeconds`, default 180s) with single
+  per-conversation lockfile and dual-plugin Compact Guard deduplication.
 """
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
+import platform
 import re
 import sqlite3
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
+
+VERSION = "1.2.0"
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "enabled": True,
@@ -36,6 +40,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "minCallsSinceCompact": 12,
     "maxAutoCompactions": 4,
     "settleDelaySeconds": 1.5,
+    "waitForFocusSeconds": 180,
+    "focusPollSeconds": 2.0,
     "idleSeconds": 2.5,
     "requireForeground": True,
     "requireTitleMatch": True,
@@ -43,8 +49,10 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "skipSubagents": True,
     "commandText": "/compact ",
     "notifyOnSkip": True,
+    "deduplicateWithCompactGuard": True,
     "dryRun": False,
     "language": "auto",
+    "thresholdsByModel": {},
 }
 
 _LEGACY_KEY_MAP = {
@@ -52,10 +60,71 @@ _LEGACY_KEY_MAP = {
     "resetBelowPct": "resetBelow",
 }
 
+_MODEL_OVERRIDE_KEYS = (
+    "trigger",
+    "resetBelow",
+    "cooldownSeconds",
+    "minCallsSinceCompact",
+    "maxAutoCompactions",
+    "waitForFocusSeconds",
+)
+
+SOFT_SKIP_OUTCOMES = frozenset({
+    "not_foreground",
+    "different_tab",
+    "user_active",
+    "modifier_held",
+    "draft_present",
+    "clipboard_non_text",
+})
+
 DEFAULT_CTX_CAP = 512_000
 COMPACTION_STEP_TYPE = 23
 _CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
 _THRESH_RE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*(%|k|m)?\s*$", re.IGNORECASE)
+_SAFE_LOCK_PREFIX_RE = re.compile(r"[^A-Za-z0-9_-]")
+
+
+# ---------------------------------------------------------------------------
+# Safe UTF-8 / ASCII-safe I/O helpers (Windows cp936 / protojson safe)
+# ---------------------------------------------------------------------------
+
+def _read_stdin_utf8() -> str:
+    buf = getattr(sys.stdin, "buffer", None)
+    if buf is not None:
+        return buf.read().decode("utf-8", errors="replace")
+    return sys.stdin.read()
+
+
+def _write_hook_stdout_json(obj: Any) -> None:
+    """Write strictly ASCII-escaped UTF-8 JSON bytes for Go protojson compatibility."""
+    raw = (json.dumps(obj, ensure_ascii=True) + "\n").encode("utf-8")
+    buf = getattr(sys.stdout, "buffer", None)
+    if buf is not None:
+        buf.write(raw)
+        buf.flush()
+    else:
+        sys.stdout.write(raw.decode("ascii"))
+        sys.stdout.flush()
+
+
+def _write_cli_json(obj: Any) -> None:
+    """Write human-readable JSON safely on Windows cp936 and UTF-8 terminals alike."""
+    text = json.dumps(obj, ensure_ascii=False, indent=2) + "\n"
+    buf = getattr(sys.stdout, "buffer", None)
+    if buf is not None:
+        try:
+            buf.write(text.encode("utf-8"))
+            buf.flush()
+            return
+        except Exception:
+            pass
+    try:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    except UnicodeEncodeError:
+        sys.stdout.write(json.dumps(obj, ensure_ascii=True, indent=2) + "\n")
+        sys.stdout.flush()
 
 
 # ---------------------------------------------------------------------------
@@ -206,17 +275,27 @@ def parse_gen_metadata(blob: bytes) -> Optional[Dict[str, Any]]:
             if cap_fields and isinstance(cap_fields[0], int) and cap_fields[0] >= 16_000:
                 ctx_cap = int(cap_fields[0])
 
+    model_name = ""
+    f21_list = _get_fields(f1, 21) or _get_fields(top, 21)
+    for raw_model in f21_list:
+        if isinstance(raw_model, (bytes, bytearray)):
+            decoded = raw_model.decode("utf-8", errors="ignore").strip()
+            if decoded:
+                model_name = decoded
+                break
+
     return {
         "uncached": uncached,
         "cached": cached,
         "totalInput": total_input,
         "cacheHitPct": (cached / total_input) * 100.0,
         "ctxCap": ctx_cap,
+        "modelName": model_name,
     }
 
 
 # ---------------------------------------------------------------------------
-# 3-layer configuration (bundled defaults < user override file < env vars)
+# 4-layer configuration (bundled < workspace < user override < env vars)
 # ---------------------------------------------------------------------------
 
 def _parse_bool(val: str) -> bool:
@@ -230,19 +309,41 @@ def user_config_path() -> Path:
     return Path.home() / ".gemini" / "config" / "auto-compact.json"
 
 
+def resolve_workspace_dir(payload: Dict[str, Any]) -> Optional[Path]:
+    if not isinstance(payload, dict):
+        return None
+    cwd = payload.get("cwd")
+    if isinstance(cwd, str) and cwd.strip():
+        return Path(cwd.strip())
+    ws_paths = payload.get("workspacePaths")
+    if isinstance(ws_paths, list) and ws_paths:
+        first = ws_paths[0]
+        if isinstance(first, str) and first.strip():
+            return Path(first.strip())
+    return None
+
+
 def _merge_dict_with_legacy(cfg: Dict[str, Any], loaded: Dict[str, Any]) -> None:
     for k, v in loaded.items():
         canonical = _LEGACY_KEY_MAP.get(k, k)
-        if canonical in DEFAULT_CONFIG:
+        if canonical == "thresholdsByModel":
+            if isinstance(v, dict):
+                merged = dict(cfg.get("thresholdsByModel") or {})
+                merged.update(v)
+                cfg["thresholdsByModel"] = merged
+        elif canonical in DEFAULT_CONFIG:
             cfg[canonical] = v
 
 
-def load_config(
+def _load_config_with_sources(
     plugin_root: Optional[Path] = None,
+    workspace_dir: Optional[Path] = None,
     user_cfg_file: Optional[Path] = None,
-) -> Dict[str, Any]:
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     cfg = dict(DEFAULT_CONFIG)
+    cfg["thresholdsByModel"] = {}
 
+    # Layer 1: Plugin bundled config.json
     roots: List[Path] = []
     if plugin_root is not None:
         roots.append(plugin_root)
@@ -252,23 +353,34 @@ def load_config(
             roots.append(Path(env_root))
         roots.append(Path(__file__).resolve().parent.parent)
 
-    seen_files: List[Path] = []
+    bundled_files: List[Path] = []
     for root in roots:
         f = root / "config.json"
-        if f.is_file() and f not in seen_files:
-            seen_files.append(f)
+        if f.is_file() and f not in bundled_files:
+            bundled_files.append(f)
 
+    # Layer 2: Workspace <workspace_dir>/.agents/auto-compact.json
+    ws_file: Optional[Path] = None
+    if workspace_dir is not None:
+        ws_file = Path(workspace_dir) / ".agents" / "auto-compact.json"
+
+    # Layer 3: Persistent user config (PLUGIN_DATA/config.json + ~/.gemini/config/auto-compact.json)
+    plugin_data_file: Optional[Path] = None
     env_data = os.environ.get("PLUGIN_DATA")
     if env_data:
-        df = Path(env_data) / "config.json"
-        if df.is_file():
-            seen_files.append(df)
+        plugin_data_file = Path(env_data) / "config.json"
 
     ufile = user_cfg_file if user_cfg_file is not None else user_config_path()
-    if ufile.is_file():
-        seen_files.append(ufile)
 
-    for cfg_file in seen_files:
+    ordered_files: List[Path] = list(bundled_files)
+    if ws_file is not None and ws_file.is_file():
+        ordered_files.append(ws_file)
+    if plugin_data_file is not None and plugin_data_file.is_file():
+        ordered_files.append(plugin_data_file)
+    if ufile.is_file():
+        ordered_files.append(ufile)
+
+    for cfg_file in ordered_files:
         try:
             loaded = json.loads(cfg_file.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
@@ -276,7 +388,9 @@ def load_config(
         except Exception:
             pass
 
-    # Environment variable overrides
+    # Layer 4: Environment variable overrides
+    active_env_keys: List[str] = []
+
     thresh_envs = {
         "AUTO_COMPACT_TRIGGER": "trigger",
         "AUTO_COMPACT_TRIGGER_PCT": "trigger",
@@ -287,28 +401,33 @@ def load_config(
         raw = os.environ.get(ek)
         if raw is not None and raw.strip() != "":
             cfg[ck] = raw.strip()
+            active_env_keys.append(ek)
 
     int_envs = {
         "AUTO_COMPACT_COOLDOWN_SEC": "cooldownSeconds",
         "AUTO_COMPACT_SOFT_RETRY_SEC": "softSkipRetrySeconds",
         "AUTO_COMPACT_MIN_CALLS": "minCallsSinceCompact",
         "AUTO_COMPACT_MAX_COMPACTIONS": "maxAutoCompactions",
+        "AUTO_COMPACT_WAIT_FOR_FOCUS_SEC": "waitForFocusSeconds",
     }
     for ek, ck in int_envs.items():
         if os.environ.get(ek):
             try:
                 cfg[ck] = int(float(os.environ[ek]))
+                active_env_keys.append(ek)
             except ValueError:
                 pass
 
     float_envs = {
         "AUTO_COMPACT_SETTLE_SEC": "settleDelaySeconds",
+        "AUTO_COMPACT_FOCUS_POLL_SEC": "focusPollSeconds",
         "AUTO_COMPACT_IDLE_SEC": "idleSeconds",
     }
     for ek, ck in float_envs.items():
         if os.environ.get(ek):
             try:
                 cfg[ck] = float(os.environ[ek])
+                active_env_keys.append(ek)
             except ValueError:
                 pass
 
@@ -320,26 +439,119 @@ def load_config(
         "AUTO_COMPACT_STRICT_DRAFT_CHECK": "strictDraftCheck",
         "AUTO_COMPACT_SKIP_SUBAGENTS": "skipSubagents",
         "AUTO_COMPACT_NOTIFY_ON_SKIP": "notifyOnSkip",
+        "AUTO_COMPACT_DEDUPLICATE_COMPACT_GUARD": "deduplicateWithCompactGuard",
     }
     for ek, ck in bool_envs.items():
         if os.environ.get(ek):
             cfg[ck] = _parse_bool(os.environ[ek])
+            active_env_keys.append(ek)
 
     if os.environ.get("AUTO_COMPACT_COMMAND_TEXT"):
         cfg["commandText"] = os.environ["AUTO_COMPACT_COMMAND_TEXT"]
+        active_env_keys.append("AUTO_COMPACT_COMMAND_TEXT")
     if os.environ.get("AUTO_COMPACT_LANG"):
         cfg["language"] = os.environ["AUTO_COMPACT_LANG"].strip().lower()
+        active_env_keys.append("AUTO_COMPACT_LANG")
+    if os.environ.get("AUTO_COMPACT_THRESHOLDS_BY_MODEL"):
+        try:
+            parsed_tbm = json.loads(os.environ["AUTO_COMPACT_THRESHOLDS_BY_MODEL"])
+            if isinstance(parsed_tbm, dict):
+                merged = dict(cfg.get("thresholdsByModel") or {})
+                merged.update(parsed_tbm)
+                cfg["thresholdsByModel"] = merged
+                active_env_keys.append("AUTO_COMPACT_THRESHOLDS_BY_MODEL")
+        except Exception:
+            pass
 
     # Coerce non-threshold scalars cleanly without overriding user's custom thresholds
-    cfg["cooldownSeconds"] = max(0, int(cfg.get("cooldownSeconds", 900)))
-    cfg["softSkipRetrySeconds"] = max(0, int(cfg.get("softSkipRetrySeconds", 90)))
-    cfg["minCallsSinceCompact"] = max(0, int(cfg.get("minCallsSinceCompact", 12)))
-    cfg["maxAutoCompactions"] = max(0, int(cfg.get("maxAutoCompactions", 4)))
+    cfg["cooldownSeconds"] = max(0, int(float(cfg.get("cooldownSeconds", 900))))
+    cfg["softSkipRetrySeconds"] = max(0, int(float(cfg.get("softSkipRetrySeconds", 90))))
+    cfg["minCallsSinceCompact"] = max(0, int(float(cfg.get("minCallsSinceCompact", 12))))
+    cfg["maxAutoCompactions"] = max(0, int(float(cfg.get("maxAutoCompactions", 4))))
     cfg["settleDelaySeconds"] = max(0.3, min(15.0, float(cfg.get("settleDelaySeconds", 1.5))))
+    cfg["waitForFocusSeconds"] = max(0, int(float(cfg.get("waitForFocusSeconds", 180))))
+    cfg["focusPollSeconds"] = max(0.2, min(30.0, float(cfg.get("focusPollSeconds", 2.0))))
     cfg["idleSeconds"] = max(0.3, min(60.0, float(cfg.get("idleSeconds", 2.5))))
+    cfg["deduplicateWithCompactGuard"] = bool(cfg.get("deduplicateWithCompactGuard", True))
     cfg["language"] = str(cfg.get("language", "auto")).strip().lower() or "auto"
+    if not isinstance(cfg.get("thresholdsByModel"), dict):
+        cfg["thresholdsByModel"] = {}
+
+    sources = {
+        "pluginBundled": [str(f) for f in bundled_files],
+        "workspace": {
+            "path": str(ws_file) if ws_file is not None else None,
+            "loaded": bool(ws_file is not None and ws_file.is_file()),
+        },
+        "pluginData": {
+            "path": str(plugin_data_file) if plugin_data_file is not None else None,
+            "loaded": bool(plugin_data_file is not None and plugin_data_file.is_file()),
+        },
+        "userGlobal": {
+            "path": str(ufile),
+            "loaded": ufile.is_file(),
+        },
+        "envOverrides": active_env_keys,
+    }
+    return cfg, sources
+
+
+def load_config(
+    plugin_root: Optional[Path] = None,
+    workspace_dir: Optional[Path] = None,
+    user_cfg_file: Optional[Path] = None,
+) -> Dict[str, Any]:
+    cfg, _sources = _load_config_with_sources(
+        plugin_root=plugin_root,
+        workspace_dir=workspace_dir,
+        user_cfg_file=user_cfg_file,
+    )
     return cfg
 
+
+def resolve_effective_config_for_model(
+    cfg: Dict[str, Any],
+    model_name: Optional[str],
+) -> Dict[str, Any]:
+    """Apply longest case-insensitive substring match from `thresholdsByModel`."""
+    resolved = dict(cfg)
+    if not model_name or not isinstance(cfg.get("thresholdsByModel"), dict):
+        return resolved
+
+    target = str(model_name).strip().lower()
+    if not target:
+        return resolved
+
+    best_len = -1
+    best_override: Optional[Dict[str, Any]] = None
+    for pattern, override in cfg["thresholdsByModel"].items():
+        if not isinstance(pattern, str) or not isinstance(override, dict):
+            continue
+        pat = pattern.strip().lower()
+        if pat and pat in target and len(pat) > best_len:
+            best_len = len(pat)
+            best_override = override
+
+    if not best_override:
+        return resolved
+
+    for raw_k, val in best_override.items():
+        k = _LEGACY_KEY_MAP.get(raw_k, raw_k)
+        if k not in _MODEL_OVERRIDE_KEYS:
+            continue
+        if k in ("cooldownSeconds", "minCallsSinceCompact", "maxAutoCompactions", "waitForFocusSeconds"):
+            try:
+                resolved[k] = max(0, int(float(val)))
+            except (TypeError, ValueError):
+                pass
+        else:
+            resolved[k] = val
+    return resolved
+
+
+# ---------------------------------------------------------------------------
+# Path, state, and single-worker lockfile helpers
+# ---------------------------------------------------------------------------
 
 def resolve_app_data_dir(payload: Dict[str, Any]) -> Path:
     art_dir = payload.get("artifactDirectoryPath")
@@ -366,6 +578,80 @@ def state_file_path(payload: Dict[str, Any], app_data_dir: Path) -> Path:
     if env_data:
         return Path(env_data) / "auto_compact_state.json"
     return app_data_dir / "auto_compact_state.json"
+
+
+def worker_lock_path(state_path: Path, conversation_id: str) -> Path:
+    prefix = _SAFE_LOCK_PREFIX_RE.sub("_", str(conversation_id)[:12])
+    return state_path.parent / f".auto_compact_worker_{prefix}.lock"
+
+
+def is_pid_alive(pid: int) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if sys.platform == "win32":
+        try:
+            from ctypes import wintypes
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            k32.OpenProcess.restype = wintypes.HANDLE
+            k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+            k32.GetExitCodeProcess.restype = wintypes.BOOL
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            k32.CloseHandle.restype = wintypes.BOOL
+
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            ERROR_ACCESS_DENIED = 5
+
+            hproc = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not hproc:
+                return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+            try:
+                exit_code = wintypes.DWORD(0)
+                if k32.GetExitCodeProcess(hproc, ctypes.byref(exit_code)):
+                    return exit_code.value == STILL_ACTIVE
+                return False
+            finally:
+                k32.CloseHandle(hproc)
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def is_worker_lock_active(
+    state_path: Path,
+    conversation_id: str,
+    max_age_seconds: float,
+    *,
+    now: Optional[float] = None,
+    pid_checker: Optional[Callable[[int], bool]] = None,
+) -> bool:
+    lock_path = worker_lock_path(state_path, conversation_id)
+    if not lock_path.is_file():
+        return False
+    now_ts = float(now if now is not None else time.time())
+    checker = pid_checker if pid_checker is not None else is_pid_alive
+    try:
+        data = json.loads(lock_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return False
+        pid = data.get("pid")
+        started_at = float(data.get("startedAt", 0.0))
+        if not isinstance(pid, int) or pid <= 0:
+            return False
+        age = now_ts - started_at
+        if age >= max_age_seconds:
+            return False
+        return bool(checker(pid))
+    except Exception:
+        return False
 
 
 def load_state(path: Path) -> Dict[str, Any]:
@@ -565,7 +851,7 @@ def spawn_trigger_worker(job: Dict[str, Any], worker_script: Optional[Path] = No
     if not script.is_file():
         return False
 
-    cmd = [sys.executable, str(script), "--job-json", json.dumps(job, ensure_ascii=False)]
+    cmd = [sys.executable, str(script), "--job-json", json.dumps(job, ensure_ascii=True)]
     kwargs: Dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
@@ -602,8 +888,12 @@ def evaluate_stop_hook(
     if not isinstance(payload, dict):
         return allow
 
-    cfg = cfg if cfg is not None else load_config()
-    if not cfg.get("enabled", True):
+    base_cfg = (
+        cfg
+        if cfg is not None
+        else load_config(workspace_dir=resolve_workspace_dir(payload))
+    )
+    if not base_cfg.get("enabled", True):
         return allow
 
     if payload.get("terminationReason") != "NO_TOOL_CALL":
@@ -624,12 +914,14 @@ def evaluate_stop_hook(
 
     app_dir = app_data_dir if app_data_dir is not None else resolve_app_data_dir(payload)
     summary = read_summary_info(app_dir, conversation_id)
-    if cfg.get("skipSubagents", True) and summary.get("nestingDepth", 0) > 0:
+    if base_cfg.get("skipSubagents", True) and summary.get("nestingDepth", 0) > 0:
         return allow
 
     metrics = read_conversation_metrics(app_dir, conversation_id)
     if metrics is None:
         return allow
+
+    eff_cfg = resolve_effective_config_for_model(base_cfg, metrics.get("modelName"))
 
     ctx_cap = max(1, int(metrics["ctxCap"]))
     total_input = int(metrics["totalInput"])
@@ -637,8 +929,8 @@ def evaluate_stop_hook(
     compactions = int(metrics["compactionCount"])
     now_ts = float(now if now is not None else time.time())
 
-    trigger_tok = parse_threshold(cfg.get("trigger"), ctx_cap)
-    reset_tok = parse_threshold(cfg.get("resetBelow"), ctx_cap)
+    trigger_tok = parse_threshold(eff_cfg.get("trigger"), ctx_cap)
+    reset_tok = parse_threshold(eff_cfg.get("resetBelow"), ctx_cap)
     if trigger_tok is None:
         return allow
 
@@ -654,8 +946,10 @@ def evaluate_stop_hook(
     ):
         conv_state["triggeredInCycle"] = False
         conv_state["pendingSkipNotice"] = None
+        conv_state["lastOutcome"] = ""
+        conv_state["lastOutcomeAt"] = 0
 
-    max_auto = int(cfg.get("maxAutoCompactions", 4))
+    max_auto = int(eff_cfg.get("maxAutoCompactions", 4))
     if max_auto > 0 and compactions >= max_auto:
         conv_state["compactionCount"] = compactions
         conv_state["handoffLimitReached"] = True
@@ -670,22 +964,35 @@ def evaluate_stop_hook(
         return allow
 
     # Anti-bounce guard: require minimum calls after prior compaction before auto-compacting again
-    min_calls = int(cfg.get("minCallsSinceCompact", 12))
+    min_calls = int(eff_cfg.get("minCallsSinceCompact", 12))
     if compactions > 0 and min_calls > 0 and int(metrics.get("callsSinceCompact", min_calls)) < min_calls:
         return allow
 
-    # Anti-loop guards: once per compaction cycle + configurable cooldown
+    # Anti-loop guards: once per compaction cycle + active lock + configurable cooldown
     if conv_state.get("triggeredInCycle", False):
         return allow
+
+    wait_sec = max(0, int(float(eff_cfg.get("waitForFocusSeconds", 180))))
+    poll_sec = max(0.2, float(eff_cfg.get("focusPollSeconds", 2.0)))
     last_attempt = float(conv_state.get("lastAttemptAt", 0.0))
     last_outcome = str(conv_state.get("lastOutcome", ""))
-    soft_retry = float(cfg.get("softSkipRetrySeconds", 90))
-    effective_cooldown = (
-        min(float(cfg["cooldownSeconds"]), soft_retry)
-        if last_outcome in ("not_foreground", "different_tab", "user_active", "modifier_held", "draft_present")
-        else float(cfg["cooldownSeconds"])
-    )
-    if now_ts - last_attempt < effective_cooldown:
+    last_outcome_at = float(conv_state.get("lastOutcomeAt", 0.0))
+
+    # Prevent spawning duplicate workers while a wait-for-focus worker holds a fresh active lock
+    if last_outcome in SOFT_SKIP_OUTCOMES or wait_sec > 0:
+        max_lock_age = max(60.0, float(wait_sec) + 30.0)
+        if is_worker_lock_active(st_path, conversation_id, max_lock_age, now=now_ts):
+            return allow
+
+    soft_retry = float(eff_cfg.get("softSkipRetrySeconds", 90))
+    if last_outcome in SOFT_SKIP_OUTCOMES:
+        effective_cooldown = min(float(eff_cfg["cooldownSeconds"]), soft_retry)
+        ref_ts = max(last_attempt, last_outcome_at) if last_outcome_at <= now_ts else last_attempt
+    else:
+        effective_cooldown = float(eff_cfg["cooldownSeconds"])
+        ref_ts = last_attempt
+
+    if now_ts - ref_ts < effective_cooldown:
         return allow
 
     conv_state["compactionCount"] = compactions
@@ -705,13 +1012,15 @@ def evaluate_stop_hook(
         "ctxCap": ctx_cap,
         "pct": round(pct, 1),
         "cfg": {
-            "settleDelaySeconds": cfg["settleDelaySeconds"],
-            "idleSeconds": cfg["idleSeconds"],
-            "requireForeground": cfg["requireForeground"],
-            "requireTitleMatch": cfg["requireTitleMatch"],
-            "strictDraftCheck": cfg["strictDraftCheck"],
-            "commandText": cfg["commandText"],
-            "dryRun": cfg["dryRun"],
+            "settleDelaySeconds": eff_cfg["settleDelaySeconds"],
+            "waitForFocusSeconds": wait_sec,
+            "focusPollSeconds": poll_sec,
+            "idleSeconds": eff_cfg["idleSeconds"],
+            "requireForeground": eff_cfg["requireForeground"],
+            "requireTitleMatch": eff_cfg["requireTitleMatch"],
+            "strictDraftCheck": eff_cfg["strictDraftCheck"],
+            "commandText": eff_cfg["commandText"],
+            "dryRun": eff_cfg["dryRun"],
         },
     }
 
@@ -720,10 +1029,18 @@ def evaluate_stop_hook(
     return allow
 
 
+def _load_sibling_compact_guard_conv(state_path: Path, conversation_id: str) -> Dict[str, Any]:
+    cg_path = state_path.parent / ".compact_guard_state.json"
+    cg_all = load_state(cg_path)
+    cg_conv = cg_all.get(conversation_id)
+    return cg_conv if isinstance(cg_conv, dict) else {}
+
+
 def evaluate_pre_hook(
     payload: Dict[str, Any],
     cfg: Optional[Dict[str, Any]] = None,
     app_data_dir: Optional[Path] = None,
+    now: Optional[float] = None,
 ) -> Dict[str, Any]:
     if not isinstance(payload, dict) or payload.get("invocationNum", 0) != 0:
         return {}
@@ -737,7 +1054,11 @@ def evaluate_pre_hook(
     if last_input.lstrip().lower().startswith("/compact"):
         return {}
 
-    cfg = cfg if cfg is not None else load_config()
+    cfg = (
+        cfg
+        if cfg is not None
+        else load_config(workspace_dir=resolve_workspace_dir(payload))
+    )
     app_dir = app_data_dir if app_data_dir is not None else resolve_app_data_dir(payload)
     st_path = state_file_path(payload, app_dir)
     all_state = load_state(st_path)
@@ -746,8 +1067,18 @@ def evaluate_pre_hook(
         return {}
 
     lang = detect_language(str(cfg.get("language", "auto")), last_input)
+    dedup_cg = bool(cfg.get("deduplicateWithCompactGuard", True))
+    cg_conv = _load_sibling_compact_guard_conv(st_path, conversation_id) if dedup_cg else {}
+    now_ts = float(now if now is not None else time.time())
 
     if conv_state.get("handoffLimitReached") and not conv_state.get("handoffNotified"):
+        cg_notified = cg_conv.get("notified")
+        if dedup_cg and isinstance(cg_notified, list) and "handoff" in cg_notified:
+            conv_state["handoffNotified"] = True
+            all_state[conversation_id] = conv_state
+            save_state(st_path, all_state)
+            return {}
+
         metrics = read_conversation_metrics(app_dir, conversation_id) or {}
         ctx_cap = max(1, int(metrics.get("ctxCap", DEFAULT_CTX_CAP)))
         total_in = int(metrics.get("totalInput", 0))
@@ -773,6 +1104,13 @@ def evaluate_pre_hook(
 
     pending = conv_state.get("pendingSkipNotice")
     if cfg.get("notifyOnSkip", True) and isinstance(pending, dict):
+        last_cg_ts = cg_conv.get("lastNotifiedAt")
+        if dedup_cg and isinstance(last_cg_ts, (int, float)) and abs(now_ts - float(last_cg_ts)) <= 5.0:
+            conv_state["pendingSkipNotice"] = None
+            all_state[conversation_id] = conv_state
+            save_state(st_path, all_state)
+            return {}
+
         conv_state["pendingSkipNotice"] = None
         all_state[conversation_id] = conv_state
         save_state(st_path, all_state)
@@ -791,19 +1129,257 @@ def evaluate_pre_hook(
 
 
 # ---------------------------------------------------------------------------
-# User-friendly CLI configurator (--show / --set key=val / --reset)
+# Read-only desktop probe & diagnostic report (--doctor)
+# ---------------------------------------------------------------------------
+
+def probe_live_desktop() -> Dict[str, Any]:
+    """Strictly read-only foreground process/title probe; never sends keys or touches clipboard."""
+    if sys.platform == "win32":
+        try:
+            from ctypes import wintypes
+
+            u32 = ctypes.WinDLL("user32", use_last_error=True)
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+            class LASTINPUTINFO(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+            u32.GetForegroundWindow.argtypes = []
+            u32.GetForegroundWindow.restype = wintypes.HWND
+            u32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+            u32.GetWindowTextLengthW.restype = ctypes.c_int
+            u32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+            u32.GetWindowTextW.restype = ctypes.c_int
+            u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+            u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+            u32.GetLastInputInfo.argtypes = [ctypes.POINTER(LASTINPUTINFO)]
+            u32.GetLastInputInfo.restype = wintypes.BOOL
+
+            k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            k32.OpenProcess.restype = wintypes.HANDLE
+            k32.QueryFullProcessImageNameW.argtypes = [
+                wintypes.HANDLE,
+                wintypes.DWORD,
+                wintypes.LPWSTR,
+                ctypes.POINTER(wintypes.DWORD),
+            ]
+            k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            k32.CloseHandle.restype = wintypes.BOOL
+            k32.GetTickCount.argtypes = []
+            k32.GetTickCount.restype = wintypes.DWORD
+
+            hwnd = int(u32.GetForegroundWindow() or 0)
+            title = ""
+            proc_name = ""
+            if hwnd:
+                length = u32.GetWindowTextLengthW(hwnd)
+                buf = ctypes.create_unicode_buffer(max(1, length + 2))
+                u32.GetWindowTextW(hwnd, buf, length + 1)
+                title = buf.value
+
+                pid = wintypes.DWORD(0)
+                u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if pid.value:
+                    hproc = k32.OpenProcess(0x1000, False, pid.value)
+                    if hproc:
+                        try:
+                            pbuf = ctypes.create_unicode_buffer(1024)
+                            plen = wintypes.DWORD(1024)
+                            if k32.QueryFullProcessImageNameW(hproc, 0, pbuf, ctypes.byref(plen)):
+                                proc_name = Path(pbuf.value).name.lower()
+                        finally:
+                            k32.CloseHandle(hproc)
+
+            lii = LASTINPUTINFO()
+            lii.cbSize = ctypes.sizeof(LASTINPUTINFO)
+            idle_sec: Optional[float] = None
+            if u32.GetLastInputInfo(ctypes.byref(lii)):
+                elapsed_ms = (k32.GetTickCount() - lii.dwTime) & 0xFFFFFFFF
+                idle_sec = round(elapsed_ms / 1000.0, 2)
+
+            return {
+                "supported": True,
+                "processName": proc_name,
+                "windowTitle": title,
+                "isAntigravityForeground": proc_name in ("antigravity.exe", "antigravity"),
+                "idleSeconds": idle_sec,
+            }
+        except Exception as exc:
+            return {"supported": True, "error": str(exc)}
+
+    if sys.platform == "darwin":
+        try:
+            p1 = subprocess.run(
+                [
+                    "osascript",
+                    "-e",
+                    'tell application "System Events" to get name of first application process whose frontmost is true',
+                ],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            app_name = p1.stdout.strip() if p1.returncode == 0 else ""
+            p2 = subprocess.run(
+                [
+                    "osascript",
+                    "-e",
+                    'tell application "System Events" to tell (first application process whose frontmost is true) to get name of front window',
+                ],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            win_title = p2.stdout.strip() if p2.returncode == 0 else ""
+            probe: Dict[str, Any] = {
+                "supported": True,
+                "processName": app_name,
+                "windowTitle": win_title,
+                "isAntigravityForeground": "antigravity" in app_name.lower(),
+            }
+            if p1.returncode != 0:
+                probe["accessibilityHint"] = "Grant Accessibility permission to Antigravity/Terminal in System Settings."
+            return probe
+        except Exception as exc:
+            return {"supported": True, "error": str(exc)}
+
+    return {"supported": False, "reason": "unsupported_os"}
+
+
+def _detect_sibling_compact_guard(plugin_root: Path, app_data_dir: Path) -> bool:
+    candidates = [
+        plugin_root.parent / "antigravity-compact-guard" / "plugin.json",
+        plugin_root.parent / "compact-guard" / "plugin.json",
+        Path.home() / ".gemini" / "config" / "plugins" / "compact-guard" / "plugin.json",
+        Path.home() / ".gemini" / "config" / "plugins" / "antigravity-compact-guard" / "plugin.json",
+    ]
+    if any(p.is_file() for p in candidates):
+        return True
+    brain_dir = app_data_dir / "brain"
+    if brain_dir.is_dir():
+        try:
+            for cg_state in brain_dir.glob("*/scratch/.compact_guard_state.json"):
+                if cg_state.is_file():
+                    return True
+        except Exception:
+            pass
+    return False
+
+
+def _collect_recent_conversations(app_data_dir: Path, limit: int = 8) -> List[Dict[str, Any]]:
+    brain_dir = app_data_dir / "brain"
+    if not brain_dir.is_dir():
+        return []
+    entries: List[Tuple[float, Dict[str, Any]]] = []
+    try:
+        for st_file in brain_dir.glob("*/scratch/.auto_compact_state.json"):
+            try:
+                mtime = st_file.stat().st_mtime
+            except OSError:
+                mtime = 0.0
+            data = load_state(st_file)
+            for cid, conv in data.items():
+                if not isinstance(conv, dict):
+                    continue
+                sort_ts = max(
+                    mtime,
+                    float(conv.get("lastOutcomeAt") or 0.0),
+                    float(conv.get("lastAttemptAt") or 0.0),
+                )
+                entries.append(
+                    (
+                        sort_ts,
+                        {
+                            "cidPrefix": str(cid)[:12],
+                            "lastPct": conv.get("lastPct"),
+                            "compactionCount": int(conv.get("compactionCount", 0)),
+                            "lastOutcome": str(conv.get("lastOutcome", "")),
+                            "triggeredInCycle": bool(conv.get("triggeredInCycle", False)),
+                            "handoffLimitReached": bool(conv.get("handoffLimitReached", False)),
+                        },
+                    )
+                )
+    except Exception:
+        return []
+    entries.sort(key=lambda item: item[0], reverse=True)
+    return [item[1] for item in entries[:limit]]
+
+
+def run_doctor(
+    workspace_dir: Optional[Path] = None,
+    plugin_root: Optional[Path] = None,
+    user_cfg_file: Optional[Path] = None,
+    app_data_dir: Optional[Path] = None,
+    live_probe: bool = True,
+) -> Dict[str, Any]:
+    resolved_plugin_root = plugin_root if plugin_root is not None else Path(__file__).resolve().parent.parent
+    resolved_app_dir = app_data_dir if app_data_dir is not None else (Path.home() / ".gemini" / "antigravity")
+    cfg, sources = _load_config_with_sources(
+        plugin_root=resolved_plugin_root,
+        workspace_dir=workspace_dir,
+        user_cfg_file=user_cfg_file,
+    )
+    resolved_512k = {
+        k: format_threshold_label(cfg[k], parse_threshold(cfg[k], 512_000), 512_000)
+        for k in ("trigger", "resetBelow")
+    }
+    resolved_200k = {
+        k: format_threshold_label(cfg[k], parse_threshold(cfg[k], 200_000), 200_000)
+        for k in ("trigger", "resetBelow")
+    }
+    return {
+        "version": VERSION,
+        "pythonVersion": platform.python_version(),
+        "stdoutEncoding": getattr(sys.stdout, "encoding", None) or "unknown",
+        "platform": sys.platform,
+        "supportedDesktopTrigger": sys.platform in ("win32", "darwin"),
+        "configSources": sources,
+        "effectiveConfig": cfg,
+        "resolvedOn512k": resolved_512k,
+        "resolvedOn200k": resolved_200k,
+        "siblingCompactGuardDetected": _detect_sibling_compact_guard(resolved_plugin_root, resolved_app_dir),
+        "liveDesktopProbe": probe_live_desktop() if live_probe else {"skipped": True},
+        "recentConversations": _collect_recent_conversations(resolved_app_dir, limit=8),
+    }
+
+
+# ---------------------------------------------------------------------------
+# User-friendly CLI configurator (--show / --set key=val / --reset / --doctor)
 # ---------------------------------------------------------------------------
 
 def _coerce_cli_value(key: str, raw: str) -> Any:
     low = raw.strip().lower()
     if low in ("null", "none", "off") and key in ("trigger", "resetBelow"):
         return None
-    if key in ("enabled", "requireForeground", "requireTitleMatch", "strictDraftCheck", "skipSubagents", "notifyOnSkip", "dryRun"):
+    if key in (
+        "enabled",
+        "requireForeground",
+        "requireTitleMatch",
+        "strictDraftCheck",
+        "skipSubagents",
+        "notifyOnSkip",
+        "deduplicateWithCompactGuard",
+        "dryRun",
+    ):
         return _parse_bool(raw)
-    if key in ("cooldownSeconds", "softSkipRetrySeconds", "minCallsSinceCompact", "maxAutoCompactions"):
+    if key in (
+        "cooldownSeconds",
+        "softSkipRetrySeconds",
+        "minCallsSinceCompact",
+        "maxAutoCompactions",
+        "waitForFocusSeconds",
+    ):
         return max(0, int(float(raw)))
-    if key in ("settleDelaySeconds", "idleSeconds"):
+    if key in ("settleDelaySeconds", "focusPollSeconds", "idleSeconds"):
         return float(raw)
+    if key == "thresholdsByModel":
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            raise ValueError("thresholdsByModel must be a JSON object")
+        return parsed
     if key == "language":
         return low
     if key == "commandText":
@@ -813,13 +1389,38 @@ def _coerce_cli_value(key: str, raw: str) -> Any:
     return raw.strip()
 
 
+def _extract_cwd_arg(argv: List[str]) -> Optional[Path]:
+    for i, arg in enumerate(argv):
+        if arg == "--cwd" and i + 1 < len(argv):
+            val = argv[i + 1].strip()
+            if val:
+                return Path(val)
+        elif arg.startswith("--cwd="):
+            val = arg.split("=", 1)[1].strip()
+            if val:
+                return Path(val)
+    return None
+
+
 def run_cli_config(argv: List[str], user_cfg_file: Optional[Path] = None) -> int:
     ufile = user_cfg_file if user_cfg_file is not None else user_config_path()
+    ws_dir = _extract_cwd_arg(argv)
+
+    if "--doctor" in argv:
+        report = run_doctor(workspace_dir=ws_dir, user_cfg_file=ufile)
+        _write_cli_json(report)
+        return 0
 
     if "--reset" in argv:
         if ufile.is_file():
             ufile.unlink()
-        print(json.dumps({"status": "reset", "userConfigPath": str(ufile), "effective": load_config(user_cfg_file=ufile)}, ensure_ascii=False, indent=2))
+        _write_cli_json(
+            {
+                "status": "reset",
+                "userConfigPath": str(ufile),
+                "effective": load_config(workspace_dir=ws_dir, user_cfg_file=ufile),
+            }
+        )
         return 0
 
     if "--set" in argv:
@@ -844,49 +1445,70 @@ def run_cli_config(argv: List[str], user_cfg_file: Optional[Path] = None) -> int
                 if k not in DEFAULT_CONFIG:
                     print(f"Unknown config key '{k}'. Valid keys: {', '.join(DEFAULT_CONFIG.keys())}", file=sys.stderr)
                     return 2
-                coerced = _coerce_cli_value(k, v)
+                try:
+                    coerced = _coerce_cli_value(k, v)
+                except Exception as exc:
+                    print(f"Invalid value for '{k}': {exc}", file=sys.stderr)
+                    return 2
                 existing[k] = coerced
                 updated[k] = coerced
+                i += 2
+            elif argv[i] == "--cwd" and i + 1 < len(argv):
                 i += 2
             else:
                 i += 1
         ufile.parent.mkdir(parents=True, exist_ok=True)
         ufile.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        print(json.dumps({"status": "updated", "userConfigPath": str(ufile), "updated": updated, "effective": load_config(user_cfg_file=ufile)}, ensure_ascii=False, indent=2))
+        _write_cli_json(
+            {
+                "status": "updated",
+                "userConfigPath": str(ufile),
+                "updated": updated,
+                "effective": load_config(workspace_dir=ws_dir, user_cfg_file=ufile),
+            }
+        )
         return 0
 
     if "--show" in argv:
-        cfg = load_config(user_cfg_file=ufile)
+        cfg = load_config(workspace_dir=ws_dir, user_cfg_file=ufile)
         preview_512k = {
             k: format_threshold_label(cfg[k], parse_threshold(cfg[k], 512_000), 512_000)
             for k in ("trigger", "resetBelow")
         }
-        print(json.dumps({
-            "userConfigPath": str(ufile),
-            "userConfigExists": ufile.is_file(),
-            "effective": cfg,
-            "resolvedOn512k": preview_512k,
-        }, ensure_ascii=False, indent=2))
+        preview_200k = {
+            k: format_threshold_label(cfg[k], parse_threshold(cfg[k], 200_000), 200_000)
+            for k in ("trigger", "resetBelow")
+        }
+        _write_cli_json(
+            {
+                "version": VERSION,
+                "userConfigPath": str(ufile),
+                "userConfigExists": ufile.is_file(),
+                "effective": cfg,
+                "resolvedOn512k": preview_512k,
+                "resolvedOn200k": preview_200k,
+            }
+        )
         return 0
 
     return -1
 
 
 def main() -> int:
-    if len(sys.argv) > 1 and any(a in ("--show", "--set", "--reset") for a in sys.argv[1:]):
+    if len(sys.argv) > 1 and any(a in ("--show", "--set", "--reset", "--doctor") for a in sys.argv[1:]):
         return run_cli_config(sys.argv[1:])
     mode = sys.argv[1].strip().lower() if len(sys.argv) > 1 else "stop"
     try:
-        raw = sys.stdin.read()
+        raw = _read_stdin_utf8()
         payload = json.loads(raw) if raw and raw.strip() else {}
         if mode == "pre":
             result = evaluate_pre_hook(payload)
         else:
             result = evaluate_stop_hook(payload)
-        sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+        _write_hook_stdout_json(result)
     except Exception:
         fallback = {"decision": "allow"} if mode != "pre" else {}
-        sys.stdout.write(json.dumps(fallback) + "\n")
+        _write_hook_stdout_json(fallback)
     return 0
 
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Detached 5-gate safe trigger worker for Antigravity Auto-Compact.
+"""Detached 5-gate safe trigger worker for Antigravity Auto-Compact v1.2.0.
 
-Runs briefly (~2-3s) after a Stop hook returns `{"decision": "allow"}` so the
-Antigravity Desktop UI settles into Idle before checking all 5 safety gates:
+Runs after a Stop hook returns `{"decision": "allow"}` so the Antigravity Desktop
+UI settles into Idle, then polls up to `waitForFocusSeconds` (guarded by an atomic
+per-conversation lockfile) checking all 5 safety gates:
   1. Live DB re-check (no new turn started and no compaction already happened)
   2. Foreground window process == Antigravity (never steals focus)
   3. Foreground window title matches expected conversation title (never compacts wrong tab)
@@ -11,7 +12,7 @@ Antigravity Desktop UI settles into Idle before checking all 5 safety gates:
      and never touches non-text clipboard items such as images or files)
 
 Uses Win32 SendInput with KEYEVENTF_UNICODE on Windows so Chinese/CJK IMEs
-never mangle `/compact `, and AppleScript via osascript on macOS.
+never mangle `/compact `, and full 5-gate AppleScript/ioreg/pbpaste on macOS.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -34,8 +35,29 @@ if str(SCRIPT_DIR) not in sys.path:
 import auto_compact as ac  # noqa: E402
 
 
+SOFT_GATE_REASONS = frozenset({
+    "not_foreground",
+    "different_tab",
+    "user_active",
+    "modifier_held",
+    "draft_present",
+    "clipboard_non_text",
+})
+
+_HID_IDLE_RE = re.compile(r'"HIDIdleTime"\s*=\s*(\d+)')
+_MAC_NON_TEXT_HARD_RE = re.compile(
+    r"(?:«class\s*(?:pngf|jpeg|tiff|furl|pdf\s*|bmpf|gif\s*|jp2\s*|icns)»"
+    r"|\b(?:tiff|pngf|jpeg|furl|pdf|pict|picture|file|image)\b)",
+    re.IGNORECASE,
+)
+_MAC_PLAIN_TEXT_RE = re.compile(
+    r"(?:«class\s*(?:utf8|ut16)»|\b(?:unicode text|string|utf8|ut16)\b)",
+    re.IGNORECASE,
+)
+
+
 # ---------------------------------------------------------------------------
-# Pure title-matching helper (unit-tested)
+# Pure title-matching & macOS parsing helpers (unit-tested on all OSes)
 # ---------------------------------------------------------------------------
 
 def _norm_title(s: str) -> str:
@@ -68,6 +90,102 @@ def titles_match(window_title: str, expected_title: str) -> bool:
     if len(wt) >= 16 and len(et) >= 16 and wt[:16] == et[:16]:
         return True
     return False
+
+
+def parse_ioreg_idle_seconds(stdout: str) -> Optional[float]:
+    """Parse macOS `ioreg -c IOHIDSystem` output and return idle time in seconds."""
+    if not stdout:
+        return None
+    m = _HID_IDLE_RE.search(stdout)
+    if not m:
+        return None
+    try:
+        return int(m.group(1)) / 1e9
+    except (TypeError, ValueError):
+        return None
+
+
+def classify_mac_clipboard_info(info_output: str) -> str:
+    """Classify `osascript -e 'clipboard info'` output as 'empty', 'text', or 'non_text'."""
+    text = (info_output or "").strip()
+    if not text:
+        return "empty"
+    if _MAC_NON_TEXT_HARD_RE.search(text):
+        return "non_text"
+    if _MAC_PLAIN_TEXT_RE.search(text):
+        return "text"
+    return "non_text"
+
+
+# ---------------------------------------------------------------------------
+# Atomic per-conversation single-worker lockfile
+# ---------------------------------------------------------------------------
+
+def acquire_worker_lock(
+    lock_path: Path,
+    max_age_seconds: float,
+    *,
+    now_wall: Callable[[], float] = time.time,
+    pid_checker: Optional[Callable[[int], bool]] = None,
+) -> bool:
+    """Atomically acquire per-conversation lockfile, reclaiming stale locks cleanly."""
+    checker = pid_checker if pid_checker is not None else ac.is_pid_alive
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({"pid": os.getpid(), "startedAt": float(now_wall())}).encode("utf-8")
+
+    for _attempt in range(2):
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            try:
+                os.write(fd, payload)
+            finally:
+                os.close(fd)
+            return True
+        except FileExistsError:
+            now_ts = float(now_wall())
+            stale = True
+            try:
+                existing = json.loads(lock_path.read_text(encoding="utf-8"))
+                if isinstance(existing, dict):
+                    existing_pid = existing.get("pid")
+                    started_at = float(existing.get("startedAt", 0.0))
+                    age = now_ts - started_at
+                    if (
+                        isinstance(existing_pid, int)
+                        and existing_pid > 0
+                        and age < max_age_seconds
+                        and checker(existing_pid)
+                    ):
+                        stale = False
+            except Exception:
+                # Corrupt/unreadable lockfile: treat as stale if older than 5s or unparseable
+                stale = True
+
+            if not stale:
+                return False
+
+            try:
+                lock_path.unlink(missing_ok=True)
+            except OSError:
+                return False
+        except OSError:
+            return False
+
+    return False
+
+
+def release_worker_lock(lock_path: Path) -> None:
+    try:
+        if lock_path.is_file():
+            try:
+                existing = json.loads(lock_path.read_text(encoding="utf-8"))
+                if isinstance(existing, dict) and existing.get("pid") not in (None, os.getpid()):
+                    return
+            except Exception:
+                pass
+            lock_path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -149,7 +267,7 @@ if sys.platform == "win32":
     user32.GetLastInputInfo.argtypes = [ctypes.POINTER(LASTINPUTINFO)]
     user32.GetLastInputInfo.restype = wintypes.BOOL
     user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
-    user32.GetAsyncKeyState.restype = wintypes.SHORT
+    user32.GetAsyncKeyState.restype = ctypes.c_short
     user32.OpenClipboard.argtypes = [wintypes.HWND]
     user32.OpenClipboard.restype = wintypes.BOOL
     user32.CloseClipboard.argtypes = []
@@ -392,7 +510,7 @@ if sys.platform == "win32":
 
 
 # ---------------------------------------------------------------------------
-# macOS osascript backend (best-effort; requires Accessibility permission)
+# macOS 5-gate osascript + ioreg + pbpaste backend (requires Accessibility)
 # ---------------------------------------------------------------------------
 
 def _mac_run_osascript(script: str) -> Tuple[int, str]:
@@ -404,6 +522,91 @@ def _mac_run_osascript(script: str) -> Tuple[int, str]:
         check=False,
     )
     return proc.returncode, proc.stdout.strip()
+
+
+def _mac_idle_seconds() -> float:
+    try:
+        proc = subprocess.run(
+            ["ioreg", "-c", "IOHIDSystem"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return 0.0
+        parsed = parse_ioreg_idle_seconds(proc.stdout)
+        return parsed if parsed is not None else 0.0
+    except Exception:
+        return 0.0
+
+
+def _mac_pbpaste() -> Tuple[int, str]:
+    proc = subprocess.run(
+        ["pbpaste"],
+        capture_output=True,
+        text=True,
+        timeout=3,
+        check=False,
+    )
+    return proc.returncode, proc.stdout
+
+
+def _mac_pbcopy(text: str) -> bool:
+    proc = subprocess.run(
+        ["pbcopy"],
+        input=text,
+        capture_output=True,
+        text=True,
+        timeout=3,
+        check=False,
+    )
+    return proc.returncode == 0
+
+
+def _mac_check_composer_empty() -> Tuple[bool, str]:
+    """Focus composer via Cmd+I and non-destructively verify it is empty on macOS."""
+    rc_info, info_out = _mac_run_osascript("clipboard info")
+    if rc_info != 0:
+        return False, "user_active"
+
+    kind = classify_mac_clipboard_info(info_out)
+    if kind == "non_text":
+        return False, "clipboard_non_text"
+
+    saved_text = ""
+    if kind == "text":
+        rc_paste, saved_text = _mac_pbpaste()
+        if rc_paste != 0:
+            return False, "user_active"
+
+    sentinel = f"__AGY_AC_SENTINEL_{os.getpid()}_{int(time.time() * 1000)}__"
+    if not _mac_pbcopy(sentinel):
+        return False, "user_active"
+
+    try:
+        check_script = """
+tell application "System Events"
+  keystroke "i" using command down
+  delay 0.16
+  keystroke "a" using command down
+  delay 0.08
+  keystroke "c" using command down
+  delay 0.14
+end tell
+"""
+        rc_copy, _ = _mac_run_osascript(check_script)
+        if rc_copy != 0:
+            return False, "not_foreground"
+
+        rc_cur, current = _mac_pbpaste()
+        if rc_cur == 0 and current != sentinel and current.strip() != "":
+            # Deselect cleanly without deleting any draft character (Right Arrow)
+            _mac_run_osascript('tell application "System Events" to key code 124')
+            return False, "draft_present"
+        return True, "ok"
+    finally:
+        _mac_pbcopy(saved_text if kind == "text" else "")
 
 
 def execute_macos_gates(job: Dict[str, Any]) -> Tuple[bool, str]:
@@ -422,11 +625,37 @@ def execute_macos_gates(job: Dict[str, Any]) -> Tuple[bool, str]:
         if rc2 != 0 or not titles_match(win_title, job.get("expectedTitle", "")):
             return False, "different_tab"
 
+    if _mac_idle_seconds() < float(cfg.get("idleSeconds", 2.5)):
+        return False, "user_active"
+
     if cfg.get("dryRun", False):
         return False, "dry_run"
 
-    cmd_text = str(cfg.get("commandText", "/compact ")).replace('"', '\\"')
-    send_script = f'''
+    strict_draft = bool(cfg.get("strictDraftCheck", True))
+    if strict_draft:
+        ok, reason = _mac_check_composer_empty()
+        if not ok:
+            return False, reason
+
+    # Re-verify Antigravity is still frontmost right before typing
+    if cfg.get("requireForeground", True):
+        rc_recheck, app_now = _mac_run_osascript(
+            'tell application "System Events" to get name of first application process whose frontmost is true'
+        )
+        if rc_recheck != 0 or "antigravity" not in app_now.lower():
+            return False, "not_foreground"
+
+    cmd_text = str(cfg.get("commandText", "/compact ")).replace("\\", "\\\\").replace('"', '\\"')
+    if strict_draft:
+        send_script = f'''
+tell application "System Events"
+  keystroke "{cmd_text}"
+  delay 0.16
+  key code 36
+end tell
+'''
+    else:
+        send_script = f'''
 tell application "System Events"
   keystroke "i" using command down
   delay 0.16
@@ -440,34 +669,93 @@ end tell
 
 
 # ---------------------------------------------------------------------------
-# Worker entrypoint
+# Worker entrypoint (with single-worker lockfile + wait-for-focus polling)
 # ---------------------------------------------------------------------------
 
-def run_job(job: Dict[str, Any]) -> Tuple[bool, str]:
-    cfg = job.get("cfg", {})
-    settle = float(cfg.get("settleDelaySeconds", 1.5))
-    if settle > 0:
-        time.sleep(settle)
-
-    # Gate 0: Re-verify live DB hasn't already compacted or advanced
-    app_dir = Path(job["appDataDir"])
-    cid = job["conversationId"]
+def _db_matches_expected(app_dir: Path, cid: str, job: Dict[str, Any]) -> bool:
     metrics = ac.read_conversation_metrics(app_dir, cid)
     if metrics is None:
-        return False, "db_changed"
+        return False
     if int(metrics["compactionCount"]) != int(job.get("expectedCompactions", -1)):
-        return False, "db_changed"
+        return False
     if int(metrics["lastGenIdx"]) != int(job.get("expectedGenIdx", -1)):
-        return False, "db_changed"
+        return False
+    return True
 
-    if sys.platform == "win32":
-        return execute_windows_gates(job)
-    if sys.platform == "darwin":
-        return execute_macos_gates(job)
-    return False, "unsupported_os"
+
+def run_job(
+    job: Dict[str, Any],
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    sleeper: Callable[[float], None] = time.sleep,
+    gate_runner: Optional[Callable[[Dict[str, Any]], Tuple[bool, str]]] = None,
+    lock_enabled: bool = True,
+    now_wall: Callable[[], float] = time.time,
+    pid_checker: Optional[Callable[[int], bool]] = None,
+) -> Tuple[bool, str]:
+    cfg = job.get("cfg", {})
+    settle = float(cfg.get("settleDelaySeconds", 1.5))
+    wait_sec = max(0.0, float(cfg.get("waitForFocusSeconds", 0)))
+    poll_sec = max(0.2, float(cfg.get("focusPollSeconds", 2.0)))
+
+    app_dir = Path(job["appDataDir"])
+    cid = job["conversationId"]
+    state_path_str = job.get("statePath")
+    lock_path: Optional[Path] = None
+
+    if lock_enabled and state_path_str and cid:
+        lock_path = ac.worker_lock_path(Path(state_path_str), cid)
+        max_lock_age = max(60.0, wait_sec + 30.0)
+        if not acquire_worker_lock(
+            lock_path,
+            max_lock_age,
+            now_wall=now_wall,
+            pid_checker=pid_checker,
+        ):
+            return False, "already_waiting"
+
+    try:
+        if settle > 0:
+            sleeper(settle)
+
+        if gate_runner is not None:
+            runner: Optional[Callable[[Dict[str, Any]], Tuple[bool, str]]] = gate_runner
+        elif sys.platform == "win32":
+            runner = execute_windows_gates
+        elif sys.platform == "darwin":
+            runner = execute_macos_gates
+        else:
+            runner = None
+
+        deadline = float(clock()) + wait_sec
+        last_reason = "not_foreground"
+
+        while True:
+            # Gate 0: Re-verify live DB hasn't already compacted or advanced
+            if not _db_matches_expected(app_dir, cid, job):
+                return False, "db_changed"
+
+            if runner is None:
+                return False, "unsupported_os"
+
+            ok, reason = runner(job)
+            if ok or reason not in SOFT_GATE_REASONS:
+                return ok, reason
+
+            last_reason = reason
+            remaining = deadline - float(clock())
+            if remaining <= 0:
+                return False, last_reason
+            sleeper(min(poll_sec, remaining))
+    finally:
+        if lock_path is not None:
+            release_worker_lock(lock_path)
 
 
 def record_outcome(job: Dict[str, Any], ok: bool, reason: str) -> None:
+    if reason == "already_waiting":
+        return
+
     st_path = Path(job["statePath"])
     cid = job["conversationId"]
     all_state = ac.load_state(st_path)
@@ -501,7 +789,8 @@ def main() -> int:
     try:
         job = json.loads(args.job_json)
         ok, reason = run_job(job)
-        record_outcome(job, ok, reason)
+        if reason != "already_waiting":
+            record_outcome(job, ok, reason)
     except Exception:
         pass
     return 0

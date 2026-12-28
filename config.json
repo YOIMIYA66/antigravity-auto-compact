@@ -7,6 +7,8 @@
   "minCallsSinceCompact": 12,
   "maxAutoCompactions": 4,
   "settleDelaySeconds": 1.5,
+  "waitForFocusSeconds": 180,
+  "focusPollSeconds": 2.0,
   "idleSeconds": 2.5,
   "requireForeground": true,
   "requireTitleMatch": true,
@@ -14,6 +16,8 @@
   "skipSubagents": true,
   "commandText": "/compact ",
   "notifyOnSkip": true,
+  "deduplicateWithCompactGuard": true,
   "dryRun": false,
-  "language": "auto"
+  "language": "auto",
+  "thresholdsByModel": {}
 }
