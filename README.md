@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="./assets/icon-hero.png" width="128" height="128" alt="Auto-Compact Logo" />
+  <img src="./assets/logo.svg" width="128" height="128" alt="Auto-Compact Logo" />
   <h1>Auto-Compact</h1>
   <p><strong>Low-Risk, Wait-for-Focus, 5-Gate Automatic <code>/compact</code> Plugin for Google Antigravity Desktop</strong></p>
 

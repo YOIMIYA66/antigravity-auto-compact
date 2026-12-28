@@ -1,128 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Auto-Compact Logo">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Auto-Compact Logo">
   <defs>
-    <!-- Outer luminous automation ring gradient (high contrast on light & dark themes) -->
-    <linearGradient id="ringGrad" x1="28" y1="28" x2="228" y2="228" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#8B5CF6"/>
-      <stop offset="50%" stop-color="#38BDF8"/>
-      <stop offset="100%" stop-color="#10B981"/>
-    </linearGradient>
-
-    <!-- Core obsidian glass fill -->
-    <radialGradient id="coreBg" cx="50%" cy="35%" r="65%">
-      <stop offset="0%" stop-color="#1E293B"/>
-      <stop offset="100%" stop-color="#090F1D"/>
-    </radialGradient>
-
-    <!-- Upper glass reflection -->
-    <linearGradient id="topHighlight" x1="128" y1="36" x2="128" y2="126" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.18"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
-    </linearGradient>
-
-    <!-- Orbital auto-cycle arc gradients -->
-    <linearGradient id="arcTop" x1="60" y1="70" x2="196" y2="90" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#A78BFA"/>
+    <linearGradient id="acTop" x1="18" y1="84" x2="104" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7C3AED"/>
+      <stop offset="60%" stop-color="#6366F1"/>
       <stop offset="100%" stop-color="#38BDF8"/>
     </linearGradient>
-    <linearGradient id="arcBot" x1="196" y1="186" x2="60" y2="166" gradientUnits="userSpaceOnUse">
+    <linearGradient id="acBot" x1="110" y1="44" x2="24" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="55%" stop-color="#06B6D4"/>
+      <stop offset="100%" stop-color="#3B82F6"/>
+    </linearGradient>
+    <linearGradient id="acBoltU" x1="48" y1="32" x2="78" y2="66" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+    <linearGradient id="acBoltL" x1="50" y1="62" x2="80" y2="96" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#34D399"/>
-      <stop offset="100%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
     </linearGradient>
-
-    <!-- Center bolt / crystal gradient -->
-    <linearGradient id="boltGrad" x1="112" y1="88" x2="144" y2="168" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#F8FAFC"/>
-      <stop offset="45%" stop-color="#67E8F9"/>
-      <stop offset="100%" stop-color="#34D399"/>
-    </linearGradient>
-
-    <!-- Subtle drop shadow -->
-    <filter id="drop" x="-12%" y="-12%" width="124%" height="128%">
-      <feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#020617" flood-opacity="0.34"/>
-    </filter>
   </defs>
-
-  <!-- Safe ~10% outer margin: badge spans 26..230 -->
-  <g filter="url(#drop)">
-    <!-- Precision rounded octagon / squircle chassis -->
-    <rect
-      x="28" y="28" width="200" height="200" rx="52"
-      fill="url(#coreBg)"
-      stroke="url(#ringGrad)"
-      stroke-width="6.5"
-    />
-
-    <!-- Inner hairline bevel -->
-    <rect
-      x="38" y="38" width="180" height="180" rx="43"
-      fill="none"
-      stroke="#94A3B8"
-      stroke-opacity="0.18"
-      stroke-width="1.5"
-    />
-
-    <!-- Top specular glass curve -->
-    <path
-      d="M80 35 H176 C201 35 221 55 221 80 V106 C190 120 160 126 128 126 C96 126 66 120 35 106 V80 C35 55 55 35 80 35 Z"
-      fill="url(#topHighlight)"
-    />
-  </g>
-
-  <!-- Top orbital auto-cycle arrow (clockwise) -->
-  <path
-    d="M66 106 A66 66 0 0 1 182 88"
-    fill="none"
-    stroke="url(#arcTop)"
-    stroke-width="9"
-    stroke-linecap="round"
-  />
-  <polyline
-    points="170,75 186,90 167,98"
-    fill="none"
-    stroke="#38BDF8"
-    stroke-width="8"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  />
-
-  <!-- Bottom orbital auto-cycle arrow (clockwise) -->
-  <path
-    d="M190 150 A66 66 0 0 1 74 168"
-    fill="none"
-    stroke="url(#arcBot)"
-    stroke-width="9"
-    stroke-linecap="round"
-  />
-  <polyline
-    points="86,181 70,166 89,158"
-    fill="none"
-    stroke="#34D399"
-    stroke-width="8"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  />
-
-  <!-- Inward compression brackets -->
-  <g stroke="#E2E8F0" stroke-opacity="0.88" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round" fill="none">
-    <polyline points="84,112 100,128 84,144"/>
-    <polyline points="172,112 156,128 172,144"/>
-  </g>
-
-  <!-- Central automated trigger bolt -->
-  <polygon
-    points="135,92 109,131 127,131 121,164 147,125 129,125"
-    fill="url(#boltGrad)"
-    stroke="#ECFEFF"
-    stroke-width="2"
-    stroke-linejoin="round"
-  />
-
-  <!-- Five micro safety-gate indicator dots along bottom -->
-  <g transform="translate(128, 206)">
-    <circle cx="-28" cy="0" r="3.2" fill="#8B5CF6"/>
-    <circle cx="-14" cy="0" r="3.2" fill="#6366F1"/>
-    <circle cx="0"   cy="0" r="3.2" fill="#38BDF8"/>
-    <circle cx="14"  cy="0" r="3.2" fill="#2DD4BF"/>
-    <circle cx="28"  cy="0" r="3.2" fill="#10B981"/>
-  </g>
+  <path d="M 14.01 78.33 A 52.00 52.00 0 0 1 98.79 25.36 L 101.36 20.27 L 105.16 41.45 L 85.30 38.10 L 90.10 35.02 A 39.00 39.00 0 0 0 26.51 74.75 A 6.50 6.50 0 0 1 14.01 78.33 Z" fill="url(#acTop)"/>
+  <path d="M 113.99 49.67 A 52.00 52.00 0 0 1 29.21 102.64 L 26.64 107.73 L 22.84 86.55 L 42.70 89.90 L 37.90 92.98 A 39.00 39.00 0 0 0 101.49 53.25 A 6.50 6.50 0 0 1 113.99 49.67 Z" fill="url(#acBot)"/>
+  <path d="M 71 33 L 45 67 L 63 67 L 67 61 Z" fill="url(#acBoltU)"/>
+  <path d="M 67 61 L 83 61 L 57 95 L 61 67 Z" fill="url(#acBoltL)"/>
+  <polygon points="61,67 67,61 63,67" fill="#38BDF8"/>
 </svg>

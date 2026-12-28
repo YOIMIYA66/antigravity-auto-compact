@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="./assets/icon-hero.png" width="128" height="128" alt="Auto-Compact Logo" />
+  <img src="./assets/logo.svg" width="128" height="128" alt="Auto-Compact Logo" />
   <h1>Auto-Compact</h1>
   <p><strong>Google Antigravity 桌面端低风险、失焦等待、五重安全闸门自动 <code>/compact</code> 插件</strong></p>
 
