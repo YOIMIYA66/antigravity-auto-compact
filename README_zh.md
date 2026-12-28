@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="./assets/logo.svg" width="128" height="128" alt="Auto-Compact Logo" />
+  <img src="./assets/icon-hero.png" width="128" height="128" alt="Auto-Compact Logo" />
   <h1>Auto-Compact</h1>
   <p><strong>Google Antigravity 桌面端低风险、失焦等待、五重安全闸门自动 <code>/compact</code> 插件</strong></p>
 
@@ -15,11 +15,11 @@
 
   <p>
     <a href="https://github.com/YOIMIYA66/antigravity-auto-compact/actions/workflows/ci.yml"><img src="https://github.com/YOIMIYA66/antigravity-auto-compact/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-    <img src="https://img.shields.io/badge/模型_Token_注入-0_tokens-10B981?style=flat-square" alt="0 Token 注入" />
-    <img src="https://img.shields.io/badge/改客户端_%2F_未公开_RPC-绝不触碰-38BDF8?style=flat-square" alt="不改客户端" />
-    <img src="https://img.shields.io/badge/平台支持-Windows_%26_macOS_(五重闸门对齐)-8B5CF6?style=flat-square" alt="双平台五重闸门" />
-    <img src="https://img.shields.io/badge/运行依赖-仅_Python_3_标准库-6366F1?style=flat-square" alt="零依赖" />
-    <img src="https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square" alt="MIT License" />
+    <img src="./assets/badges/zh/token-0-tokens.svg" alt="0 Token 注入" />
+    <img src="./assets/badges/zh/rpc.svg" alt="不改客户端" />
+    <img src="./assets/badges/zh/windows-macos.svg" alt="双平台五重闸门" />
+    <img src="./assets/badges/zh/python-3.svg" alt="零依赖" />
+    <img src="./assets/badges/zh/license-mit.svg" alt="MIT License" />
   </p>
 </div>
 

@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="./assets/logo.svg" width="128" height="128" alt="Auto-Compact Logo" />
+  <img src="./assets/icon-hero.png" width="128" height="128" alt="Auto-Compact Logo" />
   <h1>Auto-Compact</h1>
   <p><strong>Low-Risk, Wait-for-Focus, 5-Gate Automatic <code>/compact</code> Plugin for Google Antigravity Desktop</strong></p>
 
@@ -15,11 +15,11 @@
 
   <p>
     <a href="https://github.com/YOIMIYA66/antigravity-auto-compact/actions/workflows/ci.yml"><img src="https://github.com/YOIMIYA66/antigravity-auto-compact/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-    <img src="https://img.shields.io/badge/Model_Token_Injection-0_tokens-10B981?style=flat-square" alt="0 Token Injection" />
-    <img src="https://img.shields.io/badge/Client_Patching_%2F_Undocumented_RPC-None-38BDF8?style=flat-square" alt="No Client Patching" />
-    <img src="https://img.shields.io/badge/Platforms-Windows_%26_macOS_(5--Gate_Parity)-8B5CF6?style=flat-square" alt="Win & macOS Parity" />
-    <img src="https://img.shields.io/badge/Dependencies-Python_3_Stdlib_Only-6366F1?style=flat-square" alt="Zero Dependencies" />
-    <img src="https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square" alt="MIT License" />
+    <img src="./assets/badges/model-token-injection-0-tokens.svg" alt="0 Token Injection" />
+    <img src="./assets/badges/client-patching-undocumented-rpc-none.svg" alt="No Client Patching" />
+    <img src="./assets/badges/platforms-windows-macos-5-gate-parity.svg" alt="Win & macOS Parity" />
+    <img src="./assets/badges/dependencies-python-3-stdlib-only.svg" alt="Zero Dependencies" />
+    <img src="./assets/badges/license-mit.svg" alt="MIT License" />
   </p>
 </div>
 
