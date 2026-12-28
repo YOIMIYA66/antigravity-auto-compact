@@ -1,0 +1,17 @@
+{
+  "enabled": true,
+  "triggerPct": 50,
+  "resetBelowPct": 25,
+  "cooldownSeconds": 600,
+  "maxAutoCompactions": 4,
+  "settleDelaySeconds": 1.5,
+  "idleSeconds": 2.5,
+  "requireForeground": true,
+  "requireTitleMatch": true,
+  "strictDraftCheck": true,
+  "skipSubagents": true,
+  "commandText": "/compact ",
+  "notifyOnSkip": true,
+  "dryRun": false,
+  "language": "auto"
+}

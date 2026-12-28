@@ -1,0 +1,18 @@
+{
+  "name": "auto-compact",
+  "displayName": "Auto-Compact",
+  "version": "1.0.0",
+  "description": "Low-risk, 5-gate automatic /compact plugin for Google Antigravity Desktop: triggers native /compact at your sweet spot only when idle, foreground, tab-matched, and draft-free — zero client patching, zero undocumented RPCs, zero model token injection.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "YOIMIYA66",
+    "url": "https://github.com/YOIMIYA66"
+  },
+  "homepage": "https://github.com/YOIMIYA66/antigravity-auto-compact",
+  "repository": "https://github.com/YOIMIYA66/antigravity-auto-compact",
+  "suggestedPrompts": [
+    "Show my current Auto-Compact safety gates and thresholds",
+    "Explain how Auto-Compact avoids compacting the wrong tab or overwriting drafts",
+    "Check the latest Auto-Compact trigger/skip log for this conversation"
+  ]
+}
