@@ -1,8 +1,8 @@
 {
   "name": "auto-compact",
   "displayName": "Auto-Compact",
-  "version": "1.0.0",
-  "description": "Low-risk, 5-gate automatic /compact plugin for Google Antigravity Desktop: triggers native /compact at your sweet spot only when idle, foreground, tab-matched, and draft-free — zero client patching, zero undocumented RPCs, zero model token injection.",
+  "version": "1.1.0",
+  "description": "Low-risk, 5-gate automatic /compact plugin for Google Antigravity Desktop with fully customizable percentage or token thresholds (empirically calibrated default: 55% / 15-min cooldown / min 12 calls), zero client patching, zero undocumented RPCs, and zero model token injection.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "YOIMIYA66",
@@ -11,8 +11,8 @@
   "homepage": "https://github.com/YOIMIYA66/antigravity-auto-compact",
   "repository": "https://github.com/YOIMIYA66/antigravity-auto-compact",
   "suggestedPrompts": [
-    "Show my current Auto-Compact safety gates and thresholds",
-    "Explain how Auto-Compact avoids compacting the wrong tab or overwriting drafts",
+    "Show my current Auto-Compact configuration, thresholds, and safety gates",
+    "Customize Auto-Compact trigger threshold to 280K and cooldownSeconds to 900",
     "Check the latest Auto-Compact trigger/skip log for this conversation"
   ]
 }

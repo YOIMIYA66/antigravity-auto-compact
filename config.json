@@ -1,8 +1,10 @@
 {
   "enabled": true,
-  "triggerPct": 50,
-  "resetBelowPct": 25,
-  "cooldownSeconds": 600,
+  "trigger": "55%",
+  "resetBelow": "25%",
+  "cooldownSeconds": 900,
+  "softSkipRetrySeconds": 90,
+  "minCallsSinceCompact": 12,
   "maxAutoCompactions": 4,
   "settleDelaySeconds": 1.5,
   "idleSeconds": 2.5,

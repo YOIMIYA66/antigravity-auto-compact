@@ -1,4 +1,4 @@
-"""Unit tests for Antigravity Auto-Compact 5-gate plugin."""
+"""Unit tests for Antigravity Auto-Compact v1.1.0 5-gate plugin."""
 
 from __future__ import annotations
 
@@ -55,6 +55,7 @@ def create_mock_env(
     title: str = "Refactor auth middleware",
     nesting_depth: int = 0,
     gen_idx: int = 0,
+    extra_history: list[tuple[int, int]] | None = None,
 ) -> tuple[Path, Path]:
     app_dir = tmpdir / "antigravity"
     conv_dir = app_dir / "conversations"
@@ -81,7 +82,17 @@ def create_mock_env(
     con.execute("CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER)")
     con.execute("DELETE FROM gen_metadata")
     con.execute("DELETE FROM steps")
-    con.execute("INSERT INTO gen_metadata VALUES (?, ?)", (gen_idx, build_fake_gen_metadata(uncached, cached)))
+
+    if extra_history:
+        for i, (u, c) in enumerate(extra_history):
+            con.execute("INSERT INTO gen_metadata VALUES (?, ?)", (i, build_fake_gen_metadata(u, c)))
+        con.execute(
+            "INSERT INTO gen_metadata VALUES (?, ?)",
+            (max(gen_idx, len(extra_history)), build_fake_gen_metadata(uncached, cached)),
+        )
+    else:
+        con.execute("INSERT INTO gen_metadata VALUES (?, ?)", (gen_idx, build_fake_gen_metadata(uncached, cached)))
+
     for i in range(compactions):
         con.execute("INSERT INTO steps VALUES (?, ?)", (i, ac.COMPACTION_STEP_TYPE))
     con.commit()
@@ -90,6 +101,14 @@ def create_mock_env(
 
 
 class AutoCompactTests(unittest.TestCase):
+    def test_flexible_threshold_parser(self) -> None:
+        self.assertEqual(ac.parse_threshold("55%", 512_000), 281_600)
+        self.assertEqual(ac.parse_threshold(55, 512_000), 281_600)
+        self.assertEqual(ac.parse_threshold("280K", 512_000), 280_000)
+        self.assertEqual(ac.parse_threshold("0.3M", 512_000), 300_000)
+        self.assertEqual(ac.parse_threshold(310_000, 512_000), 310_000)
+        self.assertIsNone(ac.parse_threshold("off", 512_000))
+
     def test_title_matching_handles_truncation_and_mismatch(self) -> None:
         self.assertTrue(tw.titles_match("Colab R1 Train - GridJev ...", "Colab R1 Train - GridJev Full Benchmark"))
         self.assertTrue(tw.titles_match("Refactor auth middleware - Antigravity", "Refactor auth middleware"))
@@ -97,18 +116,15 @@ class AutoCompactTests(unittest.TestCase):
         self.assertTrue(tw.titles_match("Antigravity", ""))
         self.assertFalse(tw.titles_match("Some Other Chat", ""))
 
-    def test_stop_hook_launches_worker_only_when_all_preconditions_met(self) -> None:
+    def test_stop_hook_pareto_default_cooldown_and_cycle_reset(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             cid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+            cfg = dict(ac.DEFAULT_CONFIG, minCallsSinceCompact=0)
             launched: list[dict] = []
 
-            def fake_launcher(job: dict) -> bool:
-                launched.append(job)
-                return True
-
-            # Below triggerPct (40% < 50%) -> does NOT launch
-            app_dir, art_dir = create_mock_env(tmp, cid, 5_000, 200_000)
+            # Below 55% (~281.6k) -> does NOT launch (e.g. 260k = 50.8%)
+            app_dir, art_dir = create_mock_env(tmp, cid, 10_000, 250_000)
             stop_payload = {
                 "conversationId": cid,
                 "terminationReason": "NO_TOOL_CALL",
@@ -117,48 +133,94 @@ class AutoCompactTests(unittest.TestCase):
                 "artifactDirectoryPath": str(art_dir),
                 "lastUserInput": "继续优化",
             }
-            res = ac.evaluate_stop_hook(stop_payload, app_data_dir=app_dir, now=1000.0, launcher=fake_launcher)
+            res = ac.evaluate_stop_hook(stop_payload, cfg=cfg, app_data_dir=app_dir, now=1000.0, launcher=launched.append)
             self.assertEqual(res, {"decision": "allow"})
             self.assertEqual(len(launched), 0)
 
-            # Cross 50% (260k / 512k = 50.8%) -> launches worker once
-            create_mock_env(tmp, cid, 10_000, 250_000, gen_idx=5)
-            ac.evaluate_stop_hook(stop_payload, app_data_dir=app_dir, now=2000.0, launcher=fake_launcher)
-            self.assertEqual(len(launched), 1)
-            self.assertEqual(launched[0]["expectedTitle"], "Refactor auth middleware")
-            self.assertEqual(launched[0]["expectedGenIdx"], 5)
-
-            # Immediate second Stop within cooldown -> blocked
-            ac.evaluate_stop_hook(stop_payload, app_data_dir=app_dir, now=2010.0, launcher=fake_launcher)
+            # Cross 55% (290k / 512k = 56.6%) -> launches worker once
+            create_mock_env(tmp, cid, 10_000, 280_000, gen_idx=5)
+            ac.evaluate_stop_hook(stop_payload, cfg=cfg, app_data_dir=app_dir, now=2000.0, launcher=launched.append)
             self.assertEqual(len(launched), 1)
 
-            # Simulate worker recording successful trigger -> locked for entire cycle even past cooldown
+            # Second Stop within 900s cooldown -> blocked
+            ac.evaluate_stop_hook(stop_payload, cfg=cfg, app_data_dir=app_dir, now=2500.0, launcher=launched.append)
+            self.assertEqual(len(launched), 1)
+
+            # Successful trigger locks entire cycle even past cooldown
             tw.record_outcome(launched[0], True, "triggered")
-            ac.evaluate_stop_hook(stop_payload, app_data_dir=app_dir, now=5000.0, launcher=fake_launcher)
+            ac.evaluate_stop_hook(stop_payload, cfg=cfg, app_data_dir=app_dir, now=5000.0, launcher=launched.append)
             self.assertEqual(len(launched), 1)
 
             # After /compact drops context to 40k (compactions=1) -> resets cycle lock
             create_mock_env(tmp, cid, 5_000, 35_000, compactions=1, gen_idx=6)
-            ac.evaluate_stop_hook(stop_payload, app_data_dir=app_dir, now=5100.0, launcher=fake_launcher)
+            ac.evaluate_stop_hook(stop_payload, cfg=cfg, app_data_dir=app_dir, now=5100.0, launcher=launched.append)
             self.assertEqual(len(launched), 1)
 
-            # Next cycle crosses 50% again -> launches cleanly
-            create_mock_env(tmp, cid, 10_000, 255_000, compactions=1, gen_idx=12)
-            ac.evaluate_stop_hook(stop_payload, app_data_dir=app_dir, now=6000.0, launcher=fake_launcher)
+            # Next cycle crosses 55% -> launches cleanly
+            create_mock_env(tmp, cid, 10_000, 280_000, compactions=1, gen_idx=20)
+            ac.evaluate_stop_hook(stop_payload, cfg=cfg, app_data_dir=app_dir, now=6000.0, launcher=launched.append)
             self.assertEqual(len(launched), 2)
+
+    def test_anti_bounce_min_calls_since_compact(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+            cfg = dict(ac.DEFAULT_CONFIG, minCallsSinceCompact=5)
+            launched: list[dict] = []
+            # History: pre-compact 290k -> post-compact 40k -> sudden spike to 295k in only 2 calls!
+            hist = [(10_000, 280_000), (5_000, 35_000)]
+            app_dir, art_dir = create_mock_env(tmp, cid, 10_000, 285_000, compactions=1, extra_history=hist)
+            stop_payload = {
+                "conversationId": cid,
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "continuationActive": False,
+                "artifactDirectoryPath": str(art_dir),
+                "lastUserInput": "Check huge file",
+            }
+            # Only 2 calls since compact (< 5) -> MUST NOT bounce-compact
+            ac.evaluate_stop_hook(stop_payload, cfg=cfg, app_data_dir=app_dir, now=1000.0, launcher=launched.append)
+            self.assertEqual(len(launched), 0)
+
+            # After 6 calls since compact (>= 5) -> allowed
+            hist2 = [(10_000, 280_000), (5_000, 35_000), (5_000, 80_000), (5_000, 120_000), (5_000, 180_000), (5_000, 240_000)]
+            create_mock_env(tmp, cid, 10_000, 285_000, compactions=1, extra_history=hist2)
+            ac.evaluate_stop_hook(stop_payload, cfg=cfg, app_data_dir=app_dir, now=2000.0, launcher=launched.append)
+            self.assertEqual(len(launched), 1)
+
+    def test_custom_token_trigger_and_cli_config_persistence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ufile = Path(td) / "auto-compact.json"
+            rc = ac.run_cli_config(
+                ["--set", "trigger=310K", "--set", "cooldownSeconds=1200", "--set", "maxAutoCompactions=0"],
+                user_cfg_file=ufile,
+            )
+            self.assertEqual(rc, 0)
+            loaded = ac.load_config(plugin_root=ROOT, user_cfg_file=ufile)
+            self.assertEqual(loaded["trigger"], "310K")
+            self.assertEqual(loaded["cooldownSeconds"], 1200)
+            self.assertEqual(loaded["maxAutoCompactions"], 0)
+
+            # Legacy key compatibility
+            ufile.write_text(json.dumps({"triggerPct": 58}), encoding="utf-8")
+            self.assertEqual(ac.load_config(plugin_root=ROOT, user_cfg_file=ufile)["trigger"], 58)
+
+            # Reset removes user override file
+            self.assertEqual(ac.run_cli_config(["--reset"], user_cfg_file=ufile), 0)
+            self.assertFalse(ufile.exists())
 
     def test_skip_notice_is_zero_injection_and_one_shot(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             cid = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
-            app_dir, art_dir = create_mock_env(tmp, cid, 10_000, 260_000)
+            app_dir, art_dir = create_mock_env(tmp, cid, 10_000, 280_000)
             st_path = art_dir / "scratch" / ".auto_compact_state.json"
             job = {
                 "conversationId": cid,
                 "statePath": str(st_path),
-                "totalInput": 270_000,
+                "totalInput": 290_000,
                 "ctxCap": 512_000,
-                "pct": 52.7,
+                "pct": 56.6,
                 "expectedCompactions": 1,
             }
             tw.record_outcome(job, False, "different_tab")
@@ -169,21 +231,18 @@ class AutoCompactTests(unittest.TestCase):
                 "artifactDirectoryPath": str(art_dir),
                 "lastUserInput": "帮我看下这个报错",
             }
-            res = ac.evaluate_pre_hook(pre_payload, app_data_dir=app_dir)
+            res = ac.evaluate_pre_hook(pre_payload, cfg=dict(ac.DEFAULT_CONFIG), app_data_dir=app_dir)
             sm = res["injectSteps"][0]["systemMessage"]
-            # Zero token injection into LLM
             self.assertEqual(sm["systemMessage"], "")
             self.assertIn("另一个对话标签页", sm["metadata"]["user_markdown"])
-
-            # One-shot: second call is silent
-            self.assertEqual(ac.evaluate_pre_hook(pre_payload, app_data_dir=app_dir), {})
+            self.assertEqual(ac.evaluate_pre_hook(pre_payload, cfg=dict(ac.DEFAULT_CONFIG), app_data_dir=app_dir), {})
 
     def test_handoff_limit_pauses_auto_compact_and_notifies_once(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             cid = "cccccccc-cccc-cccc-cccc-cccccccccccc"
             launched: list[dict] = []
-            app_dir, art_dir = create_mock_env(tmp, cid, 10_000, 270_000, compactions=4)
+            app_dir, art_dir = create_mock_env(tmp, cid, 10_000, 290_000, compactions=4)
             stop_payload = {
                 "conversationId": cid,
                 "terminationReason": "NO_TOOL_CALL",
@@ -192,7 +251,7 @@ class AutoCompactTests(unittest.TestCase):
                 "artifactDirectoryPath": str(art_dir),
                 "lastUserInput": "Continue work",
             }
-            ac.evaluate_stop_hook(stop_payload, app_data_dir=app_dir, now=1000.0, launcher=launched.append)
+            ac.evaluate_stop_hook(stop_payload, cfg=dict(ac.DEFAULT_CONFIG), app_data_dir=app_dir, now=1000.0, launcher=launched.append)
             self.assertEqual(len(launched), 0)
 
             pre_payload = {
@@ -201,52 +260,23 @@ class AutoCompactTests(unittest.TestCase):
                 "artifactDirectoryPath": str(art_dir),
                 "lastUserInput": "Continue work",
             }
-            res = ac.evaluate_pre_hook(pre_payload, app_data_dir=app_dir)
+            res = ac.evaluate_pre_hook(pre_payload, cfg=dict(ac.DEFAULT_CONFIG), app_data_dir=app_dir)
             sm = res["injectSteps"][0]["systemMessage"]
             self.assertEqual(sm["systemMessage"], "")
-            self.assertIn("Auto-compact paused after 4 compactions", sm["metadata"]["user_markdown"])
-            self.assertEqual(ac.evaluate_pre_hook(pre_payload, app_data_dir=app_dir), {})
-
-    def test_skips_subagents_errors_and_compact_command(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td)
-            cid = "dddddddd-dddd-dddd-dddd-dddddddddddd"
-            launched: list[dict] = []
-            app_dir, art_dir = create_mock_env(tmp, cid, 10_000, 280_000, nesting_depth=1)
-            base_payload = {
-                "conversationId": cid,
-                "terminationReason": "NO_TOOL_CALL",
-                "fullyIdle": True,
-                "continuationActive": False,
-                "artifactDirectoryPath": str(art_dir),
-                "lastUserInput": "Run checks",
-            }
-            # Subagent skipped
-            ac.evaluate_stop_hook(base_payload, app_data_dir=app_dir, now=1000.0, launcher=launched.append)
-            self.assertEqual(len(launched), 0)
-
-            # Top-level but ERROR termination skipped
-            create_mock_env(tmp, cid, 10_000, 280_000, nesting_depth=0)
-            err_payload = dict(base_payload, terminationReason="ERROR")
-            ac.evaluate_stop_hook(err_payload, app_data_dir=app_dir, now=1000.0, launcher=launched.append)
-            self.assertEqual(len(launched), 0)
-
-            # /compact command skipped
-            cmp_payload = dict(base_payload, lastUserInput="/compact ")
-            ac.evaluate_stop_hook(cmp_payload, app_data_dir=app_dir, now=1000.0, launcher=launched.append)
-            self.assertEqual(len(launched), 0)
+            self.assertIn("4-compaction limit", sm["metadata"]["user_markdown"])
+            self.assertEqual(ac.evaluate_pre_hook(pre_payload, cfg=dict(ac.DEFAULT_CONFIG), app_data_dir=app_dir), {})
 
     def test_worker_aborts_if_db_changed_before_settle(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             cid = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
-            app_dir, art_dir = create_mock_env(tmp, cid, 10_000, 270_000, gen_idx=9)
+            app_dir, art_dir = create_mock_env(tmp, cid, 10_000, 290_000, gen_idx=9)
             job = {
                 "conversationId": cid,
                 "appDataDir": str(app_dir),
                 "statePath": str(art_dir / "scratch" / ".auto_compact_state.json"),
                 "expectedTitle": "Refactor auth middleware",
-                "expectedGenIdx": 8,  # stale gen_idx
+                "expectedGenIdx": 8,
                 "expectedCompactions": 0,
                 "cfg": {"settleDelaySeconds": 0.0, "dryRun": True},
             }

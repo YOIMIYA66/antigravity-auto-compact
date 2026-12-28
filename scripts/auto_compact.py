@@ -1,20 +1,17 @@
 #!/usr/bin/env python3
-"""Auto-Compact: Low-risk, 5-gate automatic /compact plugin for Google Antigravity Desktop.
+"""Auto-Compact v1.1.0: Low-risk, 5-gate, fully customizable automatic /compact plugin.
 
 Architecture:
 - Uses ONLY official Antigravity lifecycle hooks (`Stop` + `PreInvocation`) and
-  strictly read-only local SQLite telemetry (`?mode=ro` with `immutable=1` fallback).
+  strictly read-only local SQLite telemetry (`?mode=ro`, `immutable=1` fallback).
 - Zero client patching, zero undocumented RPCs, zero network calls, zero model
   token injection (`systemMessage: ""` + `metadata.user_markdown`).
-- On `Stop` (when a turn ends cleanly with `NO_TOOL_CALL` and `fullyIdle=true`),
-  if context >= `triggerPct` and safety preconditions hold, spawns a short-lived
-  detached OS helper (`trigger_worker.py`) and immediately exits with `{"decision": "allow"}`.
-- The detached worker enforces 5 live desktop safety gates before sending `/compact`:
-  1. Turn settled & live DB re-verified (no race with manual /compact or new turn)
-  2. Foreground window is Antigravity Desktop (never steals focus)
-  3. Foreground window title matches this exact conversationId (never compacts wrong tab)
-  4. User idle >= idleSeconds & zero modifier keys/mouse buttons held
-  5. Composer is verified 100% empty without clobbering user clipboard (never destroys drafts)
+- Fully customizable thresholds (percentage `"55%"` / `55` OR exact tokens `"280K"` /
+  `"0.3M"` / `280000`), persistent user config (`~/.gemini/config/auto-compact.json`
+  survives `git pull`), env overrides, and CLI `--show` / `--set key=value` / `--reset`.
+- Anti-frequency guards: once per compaction cycle + configurable `cooldownSeconds`
+  (default 900s / 15 min) + `minCallsSinceCompact` (default 12 calls) + `maxAutoCompactions`
+  (default 4, set 0 for unlimited).
 """
 
 from __future__ import annotations
@@ -32,9 +29,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "enabled": True,
-    "triggerPct": 50,
-    "resetBelowPct": 25,
-    "cooldownSeconds": 600,
+    "trigger": "55%",
+    "resetBelow": "25%",
+    "cooldownSeconds": 900,
+    "softSkipRetrySeconds": 90,
+    "minCallsSinceCompact": 12,
     "maxAutoCompactions": 4,
     "settleDelaySeconds": 1.5,
     "idleSeconds": 2.5,
@@ -48,9 +47,61 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "language": "auto",
 }
 
+_LEGACY_KEY_MAP = {
+    "triggerPct": "trigger",
+    "resetBelowPct": "resetBelow",
+}
+
 DEFAULT_CTX_CAP = 512_000
 COMPACTION_STEP_TYPE = 23
 _CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
+_THRESH_RE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*(%|k|m)?\s*$", re.IGNORECASE)
+
+
+# ---------------------------------------------------------------------------
+# Flexible threshold parsing (% or K/M/raw tokens)
+# ---------------------------------------------------------------------------
+
+def parse_threshold(value: Any, ctx_cap: int) -> Optional[int]:
+    """Resolve percentage or token threshold into absolute tokens, or None if disabled."""
+    if value is None or value is False:
+        return None
+    if isinstance(value, (int, float)):
+        if value <= 0:
+            return None
+        if value <= 100:
+            return max(1, int(round(ctx_cap * (float(value) / 100.0))))
+        return int(round(value))
+
+    text = str(value).strip()
+    if not text or text.lower() in ("off", "none", "null", "false", "0"):
+        return None
+    m = _THRESH_RE.match(text)
+    if not m:
+        return None
+    num = float(m.group(1))
+    unit = (m.group(2) or "").lower()
+    if num <= 0:
+        return None
+    if unit == "%":
+        return max(1, int(round(ctx_cap * (min(num, 100.0) / 100.0))))
+    if unit == "k":
+        return int(round(num * 1_000))
+    if unit == "m":
+        return int(round(num * 1_000_000))
+    if num <= 100:
+        return max(1, int(round(ctx_cap * (num / 100.0))))
+    return int(round(num))
+
+
+def format_threshold_label(raw_value: Any, resolved_tokens: Optional[int], ctx_cap: int) -> str:
+    if resolved_tokens is None:
+        return "off"
+    pct = int(round((resolved_tokens / max(1, ctx_cap)) * 100.0))
+    tok_k = f"{resolved_tokens / 1000.0:.0f}k"
+    if isinstance(raw_value, str) and raw_value.strip().lower().endswith(("k", "m")):
+        return f"{tok_k} ({pct}%)"
+    return f"{pct}% (~{tok_k})"
 
 
 # ---------------------------------------------------------------------------
@@ -165,15 +216,33 @@ def parse_gen_metadata(blob: bytes) -> Optional[Dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
-# Configuration & paths
+# 3-layer configuration (bundled defaults < user override file < env vars)
 # ---------------------------------------------------------------------------
 
 def _parse_bool(val: str) -> bool:
     return val.strip().lower() in ("1", "true", "yes", "on")
 
 
-def load_config(plugin_root: Optional[Path] = None) -> Dict[str, Any]:
+def user_config_path() -> Path:
+    custom = os.environ.get("AUTO_COMPACT_CONFIG")
+    if custom:
+        return Path(custom).expanduser()
+    return Path.home() / ".gemini" / "config" / "auto-compact.json"
+
+
+def _merge_dict_with_legacy(cfg: Dict[str, Any], loaded: Dict[str, Any]) -> None:
+    for k, v in loaded.items():
+        canonical = _LEGACY_KEY_MAP.get(k, k)
+        if canonical in DEFAULT_CONFIG:
+            cfg[canonical] = v
+
+
+def load_config(
+    plugin_root: Optional[Path] = None,
+    user_cfg_file: Optional[Path] = None,
+) -> Dict[str, Any]:
     cfg = dict(DEFAULT_CONFIG)
+
     roots: List[Path] = []
     if plugin_root is not None:
         roots.append(plugin_root)
@@ -182,24 +251,47 @@ def load_config(plugin_root: Optional[Path] = None) -> Dict[str, Any]:
         if env_root:
             roots.append(Path(env_root))
         roots.append(Path(__file__).resolve().parent.parent)
+
+    seen_files: List[Path] = []
+    for root in roots:
+        f = root / "config.json"
+        if f.is_file() and f not in seen_files:
+            seen_files.append(f)
+
     env_data = os.environ.get("PLUGIN_DATA")
     if env_data:
-        roots.append(Path(env_data))
+        df = Path(env_data) / "config.json"
+        if df.is_file():
+            seen_files.append(df)
 
-    for root in roots:
-        cfg_file = root / "config.json"
-        if cfg_file.is_file():
-            try:
-                loaded = json.loads(cfg_file.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    cfg.update(loaded)
-            except Exception:
-                pass
+    ufile = user_cfg_file if user_cfg_file is not None else user_config_path()
+    if ufile.is_file():
+        seen_files.append(ufile)
+
+    for cfg_file in seen_files:
+        try:
+            loaded = json.loads(cfg_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                _merge_dict_with_legacy(cfg, loaded)
+        except Exception:
+            pass
+
+    # Environment variable overrides
+    thresh_envs = {
+        "AUTO_COMPACT_TRIGGER": "trigger",
+        "AUTO_COMPACT_TRIGGER_PCT": "trigger",
+        "AUTO_COMPACT_RESET_BELOW": "resetBelow",
+        "AUTO_COMPACT_RESET_BELOW_PCT": "resetBelow",
+    }
+    for ek, ck in thresh_envs.items():
+        raw = os.environ.get(ek)
+        if raw is not None and raw.strip() != "":
+            cfg[ck] = raw.strip()
 
     int_envs = {
-        "AUTO_COMPACT_TRIGGER_PCT": "triggerPct",
-        "AUTO_COMPACT_RESET_BELOW_PCT": "resetBelowPct",
         "AUTO_COMPACT_COOLDOWN_SEC": "cooldownSeconds",
+        "AUTO_COMPACT_SOFT_RETRY_SEC": "softSkipRetrySeconds",
+        "AUTO_COMPACT_MIN_CALLS": "minCallsSinceCompact",
         "AUTO_COMPACT_MAX_COMPACTIONS": "maxAutoCompactions",
     }
     for ek, ck in int_envs.items():
@@ -226,21 +318,26 @@ def load_config(plugin_root: Optional[Path] = None) -> Dict[str, Any]:
         "AUTO_COMPACT_REQUIRE_FOREGROUND": "requireForeground",
         "AUTO_COMPACT_REQUIRE_TITLE_MATCH": "requireTitleMatch",
         "AUTO_COMPACT_STRICT_DRAFT_CHECK": "strictDraftCheck",
+        "AUTO_COMPACT_SKIP_SUBAGENTS": "skipSubagents",
         "AUTO_COMPACT_NOTIFY_ON_SKIP": "notifyOnSkip",
     }
     for ek, ck in bool_envs.items():
         if os.environ.get(ek):
             cfg[ck] = _parse_bool(os.environ[ek])
 
+    if os.environ.get("AUTO_COMPACT_COMMAND_TEXT"):
+        cfg["commandText"] = os.environ["AUTO_COMPACT_COMMAND_TEXT"]
     if os.environ.get("AUTO_COMPACT_LANG"):
         cfg["language"] = os.environ["AUTO_COMPACT_LANG"].strip().lower()
 
-    cfg["triggerPct"] = max(15, min(92, int(cfg["triggerPct"])))
-    cfg["resetBelowPct"] = max(5, min(cfg["triggerPct"] - 5, int(cfg["resetBelowPct"])))
-    cfg["cooldownSeconds"] = max(30, int(cfg["cooldownSeconds"]))
-    cfg["maxAutoCompactions"] = max(1, int(cfg["maxAutoCompactions"]))
-    cfg["settleDelaySeconds"] = max(0.5, min(10.0, float(cfg["settleDelaySeconds"])))
-    cfg["idleSeconds"] = max(0.5, min(30.0, float(cfg["idleSeconds"])))
+    # Coerce non-threshold scalars cleanly without overriding user's custom thresholds
+    cfg["cooldownSeconds"] = max(0, int(cfg.get("cooldownSeconds", 900)))
+    cfg["softSkipRetrySeconds"] = max(0, int(cfg.get("softSkipRetrySeconds", 90)))
+    cfg["minCallsSinceCompact"] = max(0, int(cfg.get("minCallsSinceCompact", 12)))
+    cfg["maxAutoCompactions"] = max(0, int(cfg.get("maxAutoCompactions", 4)))
+    cfg["settleDelaySeconds"] = max(0.3, min(15.0, float(cfg.get("settleDelaySeconds", 1.5))))
+    cfg["idleSeconds"] = max(0.3, min(60.0, float(cfg.get("idleSeconds", 2.5))))
+    cfg["language"] = str(cfg.get("language", "auto")).strip().lower() or "auto"
     return cfg
 
 
@@ -308,7 +405,6 @@ def _open_readonly_sqlite(db_path: Path) -> Optional[sqlite3.Connection]:
 
 
 def read_summary_info(app_data_dir: Path, conversation_id: str) -> Dict[str, Any]:
-    """Read title and nesting_depth from conversation_summaries.db (read-only)."""
     info = {"title": "", "nestingDepth": 0}
     conn = _open_readonly_sqlite(app_data_dir / "conversation_summaries.db")
     if conn is None:
@@ -332,26 +428,24 @@ def read_summary_info(app_data_dir: Path, conversation_id: str) -> Dict[str, Any
 
 
 def read_conversation_metrics(app_data_dir: Path, conversation_id: str) -> Optional[Dict[str, Any]]:
-    db_path = app_data_dir / "conversations" / f"{conversation_id}.db"
-    conn = _open_readonly_sqlite(db_path)
+    conn = _open_readonly_sqlite(app_data_dir / "conversations" / f"{conversation_id}.db")
     if conn is None:
         return None
     try:
         rows = conn.execute(
-            "SELECT idx, data FROM gen_metadata ORDER BY idx DESC LIMIT 8"
+            "SELECT idx, data FROM gen_metadata ORDER BY idx DESC LIMIT 40"
         ).fetchall()
-        latest: Optional[Dict[str, Any]] = None
-        last_gen_idx = -1
+        parsed_series: List[Tuple[int, Dict[str, Any]]] = []
         for idx, data in rows:
             if isinstance(data, memoryview):
                 data = data.tobytes()
             parsed = parse_gen_metadata(data)
             if parsed is not None:
-                latest = parsed
-                last_gen_idx = int(idx)
-                break
-        if latest is None:
+                parsed_series.append((int(idx), parsed))
+        if not parsed_series:
             return None
+
+        last_gen_idx, latest = parsed_series[0]
 
         compactions = 0
         try:
@@ -364,8 +458,20 @@ def read_conversation_metrics(app_data_dir: Path, conversation_id: str) -> Optio
         except Exception:
             compactions = 0
 
+        # Estimate calls since the most recent compaction drop (for anti-bounce protection)
+        calls_since_compact = len(parsed_series)
+        if compactions > 0 and len(parsed_series) >= 2:
+            # parsed_series is newest -> oldest
+            for i in range(len(parsed_series) - 1):
+                newer_tot = parsed_series[i][1]["totalInput"]
+                older_tot = parsed_series[i + 1][1]["totalInput"]
+                if older_tot >= 100_000 and newer_tot <= older_tot * 0.55 and newer_tot <= 110_000:
+                    calls_since_compact = i + 1
+                    break
+
         latest["compactionCount"] = compactions
         latest["lastGenIdx"] = last_gen_idx
+        latest["callsSinceCompact"] = calls_since_compact
         return latest
     except Exception:
         return None
@@ -424,12 +530,12 @@ def _build_pre_notice(notice_type: str, info: Dict[str, Any], lang: str) -> str:
     if notice_type == "handoff_limit":
         if lang == "zh":
             return (
-                f"**[Auto-Compact] 已达到自动压缩上限（累计 {compactions} 次），已自动暂停自动压缩**\n"
+                f"**[Auto-Compact] 已达到你设定的自动压缩上限（累计 {compactions} 次），已自动暂停自动压缩**\n"
                 f"- 当前上下文：`{used_k} / {cap_k}`（**{pct_i}%**）\n"
                 f"- 连续多次压缩会导致摘要底座膨胀，建议本节点完成后直接 `handoff` 开启新会话。"
             )
         return (
-            f"**[Auto-Compact] Auto-compact paused after {compactions} compactions**\n"
+            f"**[Auto-Compact] Auto-compact paused at your {compactions}-compaction limit**\n"
             f"- Current context: `{used_k} / {cap_k}` (**{pct_i}%**)\n"
             f"- Repeated compactions inflate summary overhead; start a clean `handoff` conversation after this milestone."
         )
@@ -492,7 +598,6 @@ def evaluate_stop_hook(
     now: Optional[float] = None,
     launcher=None,
 ) -> Dict[str, Any]:
-    """Evaluate Stop hook; spawns detached 5-gate trigger worker when eligible."""
     allow = {"decision": "allow"}
     if not isinstance(payload, dict):
         return allow
@@ -501,7 +606,6 @@ def evaluate_stop_hook(
     if not cfg.get("enabled", True):
         return allow
 
-    # Only act when turn completed cleanly and conversation is fully idle
     if payload.get("terminationReason") != "NO_TOOL_CALL":
         return allow
     if payload.get("fullyIdle") is False:
@@ -514,7 +618,6 @@ def evaluate_stop_hook(
         return allow
     conversation_id = conversation_id.strip()
 
-    # Never re-trigger right after user ran /compact
     last_input = str(payload.get("lastUserInput") or "")
     if last_input.lstrip().lower().startswith("/compact"):
         return allow
@@ -529,9 +632,15 @@ def evaluate_stop_hook(
         return allow
 
     ctx_cap = max(1, int(metrics["ctxCap"]))
-    pct = (metrics["totalInput"] / ctx_cap) * 100.0
+    total_input = int(metrics["totalInput"])
+    pct = (total_input / ctx_cap) * 100.0
     compactions = int(metrics["compactionCount"])
     now_ts = float(now if now is not None else time.time())
+
+    trigger_tok = parse_threshold(cfg.get("trigger"), ctx_cap)
+    reset_tok = parse_threshold(cfg.get("resetBelow"), ctx_cap)
+    if trigger_tok is None:
+        return allow
 
     st_path = state_file_path(payload, app_dir)
     all_state = load_state(st_path)
@@ -540,39 +649,45 @@ def evaluate_stop_hook(
         conv_state = {}
 
     last_comp = int(conv_state.get("compactionCount", -1))
-    # Reset cycle flag when compacted or dropped below reset floor
-    if (last_comp >= 0 and compactions != last_comp) or pct < float(cfg["resetBelowPct"]):
+    if (last_comp >= 0 and compactions != last_comp) or (
+        reset_tok is not None and total_input < reset_tok
+    ):
         conv_state["triggeredInCycle"] = False
         conv_state["pendingSkipNotice"] = None
 
-    # Stop auto-compacting once maxAutoCompactions reached (handoff territory)
-    if compactions >= int(cfg["maxAutoCompactions"]):
+    max_auto = int(cfg.get("maxAutoCompactions", 4))
+    if max_auto > 0 and compactions >= max_auto:
         conv_state["compactionCount"] = compactions
         conv_state["handoffLimitReached"] = True
         all_state[conversation_id] = conv_state
         save_state(st_path, all_state)
         return allow
 
-    if pct < float(cfg["triggerPct"]):
+    if total_input < trigger_tok:
         conv_state["compactionCount"] = compactions
         all_state[conversation_id] = conv_state
         save_state(st_path, all_state)
         return allow
 
-    # Anti-loop guards: once per compaction cycle + cooldown timer
+    # Anti-bounce guard: require minimum calls after prior compaction before auto-compacting again
+    min_calls = int(cfg.get("minCallsSinceCompact", 12))
+    if compactions > 0 and min_calls > 0 and int(metrics.get("callsSinceCompact", min_calls)) < min_calls:
+        return allow
+
+    # Anti-loop guards: once per compaction cycle + configurable cooldown
     if conv_state.get("triggeredInCycle", False):
         return allow
     last_attempt = float(conv_state.get("lastAttemptAt", 0.0))
     last_outcome = str(conv_state.get("lastOutcome", ""))
+    soft_retry = float(cfg.get("softSkipRetrySeconds", 90))
     effective_cooldown = (
-        min(float(cfg["cooldownSeconds"]), 60.0)
+        min(float(cfg["cooldownSeconds"]), soft_retry)
         if last_outcome in ("not_foreground", "different_tab", "user_active", "modifier_held", "draft_present")
         else float(cfg["cooldownSeconds"])
     )
     if now_ts - last_attempt < effective_cooldown:
         return allow
 
-    # Record attempt timestamp BEFORE spawning worker to prevent duplicate triggers
     conv_state["compactionCount"] = compactions
     conv_state["lastAttemptAt"] = now_ts
     conv_state["lastPct"] = round(pct, 1)
@@ -586,7 +701,7 @@ def evaluate_stop_hook(
         "expectedTitle": summary.get("title", ""),
         "expectedGenIdx": metrics.get("lastGenIdx", -1),
         "expectedCompactions": compactions,
-        "totalInput": metrics["totalInput"],
+        "totalInput": total_input,
         "ctxCap": ctx_cap,
         "pct": round(pct, 1),
         "cfg": {
@@ -610,7 +725,6 @@ def evaluate_pre_hook(
     cfg: Optional[Dict[str, Any]] = None,
     app_data_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Emit a one-time zero-injection user_markdown card if last auto-compact safely stood down."""
     if not isinstance(payload, dict) or payload.get("invocationNum", 0) != 0:
         return {}
 
@@ -633,7 +747,6 @@ def evaluate_pre_hook(
 
     lang = detect_language(str(cfg.get("language", "auto")), last_input)
 
-    # Handoff ceiling notice (once per conversation)
     if conv_state.get("handoffLimitReached") and not conv_state.get("handoffNotified"):
         metrics = read_conversation_metrics(app_dir, conversation_id) or {}
         ctx_cap = max(1, int(metrics.get("ctxCap", DEFAULT_CTX_CAP)))
@@ -658,7 +771,6 @@ def evaluate_pre_hook(
             ]
         }
 
-    # Skip notice (one-shot transparency notice)
     pending = conv_state.get("pendingSkipNotice")
     if cfg.get("notifyOnSkip", True) and isinstance(pending, dict):
         conv_state["pendingSkipNotice"] = None
@@ -678,7 +790,91 @@ def evaluate_pre_hook(
     return {}
 
 
+# ---------------------------------------------------------------------------
+# User-friendly CLI configurator (--show / --set key=val / --reset)
+# ---------------------------------------------------------------------------
+
+def _coerce_cli_value(key: str, raw: str) -> Any:
+    low = raw.strip().lower()
+    if low in ("null", "none", "off") and key in ("trigger", "resetBelow"):
+        return None
+    if key in ("enabled", "requireForeground", "requireTitleMatch", "strictDraftCheck", "skipSubagents", "notifyOnSkip", "dryRun"):
+        return _parse_bool(raw)
+    if key in ("cooldownSeconds", "softSkipRetrySeconds", "minCallsSinceCompact", "maxAutoCompactions"):
+        return max(0, int(float(raw)))
+    if key in ("settleDelaySeconds", "idleSeconds"):
+        return float(raw)
+    if key == "language":
+        return low
+    if key == "commandText":
+        return raw
+    if raw.strip().isdigit():
+        return int(raw.strip())
+    return raw.strip()
+
+
+def run_cli_config(argv: List[str], user_cfg_file: Optional[Path] = None) -> int:
+    ufile = user_cfg_file if user_cfg_file is not None else user_config_path()
+
+    if "--reset" in argv:
+        if ufile.is_file():
+            ufile.unlink()
+        print(json.dumps({"status": "reset", "userConfigPath": str(ufile), "effective": load_config(user_cfg_file=ufile)}, ensure_ascii=False, indent=2))
+        return 0
+
+    if "--set" in argv:
+        existing: Dict[str, Any] = {}
+        if ufile.is_file():
+            try:
+                existing = json.loads(ufile.read_text(encoding="utf-8"))
+                if not isinstance(existing, dict):
+                    existing = {}
+            except Exception:
+                existing = {}
+        i = 0
+        updated: Dict[str, Any] = {}
+        while i < len(argv):
+            if argv[i] == "--set" and i + 1 < len(argv):
+                pair = argv[i + 1]
+                if "=" not in pair:
+                    print(f"Invalid --set argument (expected key=value): {pair}", file=sys.stderr)
+                    return 2
+                k, v = pair.split("=", 1)
+                k = _LEGACY_KEY_MAP.get(k.strip(), k.strip())
+                if k not in DEFAULT_CONFIG:
+                    print(f"Unknown config key '{k}'. Valid keys: {', '.join(DEFAULT_CONFIG.keys())}", file=sys.stderr)
+                    return 2
+                coerced = _coerce_cli_value(k, v)
+                existing[k] = coerced
+                updated[k] = coerced
+                i += 2
+            else:
+                i += 1
+        ufile.parent.mkdir(parents=True, exist_ok=True)
+        ufile.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps({"status": "updated", "userConfigPath": str(ufile), "updated": updated, "effective": load_config(user_cfg_file=ufile)}, ensure_ascii=False, indent=2))
+        return 0
+
+    if "--show" in argv:
+        cfg = load_config(user_cfg_file=ufile)
+        preview_512k = {
+            k: format_threshold_label(cfg[k], parse_threshold(cfg[k], 512_000), 512_000)
+            for k in ("trigger", "resetBelow")
+        }
+        print(json.dumps({
+            "userConfigPath": str(ufile),
+            "userConfigExists": ufile.is_file(),
+            "effective": cfg,
+            "resolvedOn512k": preview_512k,
+        }, ensure_ascii=False, indent=2))
+        return 0
+
+    return -1
+
+
 def main() -> int:
+    if len(sys.argv) > 1 and any(a in ("--show", "--set", "--reset") for a in sys.argv[1:]):
+        return run_cli_config(sys.argv[1:])
     mode = sys.argv[1].strip().lower() if len(sys.argv) > 1 else "stop"
     try:
         raw = sys.stdin.read()
