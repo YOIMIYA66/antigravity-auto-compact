@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "enabled": True,
@@ -1050,15 +1050,6 @@ def evaluate_pre_hook(
         return {}
     conversation_id = conversation_id.strip()
 
-    last_input = str(payload.get("lastUserInput") or "")
-    if last_input.lstrip().lower().startswith("/compact"):
-        return {}
-
-    cfg = (
-        cfg
-        if cfg is not None
-        else load_config(workspace_dir=resolve_workspace_dir(payload))
-    )
     app_dir = app_data_dir if app_data_dir is not None else resolve_app_data_dir(payload)
     st_path = state_file_path(payload, app_dir)
     all_state = load_state(st_path)
@@ -1066,10 +1057,37 @@ def evaluate_pre_hook(
     if not isinstance(conv_state, dict):
         return {}
 
+    last_input = str(payload.get("lastUserInput") or "")
+    if last_input.lstrip().lower().startswith("/compact"):
+        # User is manually compacting right now; discard any obsolete pre-compact skip notice
+        if conv_state.get("pendingSkipNotice") is not None:
+            conv_state["pendingSkipNotice"] = None
+            all_state[conversation_id] = conv_state
+            save_state(st_path, all_state)
+        return {}
+
+    cfg = (
+        cfg
+        if cfg is not None
+        else load_config(workspace_dir=resolve_workspace_dir(payload))
+    )
+
     lang = detect_language(str(cfg.get("language", "auto")), last_input)
     dedup_cg = bool(cfg.get("deduplicateWithCompactGuard", True))
     cg_conv = _load_sibling_compact_guard_conv(st_path, conversation_id) if dedup_cg else {}
     now_ts = float(now if now is not None else time.time())
+
+    # Always inspect live SQLite so state never lags behind manual /compact or context drops
+    live_metrics = read_conversation_metrics(app_dir, conversation_id)
+    if live_metrics is not None:
+        live_comp = int(live_metrics.get("compactionCount", 0))
+        saved_comp = int(conv_state.get("compactionCount", -1))
+        if saved_comp >= 0 and live_comp != saved_comp:
+            conv_state["compactionCount"] = live_comp
+            conv_state["triggeredInCycle"] = False
+            conv_state["pendingSkipNotice"] = None
+            all_state[conversation_id] = conv_state
+            save_state(st_path, all_state)
 
     if conv_state.get("handoffLimitReached") and not conv_state.get("handoffNotified"):
         cg_notified = cg_conv.get("notified")
@@ -1079,7 +1097,7 @@ def evaluate_pre_hook(
             save_state(st_path, all_state)
             return {}
 
-        metrics = read_conversation_metrics(app_dir, conversation_id) or {}
+        metrics = live_metrics or {}
         ctx_cap = max(1, int(metrics.get("ctxCap", DEFAULT_CTX_CAP)))
         total_in = int(metrics.get("totalInput", 0))
         info = {
@@ -1089,6 +1107,7 @@ def evaluate_pre_hook(
             "compactionCount": int(metrics.get("compactionCount", conv_state.get("compactionCount", 0))),
         }
         conv_state["handoffNotified"] = True
+        conv_state["lastNotifiedAt"] = int(now_ts)
         all_state[conversation_id] = conv_state
         save_state(st_path, all_state)
         return {
@@ -1104,22 +1123,60 @@ def evaluate_pre_hook(
 
     pending = conv_state.get("pendingSkipNotice")
     if cfg.get("notifyOnSkip", True) and isinstance(pending, dict):
+        # Always consume pending notice (either discard if stale/suppressed or emit with live numbers)
+        conv_state["pendingSkipNotice"] = None
+        all_state[conversation_id] = conv_state
+
+        # Suppress if Compact Guard already emitted a card on this turn
         last_cg_ts = cg_conv.get("lastNotifiedAt")
         if dedup_cg and isinstance(last_cg_ts, (int, float)) and abs(now_ts - float(last_cg_ts)) <= 5.0:
-            conv_state["pendingSkipNotice"] = None
-            all_state[conversation_id] = conv_state
             save_state(st_path, all_state)
             return {}
 
-        conv_state["pendingSkipNotice"] = None
-        all_state[conversation_id] = conv_state
+        # Discard stale notices recorded too long ago
+        recorded_at = pending.get("recordedAt")
+        max_stale_sec = max(1800.0, float(cfg.get("cooldownSeconds", 900)) * 2.0)
+        if isinstance(recorded_at, (int, float)) and (now_ts - float(recorded_at)) > max_stale_sec:
+            save_state(st_path, all_state)
+            return {}
+
+        display_info = dict(pending)
+        if live_metrics is not None:
+            live_comp = int(live_metrics.get("compactionCount", 0))
+            live_total = int(live_metrics.get("totalInput", 0))
+            live_cap = max(1, int(live_metrics.get("ctxCap", DEFAULT_CTX_CAP)))
+            live_pct = (live_total / live_cap) * 100.0
+            pending_comp = pending.get("compactionCount")
+
+            # Discard if a compaction occurred since this skip was recorded
+            if isinstance(pending_comp, int) and live_comp != pending_comp:
+                conv_state["compactionCount"] = live_comp
+                conv_state["triggeredInCycle"] = False
+                save_state(st_path, all_state)
+                return {}
+
+            # Discard if live context is no longer above the effective trigger threshold
+            model_name = str(live_metrics.get("modelName") or payload.get("modelName") or "")
+            eff_cfg = resolve_effective_config_for_model(cfg, model_name)
+            trigger_tok = parse_threshold(eff_cfg.get("trigger"), live_cap)
+            if trigger_tok is not None and live_total < trigger_tok:
+                save_state(st_path, all_state)
+                return {}
+
+            # Refresh card display values from live SQLite so numbers are always exact
+            display_info["totalInput"] = live_total
+            display_info["ctxCap"] = live_cap
+            display_info["pct"] = round(live_pct, 1)
+            display_info["compactionCount"] = live_comp
+
+        conv_state["lastNotifiedAt"] = int(now_ts)
         save_state(st_path, all_state)
         return {
             "injectSteps": [
                 {
                     "systemMessage": {
                         "systemMessage": "",
-                        "metadata": {"user_markdown": _build_pre_notice("skip", pending, lang)},
+                        "metadata": {"user_markdown": _build_pre_notice("skip", display_info, lang)},
                     }
                 }
             ]

@@ -763,10 +763,11 @@ def record_outcome(job: Dict[str, Any], ok: bool, reason: str) -> None:
     if not isinstance(conv_state, dict):
         conv_state = {}
 
+    now_i = int(time.time())
     conv_state["lastOutcome"] = reason
-    conv_state["lastOutcomeAt"] = int(time.time())
-    if ok:
-        conv_state["triggeredInCycle"] = True
+    conv_state["lastOutcomeAt"] = now_i
+    if ok or reason == "db_changed":
+        conv_state["triggeredInCycle"] = bool(ok)
         conv_state["pendingSkipNotice"] = None
     else:
         conv_state["triggeredInCycle"] = False
@@ -776,6 +777,7 @@ def record_outcome(job: Dict[str, Any], ok: bool, reason: str) -> None:
             "ctxCap": job.get("ctxCap", ac.DEFAULT_CTX_CAP),
             "pct": job.get("pct", 0.0),
             "compactionCount": job.get("expectedCompactions", 0),
+            "recordedAt": now_i,
         }
 
     all_state[cid] = conv_state

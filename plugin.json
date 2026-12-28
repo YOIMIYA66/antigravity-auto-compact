@@ -1,7 +1,7 @@
 {
   "name": "auto-compact",
   "displayName": "Auto-Compact",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Low-risk, 5-gate automatic /compact plugin for Google Antigravity Desktop with wait-for-focus polling, workspace & per-model thresholds, Compact Guard deduplication, macOS 5-gate parity, zero client patching, and zero model token injection.",
   "logo": "assets/logo.svg",
   "author": {

@@ -259,7 +259,7 @@ class AutoCompactTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             cid = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
-            app_dir, art_dir = create_mock_env(tmp, cid, 10_000, 280_000)
+            app_dir, art_dir = create_mock_env(tmp, cid, 10_000, 280_000, compactions=1)
             st_path = art_dir / "scratch" / ".auto_compact_state.json"
             job = {
                 "conversationId": cid,
@@ -283,12 +283,96 @@ class AutoCompactTests(unittest.TestCase):
             self.assertIn("另一个对话标签页", sm["metadata"]["user_markdown"])
             self.assertEqual(ac.evaluate_pre_hook(pre_payload, cfg=dict(ac.DEFAULT_CONFIG), app_data_dir=app_dir), {})
 
+    def test_stale_skip_notice_cleared_on_compact_and_refreshed_from_live_db(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+            cfg = dict(ac.DEFAULT_CONFIG)
+
+            # 1) Pre-compaction stale notice (338.9k, compactionCount=1) discarded after compactionCount->2
+            app_dir, art_dir = create_mock_env(tmp, cid, 7_000, 240_000, compactions=2)
+            st_path = art_dir / "scratch" / ".auto_compact_state.json"
+            tw.record_outcome(
+                {
+                    "conversationId": cid,
+                    "statePath": str(st_path),
+                    "totalInput": 338_898,
+                    "ctxCap": 512_000,
+                    "pct": 66.2,
+                    "expectedCompactions": 1,
+                },
+                False,
+                "not_foreground",
+            )
+            pre_payload = {
+                "conversationId": cid,
+                "invocationNum": 0,
+                "artifactDirectoryPath": str(art_dir),
+                "lastUserInput": "继续",
+            }
+            self.assertEqual(ac.evaluate_pre_hook(pre_payload, cfg=cfg, app_data_dir=app_dir), {})
+            self.assertIsNone(ac.load_state(st_path)[cid]["pendingSkipNotice"])
+
+            # 2) Manual /compact user input clears pendingSkipNotice immediately
+            create_mock_env(tmp, cid, 10_000, 290_000, compactions=2)
+            tw.record_outcome(
+                {
+                    "conversationId": cid,
+                    "statePath": str(st_path),
+                    "totalInput": 300_000,
+                    "ctxCap": 512_000,
+                    "pct": 58.6,
+                    "expectedCompactions": 2,
+                },
+                False,
+                "not_foreground",
+            )
+            self.assertEqual(
+                ac.evaluate_pre_hook(dict(pre_payload, lastUserInput="/compact next"), cfg=cfg, app_data_dir=app_dir),
+                {},
+            )
+            self.assertIsNone(ac.load_state(st_path)[cid]["pendingSkipNotice"])
+
+            # 3) Same-cycle notice refreshes displayed token count from live SQLite (312.5k, not stale 290k)
+            create_mock_env(tmp, cid, 12_500, 300_000, compactions=2)
+            tw.record_outcome(
+                {
+                    "conversationId": cid,
+                    "statePath": str(st_path),
+                    "totalInput": 290_000,
+                    "ctxCap": 512_000,
+                    "pct": 56.6,
+                    "expectedCompactions": 2,
+                },
+                False,
+                "not_foreground",
+            )
+            res = ac.evaluate_pre_hook(pre_payload, cfg=cfg, app_data_dir=app_dir)
+            md = res["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertIn("312.5k / 512k", md)
+            self.assertIn("61%", md)
+
+            # 4) db_changed outcome does not queue a noisy skip notice
+            tw.record_outcome(
+                {
+                    "conversationId": cid,
+                    "statePath": str(st_path),
+                    "totalInput": 312_500,
+                    "ctxCap": 512_000,
+                    "pct": 61.0,
+                    "expectedCompactions": 2,
+                },
+                False,
+                "db_changed",
+            )
+            self.assertIsNone(ac.load_state(st_path)[cid]["pendingSkipNotice"])
+
     def test_windows_cp936_subprocess_utf8_and_ascii_safe_hook_output(self) -> None:
         """Regression test for Windows CJK cp936 / Go protojson invalid UTF-8 crash."""
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             cid = "12345678-1234-1234-1234-1234567890ab"
-            _app_dir, art_dir = create_mock_env(tmp, cid, 10_000, 280_000)
+            _app_dir, art_dir = create_mock_env(tmp, cid, 10_000, 280_000, compactions=1)
             st_path = art_dir / "scratch" / ".auto_compact_state.json"
             tw.record_outcome(
                 {
@@ -393,7 +477,7 @@ class AutoCompactTests(unittest.TestCase):
                     "totalInput": 290_000,
                     "ctxCap": 512_000,
                     "pct": 56.6,
-                    "expectedCompactions": 1,
+                    "expectedCompactions": 4,
                 },
                 False,
                 "not_foreground",
@@ -411,7 +495,7 @@ class AutoCompactTests(unittest.TestCase):
                     "totalInput": 290_000,
                     "ctxCap": 512_000,
                     "pct": 56.6,
-                    "expectedCompactions": 1,
+                    "expectedCompactions": 4,
                 },
                 False,
                 "not_foreground",
@@ -799,7 +883,7 @@ class AutoCompactTests(unittest.TestCase):
                 app_data_dir=app_dir,
                 live_probe=False,
             )
-            self.assertEqual(report["version"], "1.2.0")
+            self.assertEqual(report["version"], ac.VERSION)
             self.assertTrue(report["configSources"]["workspace"]["loaded"])
             self.assertEqual(report["effectiveConfig"]["trigger"], "50%")
             self.assertIn("trigger", report["resolvedOn512k"])
@@ -836,7 +920,7 @@ class AutoCompactTests(unittest.TestCase):
                 "recentConversations",
             ):
                 self.assertIn(key, cli_report)
-            self.assertEqual(cli_report["version"], "1.2.0")
+            self.assertEqual(cli_report["version"], "1.2.1")
 
     def test_cli_fail_open_on_malformed_stdin(self) -> None:
         for mode, expected in (("stop", {"decision": "allow"}), ("pre", {})):
