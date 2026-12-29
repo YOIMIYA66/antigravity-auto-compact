@@ -6,7 +6,8 @@
   <p>
     <a href="./README_zh.md">中文文档</a> ·
     <a href="#architecture">Architecture</a> ·
-    <a href="#visual-settings-panel-mcp-app--v140">Visual Settings</a> ·
+    <a href="#visual-settings-panel-mcp-app--v150">Visual Settings</a> ·
+    <a href="#account-switch-cold-read-guard">Switch Guard</a> ·
     <a href="#empirical-defaults-512k-replay">Empirical Defaults</a> ·
     <a href="#the-5-safety-gates">5 Safety Gates</a> ·
     <a href="#auto-compact-vs-compact-guard">Plugin Matrix</a> ·
@@ -30,12 +31,13 @@
 
 Google Antigravity Desktop's built-in auto-compaction only fires near **`~495k–512k` (`~97%`)**, and desktop App hooks currently cannot invoke `/compact` natively inside the executor loop.
 
-**Auto-Compact v1.4** bridges that gap using the **lowest-risk local architecture possible**:
+**Auto-Compact v1.5** bridges that gap using the **lowest-risk local architecture possible**:
 1. **Zero client binary patching, zero Electron DOM injection, zero undocumented internal RPCs, zero network calls.**
 2. **Official `Stop` + `PreInvocation` lifecycle hooks** read local SQLite strictly read-only (`?mode=ro`).
 3. **Persistent Multi-Conversation Background Queue (`backgroundQueue: true`, `backgroundWaitSeconds: 1800`)**: send a prompt in Conversation A, switch to Conversation B or C for 5–20 minutes, and come back later — a single lightweight shared watcher tracks all queued conversations without stealing focus or touching your clipboard, auto-prunes stale entries if SQLite advances or you send a new message, and compacts each queued conversation cleanly the instant you switch back to its tab and pause `idleSeconds`.
 4. **Full 5-gate parity on both Windows and macOS** before sending Antigravity's official **`Ctrl/Cmd+I` → `/compact ` → `Enter`** sequence — identical to typing `/compact` by hand.
 5. **Customizable Notice Styles (`card` / `compact` / `detailed` / `off`) + Optional Native Desktop Toast (`desktopToast`)**: crisp 2-line native GitHub Alert Callout cards (`> [!NOTE]` / `> [!IMPORTANT]`) with a 10-segment visual progress bar (`▰`/`▱`), zero model token injection (`0` tokens), and optional OS toast notifications.
+6. **Account-Switch Cold-Read Guard (`accountSwitchGuard`, default `"guard"`)**: zero-privacy local `language_server.log` tail detection with a 3-tier `PreInvocation` strategy that protects you from high-cost `0%` KV-cache cold reads after switching Google accounts.
 
 > Pairs seamlessly with our 100% zero-automation reminder plugin **[Compact Guard](https://github.com/YOIMIYA66/antigravity-compact-guard)** (`48%` early heads-up → `55%` safe auto-compact → `62%` redline fallback, with automatic cross-plugin card deduplication!).
 
@@ -46,27 +48,43 @@ Google Antigravity Desktop's built-in auto-compaction only fires near **`~495k�
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/architecture-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="./assets/architecture-light.svg" />
-  <img src="./assets/architecture-light.svg" alt="Auto-Compact v1.3 Background Queue and 5-Gate Pipeline" width="100%" />
+  <img src="./assets/architecture-light.svg" alt="Auto-Compact v1.5 Background Queue and 5-Gate Pipeline" width="100%" />
 </picture>
 
 ---
 
-## Visual Settings Panel (MCP App) — v1.4.0
+## Visual Settings Panel (MCP App) — v1.5.0
 
-Auto-Compact v1.4.0 ships a zero-external-dependency **Antigravity MCP App** visual settings panel. Open it from:
+Auto-Compact v1.5.0 ships a zero-external-dependency **Antigravity MCP App** visual settings panel. Open it from:
 1. **Left Sidebar → Plugins** (full-page `global` entrypoint),
 2. **Side Panel `+` menu → Overview → Plugins** (`aux_pane` entrypoint), or
 3. The plugin detail page's **Suggested Prompts** chip (**Open Auto-Compact visual settings panel**).
 
 Everything is configurable in one place:
-- Master `enabled` switch, `dryRun` simulation, 4 `noticeStyle` cards (`card` / `compact` / `detailed` / `off`) with **live preview**, `desktopToast` with a one-click **Send Test Toast** button, and a bilingual `中文 / English` UI.
+- Master `enabled` switch, `dryRun` simulation, 4 `noticeStyle` cards (`card` / `compact` / `detailed` / `off`) with **live preview** (toggle between safety-gate skip previews and account-switch cold-read previews), `desktopToast` with a one-click **Send Test Toast** button, and a bilingual `中文 / English` UI.
 - Multi-conversation `backgroundQueue`, `backgroundWaitSeconds` presets, and a **live queue panel** to remove or clear queued conversations.
 - Trigger/reset thresholds with live resolved token badges (`≈ 282K / 512K`), cooldowns, and all 5 safety gates.
-- Editable per-model `thresholdsByModel` rules and live `--doctor` diagnostics (desktop probe, config layers, sibling Compact Guard detection, recent conversations).
+- Account-switch cold-read guard controls (`guard` / `advise` / `off`, threshold `40%`, dimmed threshold block with an explanatory note when off) and editable per-model `thresholdsByModel` rules (including per-model `accountSwitchThreshold`).
+- Live `--doctor` diagnostics: desktop probe, Switch Guard Mode with resolved 512K threshold, config layers, sibling Compact Guard detection, and recent conversations showing live `cacheHitPct` and switch-action telemetry (`guard_blocked` / `advised` / `deduped_by_sibling` / `manual_compact`).
 
 The panel runs as a local stdio MCP server (`mcp_config.json` → `scripts/mcp_launcher.mjs` → `scripts/settings_mcp.py`; Python 3 stdlib only, Node.js built-ins only). App-only tools (`get_settings`, `save_settings`, `reset_settings`, `test_toast`, `manage_queue`) declare `_meta.ui.visibility: ["app"]`, so they stay hidden from the model inside the Antigravity App. The UI is a single self-contained HTML file (`assets/settings-ui.html`) with zero external scripts, fonts, or CDN links.
 
 **Zero-MCP option**: hooks and the trigger worker are 100% unchanged and never depend on the MCP server. If you prefer zero extra MCP processes, run `agy mcp disable auto-compact_settings` — every hook feature keeps working, and CLI `--set` / `--doctor` remain available.
+
+---
+
+## Account-Switch Cold-Read Guard
+
+Switching Google accounts resets the KV cache to `0%`, making the first turn a high-cost cold read. Auto-Compact detects this locally with **zero privacy impact**: it only tail-reads non-sensitive `[auth-login] ... done` timestamps from `language_server.log` (no credentials, no PII, no network) and compares them with the conversation's last LLM call timestamp in read-only SQLite.
+
+In `PreInvocation`, the guard applies a **3-tier strategy**:
+- **`< 40%`**: allow through and inject a zero-token advisory card (continuing directly is cheapest).
+- **`40%–55%`**: `guard` mode performs a one-shot soft-block before burning quota (resend once to proceed); `advise` mode shows a non-blocking advisory card only.
+- **`>= 55%` or `>= 4` compactions**: handoff-tier soft-block advising a fresh chat or `/compact`.
+
+`/compact` input is always exempt and marks the pending switch as handled. Any model rule in `thresholdsByModel` can override `accountSwitchThreshold` (e.g. `{"claude":{"accountSwitchThreshold":"30%"}}`). After a language-server restart or log rotation, the last switch timestamp survives via a **72h cache** (`~/.gemini/antigravity/.agy_last_account_switch.json`). Coordination with Compact Guard is **race-free** via an atomic `O_EXCL` claim file per conversation/switch timestamp, so only one plugin emits the card.
+
+Live `cacheHitPct` and switch telemetry (`guard_blocked`, `advised`, `deduped_by_sibling`, `manual_compact`) are surfaced per conversation in `--doctor` and the Visual Settings Panel.
 
 ---
 
@@ -155,12 +173,12 @@ Settings resolve in order (highest priority wins):
 3. **Workspace config** (`<repo>/.agents/auto-compact.json` — shareable per-project overrides)
 4. **Bundled empirical defaults** (`config.json`)
 
-Per-model overrides in `thresholdsByModel` apply on top using longest case-insensitive substring match against the active model name (supports `trigger`, `resetBelow`, `cooldownSeconds`, `minCallsSinceCompact`, `maxAutoCompactions`, `waitForFocusSeconds`, and `backgroundWaitSeconds`).
+Per-model overrides in `thresholdsByModel` apply on top using longest case-insensitive substring match against the active model name (supports `trigger`, `resetBelow`, `accountSwitchThreshold`, `cooldownSeconds`, `minCallsSinceCompact`, `maxAutoCompactions`, `waitForFocusSeconds`, and `backgroundWaitSeconds`).
 
 ### One-Command CLI Customization & Diagnostics
 
 ```bash
-# Run full diagnostics (config layers, shared background queue status, live probe, recent outcomes)
+# Run full diagnostics (config layers, shared background queue status, live probe, cacheHitPct & account-switch telemetry)
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --doctor
 
 # View effective config and resolved token counts on 512K

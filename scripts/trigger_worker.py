@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Detached 5-gate safe trigger worker & shared background queue watcher for Antigravity Auto-Compact v1.3.0.
+"""Detached 5-gate safe trigger worker & shared background queue watcher for Antigravity Auto-Compact v1.5.0.
 
 Runs after a Stop hook returns `{"decision": "allow"}` so the Antigravity Desktop
 UI settles into Idle. Supports two modes:
@@ -68,13 +68,21 @@ _MAC_PLAIN_TEXT_RE = re.compile(
 # Pure title-matching & macOS parsing helpers (unit-tested on all OSes)
 # ---------------------------------------------------------------------------
 
+_TRUNC_ANTIGRAVITY_SUFFIX_RE = re.compile(
+    r"\s+[-—|]\s+antig(?:r(?:a(?:v(?:i(?:t(?:y)?)?)?)?)?)?$"
+)
+
+
 def _norm_title(s: str) -> str:
     s = (s or "").strip().lower()
-    # Strip trailing Antigravity app suffix or ellipsis truncation
+    # Strip trailing ellipsis / whitespace truncation first
+    s = s.rstrip(".… ").strip()
+    # Strip full Antigravity app suffix
     for suffix in (" - antigravity", " — antigravity", " | antigravity"):
         if s.endswith(suffix):
             s = s[: -len(suffix)].strip()
-    s = s.rstrip(".… ").strip()
+    # Strip truncated Antigravity app suffix (e.g. " - Antig...")
+    s = _TRUNC_ANTIGRAVITY_SUFFIX_RE.sub("", s).strip()
     s = re.sub(r"\s+", " ", s)
     return s
 
@@ -89,6 +97,12 @@ def titles_match(window_title: str, expected_title: str) -> bool:
     if not wt:
         return False
     if wt == et:
+        return True
+    # Separator-delimited prefix match works for any title length (including CJK/short titles)
+    seps = (" - ", " — ", " | ")
+    if any(wt.startswith(et + sep) for sep in seps):
+        return True
+    if any(et.startswith(wt + sep) for sep in seps):
         return True
     # Handle Electron/UI title truncation (e.g. "Colab R1 Train - GridJev ...")
     short, long_s = (wt, et) if len(wt) <= len(et) else (et, wt)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Auto-Compact v1.3.0: Low-risk, 5-gate, fully customizable automatic /compact plugin.
+"""Auto-Compact v1.5.0: Low-risk, 5-gate, fully customizable automatic /compact plugin.
 
 Architecture:
 - Uses ONLY official Antigravity lifecycle hooks (`Stop` + `PreInvocation`) and
@@ -22,6 +22,7 @@ from __future__ import annotations
 import ctypes
 import datetime
 import json
+import math
 import os
 import platform
 import re
@@ -35,7 +36,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from xml.sax.saxutils import escape as _xml_escape
 
 
-VERSION = "1.3.0"
+VERSION = "1.5.0"
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "enabled": True,
@@ -75,6 +76,7 @@ _LEGACY_KEY_MAP = {
 _MODEL_OVERRIDE_KEYS = (
     "trigger",
     "resetBelow",
+    "accountSwitchThreshold",
     "cooldownSeconds",
     "minCallsSinceCompact",
     "maxAutoCompactions",
@@ -623,9 +625,72 @@ def state_file_path(payload: Dict[str, Any], app_data_dir: Path) -> Path:
     return app_data_dir / "auto_compact_state.json"
 
 
+def _safe_lock_prefix(conversation_id: str) -> str:
+    return _SAFE_LOCK_PREFIX_RE.sub("_", str(conversation_id)[:12])
+
+
 def worker_lock_path(state_path: Path, conversation_id: str) -> Path:
-    prefix = _SAFE_LOCK_PREFIX_RE.sub("_", str(conversation_id)[:12])
+    prefix = _safe_lock_prefix(conversation_id)
     return state_path.parent / f".auto_compact_worker_{prefix}.lock"
+
+
+def _account_switch_claim_prefix(conversation_id: str) -> str:
+    return _SAFE_LOCK_PREFIX_RE.sub("_", str(conversation_id or "")[:16]) or "conv"
+
+
+def _account_switch_claim_path(state_path: Path, conversation_id: str, switch_ts: float) -> Path:
+    return state_path.parent / f".agy_account_switch_{_account_switch_claim_prefix(conversation_id)}_{int(switch_ts)}.claim"
+
+
+def _try_claim_account_switch(
+    state_path: Path,
+    conversation_id: str,
+    switch_ts: float,
+    owner: str,
+    meta: Dict[str, Any],
+    now_ts: float,
+) -> bool:
+    path = _account_switch_claim_path(state_path, conversation_id, switch_ts)
+    payload = json.dumps(
+        {
+            "owner": owner,
+            "switchTs": float(switch_ts),
+            "claimedAt": float(now_ts),
+            **meta,
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    claimed = False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        claimed = False
+    except OSError:
+        claimed = False
+    else:
+        try:
+            os.write(fd, payload)
+            claimed = True
+        except OSError:
+            claimed = False
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        finally:
+            os.close(fd)
+    try:
+        cutoff = float(now_ts) - 86400.0
+        for old_claim in state_path.parent.glob(".agy_account_switch_*.claim"):
+            try:
+                if old_claim.stat().st_mtime < cutoff:
+                    old_claim.unlink()
+            except OSError:
+                pass
+    except Exception:
+        pass
+    return claimed
 
 
 def queue_file_path(app_data_dir: Path) -> Path:
@@ -723,7 +788,7 @@ def is_worker_lock_active(
     )
 
 
-def _atomic_write_json(path: Path, data: Any) -> None:
+def _atomic_write_json(path: Path, data: Any, *, raise_on_error: bool = False) -> None:
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -741,6 +806,8 @@ def _atomic_write_json(path: Path, data: Any) -> None:
             tmp.unlink(missing_ok=True)
         except OSError:
             pass
+        if raise_on_error:
+            raise
 
 
 def load_state(path: Path) -> Dict[str, Any]:
@@ -919,28 +986,69 @@ def language_server_log_path() -> Path:
     return base / "Antigravity" / "logs" / "language_server.log"
 
 
+_ACCOUNT_SWITCH_CACHE_TTL = 259_200.0
+_ACCOUNT_SWITCH_CACHE_FUTURE_SKEW = 86_400.0
+
+
+def _read_cached_account_switch(
+    cache_path: Optional[Path],
+    ref_ts: float,
+) -> Optional[Dict[str, Any]]:
+    if cache_path is None or not cache_path.is_file():
+        return None
+    try:
+        data = json.loads(cache_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
+        cached_ts = float(data.get("timestamp"))
+        if not math.isfinite(cached_ts):
+            return None
+        if (
+            cached_ts <= ref_ts + _ACCOUNT_SWITCH_CACHE_FUTURE_SKEW
+            and (ref_ts - cached_ts) <= _ACCOUNT_SWITCH_CACHE_TTL
+        ):
+            return {
+                "timestamp": cached_ts,
+                "attempt": int(data.get("attempt", 0) or 0),
+                "logPath": str(data.get("logPath", "")),
+                "fromCache": True,
+            }
+    except Exception:
+        return None
+    return None
+
+
 def detect_latest_account_switch(
     log_path: Optional[Path] = None,
     *,
     now: Optional[float] = None,
+    cache_path: Optional[Path] = None,
 ) -> Optional[Dict[str, Any]]:
     """Tail-read language_server.log for the most recent `[auth-login] ... done` event.
 
     Reads only non-sensitive auth-login lifecycle timestamps (zero credentials/PII).
     """
+    if cache_path is not None:
+        effective_cache: Optional[Path] = Path(cache_path)
+    elif log_path is None:
+        effective_cache = Path.home() / ".gemini" / "antigravity" / ".agy_last_account_switch.json"
+    else:
+        effective_cache = None
+
     target = log_path if log_path is not None else language_server_log_path()
+    now_ts = float(now if now is not None else time.time())
     if not target or not target.is_file():
-        return None
+        return _read_cached_account_switch(effective_cache, now_ts)
     try:
         st = target.stat()
         file_size = st.st_size
         if file_size <= 0:
-            return None
+            return _read_cached_account_switch(effective_cache, now_ts)
         ref_ts = float(now if now is not None else max(time.time(), st.st_mtime))
         ref_dt = datetime.datetime.fromtimestamp(ref_ts)
 
         last_match = None
-        for window in (65_536, 262_144):
+        for window in (65_536, 262_144, 1_048_576):
             read_size = min(file_size, window)
             with target.open("rb") as fh:
                 fh.seek(max(0, file_size - read_size))
@@ -953,7 +1061,7 @@ def detect_latest_account_switch(
                 break
 
         if last_match is None:
-            return None
+            return _read_cached_account_switch(effective_cache, ref_ts)
 
         month = int(last_match.group(1))
         day = int(last_match.group(2))
@@ -978,8 +1086,23 @@ def detect_latest_account_switch(
         if dt is None:
             return None
 
+        matched_ts = dt.timestamp()
+        if effective_cache is not None:
+            try:
+                _atomic_write_json(
+                    effective_cache,
+                    {
+                        "timestamp": matched_ts,
+                        "attempt": attempt,
+                        "logPath": str(target),
+                        "recordedAt": ref_ts,
+                    },
+                )
+            except Exception:
+                pass
+
         return {
-            "timestamp": dt.timestamp(),
+            "timestamp": matched_ts,
             "attempt": attempt,
             "logPath": str(target),
         }
@@ -1818,6 +1941,7 @@ def evaluate_pre_hook(
     conversation_id = conversation_id.strip()
 
     app_dir = app_data_dir if app_data_dir is not None else resolve_app_data_dir(payload)
+    sw_cache_path = (app_dir / ".agy_last_account_switch.json") if ls_log_path is None else None
     # User ran /compact or sent a new message in this conversation: proactively remove any stale queued job
     remove_from_queue(queue_file_path(app_dir), conversation_id)
 
@@ -1843,10 +1967,20 @@ def evaluate_pre_hook(
             conv_state["pendingSkipNotice"] = None
             dirty = True
         if cfg.get("enabled", True) and cfg.get("accountSwitchGuard", "guard") != "off":
-            sw_compact = detect_latest_account_switch(log_path=ls_log_path, now=now_ts)
+            sw_compact = detect_latest_account_switch(
+                log_path=ls_log_path, now=now_ts, cache_path=sw_cache_path
+            )
             if sw_compact is not None and float(conv_state.get("accountSwitchHandledTs", 0.0)) < sw_compact["timestamp"]:
                 conv_state["accountSwitchHandledTs"] = sw_compact["timestamp"]
                 conv_state["accountSwitchLastAction"] = "manual_compact"
+                _try_claim_account_switch(
+                    st_path,
+                    conversation_id,
+                    sw_compact["timestamp"],
+                    "auto-compact",
+                    {"action": "manual_compact"},
+                    now_ts,
+                )
                 dirty = True
         if dirty:
             all_state[conversation_id] = conv_state
@@ -1889,10 +2023,18 @@ def evaluate_pre_hook(
         if cfg.get("skipSubagents", True):
             is_subagent = read_summary_info(app_dir, conversation_id).get("nestingDepth", 0) > 0
         if not is_subagent:
-            sw = detect_latest_account_switch(log_path=ls_log_path, now=now_ts)
+            sw = detect_latest_account_switch(
+                log_path=ls_log_path, now=now_ts, cache_path=sw_cache_path
+            )
             last_call_ts = float(live_metrics["lastLlmCallTs"])
             handled_ts = float(conv_state.get("accountSwitchHandledTs", 0.0))
             if sw is not None and sw["timestamp"] > last_call_ts and handled_ts < sw["timestamp"]:
+                if dedup_cg and float(cg_conv.get("accountSwitchHandledTs", 0.0)) >= sw["timestamp"]:
+                    conv_state["accountSwitchHandledTs"] = sw["timestamp"]
+                    conv_state["accountSwitchLastAction"] = "deduped_by_sibling"
+                    all_state[conversation_id] = conv_state
+                    save_state(st_path, all_state)
+                    return {}
                 model_name = str(live_metrics.get("modelName") or payload.get("modelName") or "")
                 eff_cfg = resolve_effective_config_for_model(cfg, model_name)
                 ctx_cap = max(1, int(live_metrics.get("ctxCap", DEFAULT_CTX_CAP)))
@@ -1908,6 +2050,20 @@ def evaluate_pre_hook(
                 is_high = is_very_high or (guard_tok is not None and total_in >= guard_tok)
                 tier = "handoff" if is_very_high else ("high" if is_high else "low")
                 should_block = sw_mode == "guard" and is_high
+
+                if dedup_cg and not _try_claim_account_switch(
+                    st_path,
+                    conversation_id,
+                    sw["timestamp"],
+                    "auto-compact",
+                    {"tier": tier, "blocked": should_block},
+                    now_ts,
+                ):
+                    conv_state["accountSwitchHandledTs"] = sw["timestamp"]
+                    conv_state["accountSwitchLastAction"] = "deduped_by_sibling"
+                    all_state[conversation_id] = conv_state
+                    save_state(st_path, all_state)
+                    return {}
 
                 info = {
                     "totalInput": total_in,
@@ -2209,6 +2365,26 @@ def probe_live_desktop() -> Dict[str, Any]:
     return {"supported": False, "reason": "unsupported_os"}
 
 
+def _config_disables_compact_guard(config_path: Path, plugin_name: Optional[str] = None) -> bool:
+    if not config_path.is_file():
+        return False
+    try:
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    if not isinstance(data, dict):
+        return False
+    plugins_cfg = data.get("plugins")
+    if not isinstance(plugins_cfg, dict):
+        return False
+    names = [plugin_name] if plugin_name else ["compact-guard", "antigravity-compact-guard"]
+    for name in names:
+        entry = plugins_cfg.get(name)
+        if isinstance(entry, dict) and entry.get("enabled") is False:
+            return True
+    return False
+
+
 def _detect_sibling_compact_guard(plugin_root: Path, app_data_dir: Path) -> bool:
     candidates = [
         plugin_root.parent / "antigravity-compact-guard" / "plugin.json",
@@ -2216,8 +2392,20 @@ def _detect_sibling_compact_guard(plugin_root: Path, app_data_dir: Path) -> bool
         Path.home() / ".gemini" / "config" / "plugins" / "compact-guard" / "plugin.json",
         Path.home() / ".gemini" / "config" / "plugins" / "antigravity-compact-guard" / "plugin.json",
     ]
-    if any(p.is_file() for p in candidates):
+    for p in candidates:
+        if not p.is_file():
+            continue
+        if p.parent.parent.name == "plugins":
+            cfg_path = p.parent.parent.parent / "config.json"
+            if _config_disables_compact_guard(cfg_path):
+                continue
         return True
+    cfg_check_paths = [Path.home() / ".gemini" / "config" / "config.json"]
+    if plugin_root.parent.name == "plugins":
+        cfg_check_paths.append(plugin_root.parent.parent / "config.json")
+    for cfg_path in cfg_check_paths:
+        if _config_disables_compact_guard(cfg_path):
+            return False
     brain_dir = app_data_dir / "brain"
     if brain_dir.is_dir():
         try:
@@ -2229,7 +2417,11 @@ def _detect_sibling_compact_guard(plugin_root: Path, app_data_dir: Path) -> bool
     return False
 
 
-def _collect_recent_conversations(app_data_dir: Path, limit: int = 8) -> List[Dict[str, Any]]:
+def _collect_recent_conversations(
+    app_data_dir: Path,
+    limit: int = 8,
+    max_auto_compactions: int = 4,
+) -> List[Dict[str, Any]]:
     brain_dir = app_data_dir / "brain"
     if not brain_dir.is_dir():
         return []
@@ -2283,10 +2475,14 @@ def _collect_recent_conversations(app_data_dir: Path, limit: int = 8) -> List[Di
                 "totalInput": tot,
                 "ctxCap": cap,
                 "modelName": model_name,
+                "cacheHitPct": round(float(live["cacheHitPct"]), 1) if live is not None else None,
                 "compactionCount": live_comp,
                 "lastOutcome": str(conv.get("lastOutcome", "")),
                 "triggeredInCycle": bool(conv.get("triggeredInCycle", False)),
-                "handoffLimitReached": bool(conv.get("handoffLimitReached", False)),
+                "handoffLimitReached": bool(conv.get("handoffLimitReached", False))
+                or (max_auto_compactions > 0 and live_comp >= max_auto_compactions),
+                "accountSwitchLastAction": str(conv.get("accountSwitchLastAction", "")),
+                "accountSwitchLastTier": str(conv.get("accountSwitchLastTier", "")),
             }
         )
     return results
@@ -2344,7 +2540,12 @@ def run_doctor(
         )
     watcher_active = is_lock_file_active(bg_lock, BG_WATCHER_LOCK_MAX_AGE, now=now_ts)
     ls_log = language_server_log_path()
-    latest_sw = detect_latest_account_switch(log_path=ls_log, now=now_ts)
+    sw_cache = (
+        None
+        if os.environ.get("AUTO_COMPACT_LS_LOG_PATH", "").strip()
+        else (resolved_app_dir / ".agy_last_account_switch.json")
+    )
+    latest_sw = detect_latest_account_switch(log_path=ls_log, now=now_ts, cache_path=sw_cache)
     return {
         "version": VERSION,
         "pythonVersion": platform.python_version(),
@@ -2379,7 +2580,11 @@ def run_doctor(
         "resolvedOn200k": resolved_200k,
         "siblingCompactGuardDetected": _detect_sibling_compact_guard(resolved_plugin_root, resolved_app_dir),
         "liveDesktopProbe": probe_live_desktop() if live_probe else {"skipped": True},
-        "recentConversations": _collect_recent_conversations(resolved_app_dir, limit=8),
+        "recentConversations": _collect_recent_conversations(
+            resolved_app_dir,
+            limit=8,
+            max_auto_compactions=int(cfg.get("maxAutoCompactions", 4)),
+        ),
     }
 
 
@@ -2389,8 +2594,16 @@ def run_doctor(
 
 def _coerce_cli_value(key: str, raw: str) -> Any:
     low = raw.strip().lower()
-    if low in ("null", "none", "off") and key in ("trigger", "resetBelow", "accountSwitchThreshold"):
-        return None
+    if key in ("trigger", "resetBelow", "accountSwitchThreshold"):
+        if low in ("null", "none", "off", "false", "0"):
+            return "off"
+        match = _THRESH_RE.match(raw)
+        if not match or float(match.group(1)) <= 0:
+            raise ValueError(f"{key} must look like '55%', '280k', '512000', or 'off'")
+        unit = (match.group(2) or "").lower()
+        if unit == "%" and float(match.group(1)) > 100:
+            raise ValueError(f"{key} percentage must be between 0 and 100")
+        return raw.strip()
     if key in (
         "enabled",
         "backgroundQueue",
@@ -2415,7 +2628,10 @@ def _coerce_cli_value(key: str, raw: str) -> Any:
     ):
         return max(0, int(float(raw)))
     if key in ("settleDelaySeconds", "focusPollSeconds", "idleSeconds"):
-        return float(raw)
+        val = float(raw)
+        if not math.isfinite(val) or val < 0:
+            raise ValueError(f"{key} must be a non-negative finite number")
+        return val
     if key == "noticeStyle":
         if low not in _VALID_NOTICE_STYLES:
             raise ValueError(f"noticeStyle must be one of: {', '.join(_VALID_NOTICE_STYLES)}")
@@ -2430,8 +2646,12 @@ def _coerce_cli_value(key: str, raw: str) -> Any:
             raise ValueError("thresholdsByModel must be a JSON object")
         return parsed
     if key == "language":
+        if low not in ("auto", "zh", "en"):
+            raise ValueError("language must be one of: auto, zh, en")
         return low
     if key == "commandText":
+        if not raw.strip():
+            raise ValueError("commandText must be a non-empty string")
         return raw
     if raw.strip().isdigit():
         return int(raw.strip())
@@ -2504,10 +2724,16 @@ def run_cli_config(argv: List[str], user_cfg_file: Optional[Path] = None) -> int
                 i += 2
             elif argv[i] == "--cwd" and i + 1 < len(argv):
                 i += 2
+            elif argv[i] == "--set":
+                print("Missing key=value argument after --set", file=sys.stderr)
+                return 2
             else:
                 i += 1
-        ufile.parent.mkdir(parents=True, exist_ok=True)
-        ufile.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        try:
+            _atomic_write_json(ufile, existing, raise_on_error=True)
+        except Exception as exc:
+            print(f"Failed to write config file '{ufile}': {exc}", file=sys.stderr)
+            return 1
         _write_cli_json(
             {
                 "status": "updated",

@@ -43,7 +43,7 @@ if (!chosen) {
 
 const child = spawn(chosen.cmd, [...chosen.prefix, "-u", scriptPath], {
   stdio: "inherit",
-  windowsHide: false,
+  windowsHide: true,
 });
 
 for (const sig of ["SIGINT", "SIGTERM"]) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Auto-Compact v1.4.0 visual settings panel MCP App server (stdlib only).
+"""Auto-Compact v1.5.0 visual settings panel MCP App server (stdlib only).
 
 Implements:
 - MCP 2025-03-26 stdio JSON-RPC (newline-delimited UTF-8)
@@ -27,7 +27,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import auto_compact as ac  # noqa: E402
 
 SERVER_NAME = "auto-compact-settings"
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 PROTOCOL_VERSION = "2025-03-26"
 UI_PROTOCOL_VERSION = "2026-01-26"
 APP_URI = "ui://auto-compact/settings.html"
@@ -302,6 +302,17 @@ def build_state_snapshot(cwd: Optional[Any] = None) -> Dict[str, Any]:
             "pct": int(round((tokens / 512_000) * 100.0)) if tokens else None,
         }
 
+    resolved_200k: Dict[str, Dict[str, Any]] = {}
+    for key in ("trigger", "resetBelow", "accountSwitchThreshold"):
+        raw = cfg.get(key)
+        tokens = ac.parse_threshold(raw, 200_000)
+        resolved_200k[key] = {
+            "raw": raw,
+            "tokens": tokens,
+            "label": ac.format_threshold_label(raw, tokens, 200_000),
+            "pct": int(round((tokens / 200_000) * 100.0)) if tokens else None,
+        }
+
     doctor = ac.run_doctor(
         workspace_dir=workspace_dir,
         plugin_root=plugin_root,
@@ -332,7 +343,7 @@ def build_state_snapshot(cwd: Optional[Any] = None) -> Dict[str, Any]:
             for qcid, entry in raw_items:
                 if qcid in used_qcids or qcid[:12] != prefix:
                     continue
-                if entry.get("enqueuedAt") == item_enqueued and entry.get("title") == item_title:
+                if entry.get("enqueuedAt") == item_enqueued and entry.get("expectedTitle") == item_title:
                     best_qcid = qcid
                     break
                 if best_qcid is None:
@@ -357,6 +368,13 @@ def build_state_snapshot(cwd: Optional[Any] = None) -> Dict[str, Any]:
                 "skip", preview_info, lang, style=style
             )
 
+    account_switch_previews: Dict[str, Dict[str, str]] = {"zh": {}, "en": {}}
+    for lang in ("zh", "en"):
+        for style in ac._VALID_NOTICE_STYLES:
+            account_switch_previews[lang][style] = ac._build_account_switch_notice(
+                "high", preview_info, lang, style=style, blocked=True
+            )
+
     return {
         "version": VERSION,
         "cwd": str(workspace_dir) if workspace_dir is not None else None,
@@ -367,11 +385,13 @@ def build_state_snapshot(cwd: Optional[Any] = None) -> Dict[str, Any]:
         "sources": sources,
         "envOverrides": list(sources.get("envOverrides") or []),
         "resolvedAt512k": resolved_512k,
+        "resolvedAt200k": resolved_200k,
         "validNoticeStyles": list(ac._VALID_NOTICE_STYLES),
         "validAccountSwitchModes": list(ac._VALID_ACCOUNT_SWITCH_MODES),
         "modelOverrideKeys": list(ac._MODEL_OVERRIDE_KEYS),
         "doctor": doctor,
         "noticePreviews": notice_previews,
+        "accountSwitchPreviews": account_switch_previews,
     }
 
 
@@ -422,7 +442,7 @@ _CWD_PROP = {
 OPEN_SETTINGS_TOOL = _tool_def(
     "open_settings",
     "Auto-Compact Settings",
-    "Open the Auto-Compact v1.4.0 visual settings panel (master switch, live notice style preview, desktop toast test, background queue, thresholds, 5 safety gates, per-model overrides, and --doctor diagnostics).",
+    "Open the Auto-Compact v1.5.0 visual settings panel (master switch, live notice style preview, desktop toast test, background queue, thresholds, 5 safety gates, per-model overrides, and --doctor diagnostics).",
     {
         "type": "object",
         "properties": {"cwd": _CWD_PROP},
@@ -543,7 +563,7 @@ TOOLS = [
 RESOURCE_DEF = {
     "uri": APP_URI,
     "name": "Auto-Compact Settings UI",
-    "description": "Interactive visual settings panel for Auto-Compact v1.4.0.",
+    "description": "Interactive visual settings panel for Auto-Compact v1.5.0.",
     "mimeType": APP_MIME,
     "_meta": {"ui": {"prefersBorder": False}},
 }

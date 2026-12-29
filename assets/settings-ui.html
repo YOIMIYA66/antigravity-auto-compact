@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Auto-Compact Settings</title>
+<!-- Auto-Compact Settings UI v1.5.0 -->
 <style>
 :root {
   color-scheme: light dark;
@@ -203,8 +204,13 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   align-items: stretch;
   gap: 2px;
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: none;
   scroll-snap-type: inline proximity;
+  -webkit-overflow-scrolling: touch;
+  scroll-behavior: smooth;
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: 8px;
   margin: 0 -2px;
 }
 .tablist::-webkit-scrollbar { display: none; }
@@ -387,7 +393,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   padding: 6px 11px;
   background: var(--surface-2);
   border-bottom: 1px solid var(--border-soft);
@@ -395,6 +402,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   color: var(--muted);
 }
 .preview-bar strong { color: var(--text); font-weight: 600; }
+.preview-bar-right { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.preview-bar .seg button { padding: 2px 7px; font-size: 10.5px; }
 .preview-canvas { padding: 11px 12px; min-height: 48px; display: flex; align-items: center; }
 .preview-box { width: 100%; border-radius: 6px; padding: 9px 12px; background: var(--surface); }
 .preview-card { border-left: 3.5px solid var(--brand); }
@@ -516,6 +525,18 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
 
 .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px 12px; }
 .field-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 12px; margin-top: 10px; }
+.field-grid-3 .input-wrap { position: relative; }
+.field-grid-3 .input-wrap .input { padding-right: 24px; }
+.field-grid-3 .input-wrap .suffix {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  line-height: 1;
+  pointer-events: none;
+}
+.sub-block { display: flex; flex-direction: column; gap: 6px; transition: opacity 0.15s ease; }
+.sub-block.dimmed { opacity: 0.52; }
 .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .field-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 6px; }
 .field-label { font-size: 12px; font-weight: 600; color: var(--text); }
@@ -847,6 +868,14 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   .model-grid { grid-template-columns: minmax(0, 1fr); }
   .brand-name { font-size: 14px; }
 }
+@container (max-width: 520px) {
+  .app-shell { padding-bottom: 0; }
+  .tab-panels, main { padding-bottom: 96px; }
+}
+@media (max-width: 520px) {
+  .app-shell { padding-bottom: 0; }
+  .tab-panels, main { padding-bottom: 96px; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
@@ -860,13 +889,13 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   "use strict";
 
   var APP_URI = "ui://auto-compact/settings.html";
-  var UI_VERSION = "1.4.0";
+  var UI_VERSION = "1.5.0";
   var SAMPLE_CAP = 512000;
   var SMALL_CAP = 200000;
   var TABS = ["overview", "queue", "safety", "diagnostics"];
   var NOTICE_STYLES = ["card", "compact", "detailed", "off"];
   var ACCOUNT_SWITCH_MODES = ["guard", "advise", "off"];
-  var MODEL_KEYS = ["trigger", "resetBelow", "cooldownSeconds", "minCallsSinceCompact", "maxAutoCompactions", "waitForFocusSeconds", "backgroundWaitSeconds"];
+  var MODEL_KEYS = ["trigger", "resetBelow", "accountSwitchThreshold", "cooldownSeconds", "minCallsSinceCompact", "maxAutoCompactions", "waitForFocusSeconds", "backgroundWaitSeconds"];
 
   var DEFAULT_CFG = {
     enabled: true,
@@ -940,6 +969,9 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       hintOff: "No inline chat card",
       preview: "Live preview",
       previewOffMsg: "Inline notices are off. Desktop toast still fires when enabled.",
+      previewTierSkip: "Gate Skipped",
+      previewTierSwitch: "Account-Switch Guard",
+      ariaPreviewTier: "Preview type",
       notifSection: "Notifications & language",
       toast: "Desktop toast notifications",
       toastHint: "Native OS banner on trigger, safety-gate hold, or handoff limit.",
@@ -1020,11 +1052,16 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       swModeHintGuard: "Below threshold: allow through + advise continuing directly. At/above threshold or handoff limit: soft-block once before burning cold-read quota (resend once to proceed).",
       swModeHintAdvise: "Always allow the message through and show a one-shot 0-token advisory card with tiered guidance.",
       swModeHintOff: "Disable account-switch detection in PreInvocation.",
+      swOffNote: "Guard is off — threshold soft-blocking is inactive.",
       swThreshold: "Soft-block threshold",
       swThresholdHint: "Context at/above this level (or handoff limit) triggers one-shot pre-call confirmation in Smart Guard mode.",
       probeAccountSwitch: "Last account switch",
       probeSwitchNone: "None detected",
       probeSwitchAttempt: "attempt #{n}",
+      probeSwGuardKey: "Switch Guard Mode",
+      probeSwModeGuard: "Guard",
+      probeSwModeAdvise: "Advise",
+      probeSwModeOff: "Off",
       idle: "Idle threshold",
       idleHint: "Required keyboard/mouse idle time.",
       settle: "Settle delay",
@@ -1040,6 +1077,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       noModels: "No model-specific overrides yet. Add a Claude or Gemini preset above, or create a custom rule.",
       modelTrigger: "Trigger",
       modelReset: "Reset below",
+      modelSwitchThreshold: "Switch Guard",
       modelCooldown: "Cooldown (s)",
       modelMinCalls: "Min calls",
       modelMaxComp: "Max compactions",
@@ -1068,6 +1106,11 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       recentTitle: "Recent conversations",
       noRecent: "No recent Auto-Compact telemetry recorded yet.",
       compactionsShort: "compactions",
+      cacheHitLabel: "hit {pct}%",
+      swActionGuardBlocked: "Switch Blocked",
+      swActionAdvised: "Switch Advised",
+      swActionDeduped: "Sibling Deduped",
+      swActionManual: "Manual Compact",
       handoffReached: "Handoff limit",
       unsavedOne: "1 unsaved change",
       unsavedMany: "{n} unsaved changes",
@@ -1133,6 +1176,9 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       hintOff: "不显示聊天内卡片",
       preview: "实时预览",
       previewOffMsg: "已关闭内联提醒；若启用桌面通知仍会照常弹出。",
+      previewTierSkip: "安全闸门跳过",
+      previewTierSwitch: "切号冷读拦截",
+      ariaPreviewTier: "预览类型",
       notifSection: "桌面通知与语言",
       toast: "系统桌面 Toast 通知",
       toastHint: "触发成功、闸门拦截或达到交接上限时发送原生通知。",
@@ -1213,11 +1259,16 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       swModeHintGuard: "低于阈值直接放行并提示「继续最省」；达到阈值或已达交接上限时，首次先拦下昂贵冷读并给出建议（再发一次即放行）。",
       swModeHintAdvise: "无论上下文多大均直接放行，仅展示一次 0-Token 切号冷读与分档建议卡片。",
       swModeHintOff: "关闭 PreInvocation 切号检测。",
+      swOffNote: "保护模式已关闭，阈值软拦截不会生效。",
       swThreshold: "高成本软拦截阈值",
       swThresholdHint: "分档拦截模式下，上下文达到该值（或达到压缩上限）时先拦下确认一次。",
       probeAccountSwitch: "最近一次切号",
       probeSwitchNone: "未检测到",
-      probeSwitchAttempt: "第 #{n} 次登录",
+      probeSwitchAttempt: "第 {n} 次登录",
+      probeSwGuardKey: "切号保护模式",
+      probeSwModeGuard: "分档拦截",
+      probeSwModeAdvise: "仅提示",
+      probeSwModeOff: "已关闭",
       idle: "键鼠空闲阈值",
       idleHint: "触发前需持续无键鼠操作的秒数。",
       settle: "聚焦稳定延迟",
@@ -1233,6 +1284,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       noModels: "暂无模型专属覆盖规则。点击上方预设可快速添加 Claude / Gemini 规则。",
       modelTrigger: "触发阈值",
       modelReset: "重置线",
+      modelSwitchThreshold: "切号阈值",
       modelCooldown: "冷却（秒）",
       modelMinCalls: "最少调用",
       modelMaxComp: "最大次数",
@@ -1261,6 +1313,11 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       recentTitle: "近期会话遥测",
       noRecent: "暂未发现近期 Auto-Compact 会话记录。",
       compactionsShort: "次压缩",
+      cacheHitLabel: "命中 {pct}%",
+      swActionGuardBlocked: "切号拦截",
+      swActionAdvised: "切号放行",
+      swActionDeduped: "协同去重",
+      swActionManual: "手动压缩",
       handoffReached: "已达交接上限",
       unsavedOne: "1 项未保存更改",
       unsavedMany: "{n} 项未保存更改",
@@ -1321,6 +1378,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   var touched = {};
   var submitAttempted = false;
   var advOpen = false;
+  var previewTier = "skip";
 
   function t(key, vars) {
     var table = I18N[uiLang] || I18N.en;
@@ -1472,7 +1530,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var ov = map[pat] && typeof map[pat] === "object" ? map[pat] : {};
       var row = { pattern: pat };
       MODEL_KEYS.forEach(function (k) {
-        row[k] = ov[k] === undefined || ov[k] === null ? "" : String(ov[k]);
+        var isThresh = k === "trigger" || k === "resetBelow" || k === "accountSwitchThreshold";
+        row[k] = ov[k] === undefined ? "" : (ov[k] === null ? (isThresh ? "off" : "") : String(ov[k]));
       });
       out.push(row);
     });
@@ -1488,7 +1547,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       MODEL_KEYS.forEach(function (k) {
         var raw = String(row[k] == null ? "" : row[k]).trim();
         if (!raw) return;
-        if (k === "trigger" || k === "resetBelow") ov[k] = isOffToken(raw) ? "off" : raw;
+        if (k === "trigger" || k === "resetBelow" || k === "accountSwitchThreshold") ov[k] = isOffToken(raw) ? "off" : raw;
         else ov[k] = parseInt(raw, 10);
       });
       out[pat] = ov;
@@ -1565,7 +1624,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       MODEL_KEYS.forEach(function (k) {
         var raw = String(row[k] == null ? "" : row[k]).trim();
         if (!raw) return;
-        if (k === "trigger" || k === "resetBelow") {
+        if (k === "trigger" || k === "resetBelow" || k === "accountSwitchThreshold") {
           var tm = validateThreshold(raw);
           if (tm) errs["m-" + idx + "-" + k] = tm;
         } else {
@@ -1616,11 +1675,33 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       : "**[Auto-Compact] Skipped auto-compact on last turn (safety gate held)**\n- Reason: Antigravity was not foreground (refused to steal focus)\n- Current context: `282.0k / 512k` (**55%**) — run `/compact <next-step>` manually when ready. *(0 tokens injected.)*";
   }
 
+  function localAccountSwitchPreview(lang, style) {
+    if (style === "off") return "";
+    var bar = "▰▰▰▰▰▰▱▱▱▱";
+    if (style === "card") {
+      return lang === "zh"
+        ? "> [!IMPORTANT]\n> **Auto-Compact · 已拦下切号冷读确认** · `" + bar + "` **55%** (`282.0k / 512k`) · 切号后首轮 `0%` 命中  \n> 预计 10 轮内收尾请**再发一次直接放行**；若还有长任务建议先 `/compact <下一步>` 或 `handoff` 开新会话"
+        : "> [!IMPORTANT]\n> **Auto-Compact · Account-Switch Cold-Read Check** · `" + bar + "` **55%** (`282.0k / 512k`) · `0%` cache hit on first turn  \n> Finishing soon? **Resend once to proceed**; if 20+ turns remain, run `/compact <next-step>` or start a `handoff` chat";
+    }
+    if (style === "compact") {
+      return lang === "zh"
+        ? "> 🛡️ **Auto-Compact** · `" + bar + "` **55%** (`282.0k/512k`) · 已拦切号冷读 · 短任务再发放行 / 长任务 `/compact`"
+        : "> 🛡️ **Auto-Compact** · `" + bar + "` **55%** (`282.0k/512k`) · blocked post-switch cold read · resend to proceed or `/compact`";
+    }
+    return lang === "zh"
+      ? "**[Auto-Compact] 已拦下切号后的首轮冷读确认**\n- 当前上下文：`282.0k / 512k`（**55%**，跨号首轮 `0%` 缓存命中）\n- 如果预计 10 轮内收尾，**再发一次即可直接放行**；如果还有 20+ 轮重任务，建议先 `/compact <下一步>` 或 `handoff` 开新会话。"
+      : "**[Auto-Compact] Post-account-switch cold-read confirmation**\n- Current context: `282.0k / 512k` (**55%**, `0%` cache hit on first post-switch call)\n- **Resend once to proceed** if finishing soon; otherwise run `/compact <next-step>` or start a `handoff` chat.";
+  }
+
   function buildFallbackState() {
     var defaults = JSON.parse(JSON.stringify(DEFAULT_CFG));
     var previews = { zh: {}, en: {} };
+    var switchPreviews = { zh: {}, en: {} };
     ["zh", "en"].forEach(function (l) {
-      NOTICE_STYLES.forEach(function (s) { previews[l][s] = localPreview(l, s); });
+      NOTICE_STYLES.forEach(function (s) {
+        previews[l][s] = localPreview(l, s);
+        switchPreviews[l][s] = localAccountSwitchPreview(l, s);
+      });
     });
     return {
       version: UI_VERSION,
@@ -1648,7 +1729,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         backgroundQueueStatus: { watcherActive: false, queuedCount: 0, queuedConversations: [] },
         recentConversations: []
       },
-      noticePreviews: previews
+      noticePreviews: previews,
+      accountSwitchPreviews: switchPreviews
     };
   }
 
@@ -1744,9 +1826,11 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       canvas.appendChild(box);
       return;
     }
-    var previews = state && state.noticePreviews;
+    var useSwitch = previewTier === "account_switch";
+    var previews = state && (useSwitch ? state.accountSwitchPreviews : state.noticePreviews);
     var langMap = previews && previews[plang] ? previews[plang] : ((previews && previews.en) || {});
-    var raw = typeof langMap[style] === "string" ? langMap[style] : localPreview(plang, style);
+    var localRaw = useSwitch ? localAccountSwitchPreview(plang, style) : localPreview(plang, style);
+    var raw = typeof langMap[style] === "string" ? langMap[style] : localRaw;
     var wrap = document.createElement("div");
     wrap.className = "preview-rendered";
     String(raw).split(/\r?\n/).forEach(function (line) {
@@ -1923,7 +2007,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     ].map(function (tab) {
       var sel = activeTab === tab.id;
       return '<button type="button" class="tab-btn" role="tab" id="tab-' + tab.id + '" data-action="select-tab" data-tab="' + tab.id + '"' +
-        ' aria-selected="' + (sel ? "true" : "false") + '" tabindex="' + (sel ? "0" : "-1") + '">' +
+        ' aria-controls="panel-' + tab.id + '" aria-selected="' + (sel ? "true" : "false") + '" tabindex="' + (sel ? "0" : "-1") + '">' +
         '<span>' + esc(tab.label) + '</span>' +
         (tab.count ? '<span class="tab-count">' + tab.count + '</span>' : '') +
         (tab.dot ? '<span class="tab-dot" aria-hidden="true"></span>' : '') +
@@ -1999,7 +2083,15 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         '<div class="group-body">' +
           '<div class="style-grid">' + styleCards + '</div>' +
           '<div class="preview-stage">' +
-            '<div class="preview-bar"><strong>' + esc(t("preview")) + '</strong><span class="mono" id="previewLangTag"></span></div>' +
+            '<div class="preview-bar"><strong>' + esc(t("preview")) + '</strong>' +
+              '<div class="preview-bar-right">' +
+                '<div class="seg" role="group" aria-label="' + esc(t("ariaPreviewTier")) + '">' +
+                  '<button type="button" data-action="preview-tier" data-tier="skip" aria-pressed="' + (previewTier === "skip" ? "true" : "false") + '" class="' + (previewTier === "skip" ? "active" : "") + '">' + esc(t("previewTierSkip")) + '</button>' +
+                  '<button type="button" data-action="preview-tier" data-tier="account_switch" aria-pressed="' + (previewTier === "account_switch" ? "true" : "false") + '" class="' + (previewTier === "account_switch" ? "active" : "") + '">' + esc(t("previewTierSwitch")) + '</button>' +
+                '</div>' +
+                '<span class="mono" id="previewLangTag"></span>' +
+              '</div>' +
+            '</div>' +
             '<div class="preview-canvas" id="previewCanvas"></div>' +
           '</div>' +
         '</div>' +
@@ -2112,6 +2204,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var modelDefs = [
       { k: "trigger", l: "modelTrigger", ph: "50%" },
       { k: "resetBelow", l: "modelReset", ph: "20%" },
+      { k: "accountSwitchThreshold", l: "modelSwitchThreshold", ph: "40%" },
       { k: "cooldownSeconds", l: "modelCooldown", ph: "900", num: true },
       { k: "minCallsSinceCompact", l: "modelMinCalls", ph: "12", num: true },
       { k: "maxAutoCompactions", l: "modelMaxComp", ph: "4", num: true },
@@ -2174,9 +2267,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
               '<div class="row-desc">' + esc(swModeHints[swMode] || swModeHints.guard) + '</div></div>' +
             '<div class="row-right"><div class="preset-chips">' + swModeChips + '</div></div>' +
           '</div>' +
-          '<div class="field" style="margin-top:10px">' +
+          '<div class="field sub-block' + (swMode === "off" ? " dimmed" : "") + '" style="margin-top:10px">' +
             '<div class="preset-row" style="margin-bottom:6px">' + swPresets + '</div>' +
             thresholdInput("accountSwitchThreshold", t("swThreshold"), t("swThresholdHint"), "40%") +
+            (swMode === "off" ? '<span class="field-hint">' + esc(t("swOffNote")) + '</span>' : '') +
           '</div>' +
         '</div>' +
       '</section>' +
@@ -2261,6 +2355,15 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       } catch (e) {}
     }
 
+    var swModeEff = String(swStatus.guardMode || draft.accountSwitchGuard || "guard").toLowerCase();
+    var swModeLabels = { guard: t("probeSwModeGuard"), advise: t("probeSwModeAdvise"), off: t("probeSwModeOff") };
+    var swModeLabel = swModeLabels[swModeEff] || swModeEff;
+    var swThrRaw = swStatus.threshold || draft.accountSwitchThreshold || "40%";
+    var swSafeVal = swModeEff === "off"
+      ? t("probeSwModeOff")
+      : swModeLabel + " · " + thresholdLabel(swThrRaw, SAMPLE_CAP);
+    var swSafeCls = swModeEff === "off" ? "pill-muted" : "pill-info";
+
     var probeHtml = probe.supported === false
       ? '<div class="empty-state empty-box">' + esc(t("probeUnsupported")) + (probe.reason ? ' (' + esc(probe.reason) + ')' : '') + '</div>'
       : '<div class="probe-grid">' +
@@ -2269,6 +2372,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
           '<div class="probe-cell"><div class="probe-key">' + esc(t("probeWindow")) + '</div><div class="probe-val mono">' + esc(probe.windowTitle || "—") + '</div></div>' +
           '<div class="probe-cell"><div class="probe-key">' + esc(t("probeIdle")) + '</div><div class="probe-val num">' + esc(probe.idleSeconds != null ? probe.idleSeconds + "s" : "—") + '</div></div>' +
           '<div class="probe-cell"><div class="probe-key">' + esc(t("probeAccountSwitch")) + '</div><div class="probe-val mono">' + esc(swDisplay) + '</div></div>' +
+          '<div class="probe-cell"><div class="probe-key">' + esc(t("probeSwGuardKey")) + '</div><div class="probe-val"><span class="pill ' + swSafeCls + '">' + esc(swSafeVal) + '</span></div></div>' +
         '</div>';
 
     var bundled = (src.pluginBundled || []).length;
@@ -2308,6 +2412,15 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
           var title = c.title ? String(c.title).trim() : "";
           var cidPrefix = c.cidPrefix || "--";
           var modelName = c.modelName ? String(c.modelName).trim() : "";
+          var swAction = c.accountSwitchLastAction ? String(c.accountSwitchLastAction) : "";
+          var swActionDefs = {
+            guard_blocked: { cls: "pill-warn", key: "swActionGuardBlocked" },
+            advised: { cls: "pill-info", key: "swActionAdvised" },
+            deduped_by_sibling: { cls: "pill-muted", key: "swActionDeduped" },
+            manual_compact: { cls: "pill-muted", key: "swActionManual" }
+          };
+          var swActionDef = swActionDefs[swAction];
+          var hasCacheHit = c.cacheHitPct != null && isFinite(Number(c.cacheHitPct));
           var subParts = [];
           if (title && c.cidPrefix) subParts.push('<span class="session-id">' + esc(cidPrefix) + '</span>');
           if (modelName) {
@@ -2324,6 +2437,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
             '<div class="session-top">' +
               '<div class="session-head">' + headHtml + '</div>' +
               '<div class="session-badges">' +
+                (swActionDef ? '<span class="pill ' + swActionDef.cls + '">' + esc(t(swActionDef.key)) + '</span>' : '') +
                 (c.handoffLimitReached ? '<span class="pill pill-warn">' + esc(t("handoffReached")) + '</span>' : '') +
                 '<span class="pill ' + pctPillCls + '">' + esc(hasPct ? pct.toFixed(1) + "%" : "--") + '</span>' +
               '</div>' +
@@ -2331,6 +2445,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
             '<div class="session-bar"><div class="session-fill ' + cls + '" style="width:' + w.toFixed(1) + '%"></div></div>' +
             '<div class="session-meta">' +
               (tok ? '<span>' + esc(tok) + '</span>' : '') +
+              (hasCacheHit ? '<span>' + esc(t("cacheHitLabel", { pct: Number(c.cacheHitPct).toFixed(1) })) + '</span>' : '') +
               '<span>' + esc((c.compactionCount || 0) + " " + t("compactionsShort")) + '</span>' +
               (c.lastOutcome ? '<span>' + esc(c.lastOutcome) + '</span>' : '') +
             '</div>' +
@@ -2716,6 +2831,15 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         draft.noticeStyle = style;
         renderAll();
         focusSelector('[data-action="set-style"][data-style="' + style + '"]');
+      }
+      return;
+    }
+    if (action === "preview-tier") {
+      var tier = target.getAttribute("data-tier");
+      if ((tier === "skip" || tier === "account_switch") && draft) {
+        previewTier = tier;
+        renderAll();
+        focusSelector('[data-action="preview-tier"][data-tier="' + tier + '"]');
       }
       return;
     }

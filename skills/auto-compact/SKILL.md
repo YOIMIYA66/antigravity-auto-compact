@@ -1,22 +1,22 @@
 ---
 name: auto-compact
-description: Configure, diagnose, and troubleshoot the Antigravity Auto-Compact plugin (visual MCP App settings panel, --show, --set, --reset, --doctor, multi-conversation background queue, wait-for-focus polling, customizable noticeStyle & desktopToast, workspace/per-model thresholds, macOS Accessibility, and Web/Mobile Remote Control).
+description: Configure, diagnose, and troubleshoot the Antigravity Auto-Compact plugin (visual MCP App settings panel, --show, --set, --reset, --doctor, multi-conversation background queue, wait-for-focus polling, customizable noticeStyle & desktopToast, account-switch cold-read guard, workspace/per-model thresholds, macOS Accessibility, and Web/Mobile Remote Control).
 ---
 
 # Auto-Compact Skill
 
 Manage the **Auto-Compact** plugin via the visual settings panel or `scripts/auto_compact.py` (resolved relative to the plugin directory).
 
-## Visual Settings Panel (MCP App, v1.4.0)
+## Visual Settings Panel (MCP App, v1.5.0)
 Open the interactive settings panel from:
 - Left Sidebar **Plugins** full-page view (`global` entrypoint),
 - Side Panel **`+` menu** / **Overview > Plugins** (`aux_pane` entrypoint), or
 - The plugin detail page's **Suggested Prompts** chip (`Open Auto-Compact visual settings panel`).
 
 The `open_settings` tool opens `ui://auto-compact/settings.html`. Inside the panel you can configure:
-- Master `enabled`, `dryRun`, 4 `noticeStyle` cards with live preview, `desktopToast` + one-click test toast, and bilingual `中文 / English` UI.
+- Master `enabled`, `dryRun`, 4 `noticeStyle` cards with live preview (toggle between safety-gate skip previews and account-switch cold-read previews), `desktopToast` + one-click test toast, and bilingual `中文 / English` UI.
 - Multi-conversation `backgroundQueue`, `backgroundWaitSeconds` presets, and live queued tabs management (remove one conversation or clear all).
-- Trigger/reset thresholds with live resolved token badges, cooldowns, 5 safety gates, account-switch cold-read guard (`guard` / `advise` / `off`, threshold `40%`), per-model `thresholdsByModel` rows, and live `--doctor` diagnostics.
+- Trigger/reset thresholds with live resolved token badges, cooldowns, 5 safety gates, account-switch cold-read guard (`guard` / `advise` / `off`, threshold `40%`), per-model `thresholdsByModel` rows (including per-model `accountSwitchThreshold`), and live `--doctor` diagnostics (including Switch Guard Mode with resolved 512K threshold, plus per-session `cacheHitPct` and `accountSwitchLastAction` badges such as Switch Blocked / Switch Advised / Sibling Deduped / Manual Compact).
 
 App-only tools (`get_settings`, `save_settings`, `reset_settings`, `test_toast`, `manage_queue`) declare `_meta.ui.visibility: ["app"]`, so they stay hidden from the model in the Antigravity App. Prefer one of these tools or the panel when the user wants to change settings visually. To run with zero MCP processes, `agy mcp disable auto-compact_settings` keeps 100% of hook functionality intact.
 
@@ -27,7 +27,7 @@ App-only tools (`get_settings`, `save_settings`, `reset_settings`, `test_toast`,
   - Enable optional native desktop toast: `python scripts/auto_compact.py --set desktopToast=true`
   - Per-model overrides: `python scripts/auto_compact.py --set 'thresholdsByModel={"claude":{"trigger":"50%","waitForFocusSeconds":120,"backgroundWaitSeconds":1800}}'`
 - Reset user overrides to defaults: `python scripts/auto_compact.py --reset`
-- Run full read-only diagnostics (config layers, notice/toast settings, shared background queue & watcher status, sibling Compact Guard detection, live desktop probe, recent conversations): `python scripts/auto_compact.py --doctor [--cwd <workspace>]`
+- Run full read-only diagnostics (config layers, notice/toast settings, shared background queue & watcher status, sibling Compact Guard detection, live desktop probe, account-switch status, and recent conversations with live `cacheHitPct` & `accountSwitchLastAction` telemetry): `python scripts/auto_compact.py --doctor [--cwd <workspace>]`
 
 ## Config Layers (lowest to highest priority)
 1. Plugin bundled `config.json`
@@ -35,7 +35,7 @@ App-only tools (`get_settings`, `save_settings`, `reset_settings`, `test_toast`,
 3. User persistent `~/.gemini/config/auto-compact.json` (and `$PLUGIN_DATA/config.json`)
 4. Environment variables (`AUTO_COMPACT_*`, including `AUTO_COMPACT_BACKGROUND_QUEUE`, `AUTO_COMPACT_BACKGROUND_WAIT_SEC`, `AUTO_COMPACT_NOTICE_STYLE`, `AUTO_COMPACT_DESKTOP_TOAST`, `AUTO_COMPACT_ACCOUNT_SWITCH_GUARD`, `AUTO_COMPACT_ACCOUNT_SWITCH_THRESHOLD`)
 
-`thresholdsByModel` matches the active model name by case-insensitive substring (longest match wins) and overrides `trigger`, `resetBelow`, `cooldownSeconds`, `minCallsSinceCompact`, `maxAutoCompactions`, `waitForFocusSeconds`, and `backgroundWaitSeconds`.
+`thresholdsByModel` matches the active model name by case-insensitive substring (longest match wins) and overrides `trigger`, `resetBelow`, `accountSwitchThreshold`, `cooldownSeconds`, `minCallsSinceCompact`, `maxAutoCompactions`, `waitForFocusSeconds`, and `backgroundWaitSeconds`.
 
 ## Background Queue, Notice Styles & Platform Behavior
 - **Persistent Multi-Conversation Background Queue (`backgroundQueue`, default `true`; `backgroundWaitSeconds`, default `1800s`)**: When you switch across Conversations A/B/C while agents run, one lightweight singleton watcher monitors all queued conversations (heartbeat-refreshed lock, zero focus stealing, auto-pruned if SQLite advances or you run `/compact` or send a new message) and compacts any queued conversation cleanly as soon as you switch back to its tab and pause `idleSeconds`. Set `backgroundQueue=false` to fall back to single-job `waitForFocusSeconds` mode (`180s` default; `0` for single-attempt).
@@ -46,5 +46,12 @@ App-only tools (`get_settings`, `save_settings`, `reset_settings`, `test_toast`,
   - `off`: suppresses inline `metadata.user_markdown` injection (still fires `desktopToast` if enabled).
   - `desktopToast`: non-blocking, zero-dependency OS toast (Windows WinRT / macOS `osascript` / Linux `notify-send`) on trigger, skip, or handoff limit.
 - **macOS**: Full 5-gate parity (idle via `ioreg`, clipboard/draft safety via `osascript`/`pbpaste`). Requires **System Settings -> Privacy & Security -> Accessibility** permission for Antigravity/Terminal.
-- **Account-Switch Cold-Read Guard (`accountSwitchGuard`, default `"guard"`; `accountSwitchThreshold`, default `"40%"`)**: Tail-reads non-sensitive `[auth-login] ... done` timestamps from `language_server.log` (zero credentials/PII) and compares against the conversation's last LLM call timestamp in read-only SQLite. Below threshold (`< 40%`), allows the turn directly with a zero-token card advising that continuing directly is cheapest; at/above threshold or handoff limit, `"guard"` mode performs a one-shot pre-call soft-block (`terminationBehavior: "terminate"`) before burning high-cost `0%` cold-read quota (resending once proceeds immediately; `/compact` is never blocked). Set `accountSwitchGuard=advise` for non-blocking advisory cards only, or `off` to disable.
+- **Account-Switch Cold-Read Guard (`accountSwitchGuard`, default `"guard"`; `accountSwitchThreshold`, default `"40%"`; per-model `thresholdsByModel.<pattern>.accountSwitchThreshold`)**: Tail-reads non-sensitive `[auth-login] ... done` timestamps from `language_server.log` (zero credentials/PII) and compares against the conversation's last LLM call timestamp in read-only SQLite. Tactics are 3-tier in `PreInvocation`:
+  - **`< 40%` (low tier)**: allow through immediately and inject a zero-token advisory card noting that continuing directly is cheapest.
+  - **`40%–55%` (high tier)**: `"guard"` mode performs a one-shot pre-call soft-block (`terminationBehavior: "terminate"`) to avoid a high-cost `0%` cold read (resending once proceeds immediately); `"advise"` mode shows a non-blocking advisory card only.
+  - **`>= 55%` or `>= 4` compactions (handoff tier)**: soft-block with handoff guidance (start a fresh chat or `/compact`); still one-shot, resending once proceeds.
+  - `/compact` inputs are always exempt (never blocked) and mark the pending switch as handled. Set `accountSwitchGuard=advise` for advisory-only, or `off` to disable entirely.
+  - **72h restart cache fallback**: if `language_server.log` is rotated, empty, or temporarily missing after an app restart, the last switch timestamp is restored from `~/.gemini/antigravity/.agy_last_account_switch.json` (72h TTL, 24h future-skew tolerance).
+  - **Race-free dual-plugin coordination with Compact Guard**: both plugins contend for an atomic `O_EXCL` claim file (`.agy_account_switch_<cid>_<switchTs>.claim`, 24h stale cleanup) so only one emits the card; losers record `accountSwitchLastAction: "deduped_by_sibling"` instead of duplicating notices.
+  - **Window title matching**: separator-delimited prefix matching (`" - "`, `" — "`, `" | "`) plus short-title/truncation handling fixes Short/CJK conversation titles that previously failed Gate 3 title match.
 - **Web / Mobile Remote Control**: Desktop focus gate holds safely without interrupting local work; a zero-token inline skip card appears on the next turn (automatically deduplicated with sibling Compact Guard when `deduplicateWithCompactGuard: true`).

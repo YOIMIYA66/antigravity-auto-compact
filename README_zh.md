@@ -6,7 +6,8 @@
   <p>
     <a href="./README.md">English</a> ·
     <a href="#工作原理架构图">架构图</a> ·
-    <a href="#可视化设置面板mcp-app--v140">可视化设置</a> ·
+    <a href="#可视化设置面板mcp-app--v150">可视化设置</a> ·
+    <a href="#切号冷读智能保护">切号保护</a> ·
     <a href="#实测拐点与默认阈值">实测默认阈值</a> ·
     <a href="#五重安全闸门windows--macos-完整对齐">五重安全闸门</a> ·
     <a href="#双插件协同对比">双插件对比</a> ·
@@ -28,13 +29,14 @@
 
 ## 为什么做 Auto-Compact？
 
-Google Antigravity 桌面端内置自动压缩要拖到 **`~495k–512k`（`~97%`）** 才触发。**Auto-Compact v1.4** 采用能实现真·自动压缩前提下风险最低的纯本地架构：
+Google Antigravity 桌面端内置自动压缩要拖到 **`~495k–512k`（`~97%`）** 才触发。**Auto-Compact v1.5** 采用能实现真·自动压缩前提下风险最低的纯本地架构：
 
 1. **绝不修改客户端二进制、绝不注入 Electron DOM、绝不调用未公开内部 RPC、绝不联网**。
 2. 借助官方 `Stop` + `PreInvocation` Hook 只读本地 SQLite（`?mode=ro`）。
 3. **持久化多会话后台队列（`backgroundQueue: true`，默认 `1800s` / 30 分钟）**：在会话 A 发完任务后切去会话 B/C 忙 5–20 分钟，单个轻量共享守护进程统一照看所有待压缩会话（绝不抢焦点、绝不碰剪贴板）；若 SQLite 发现你已手动 `/compact` 或发了新消息会**自动移出队列**；等你切回任意待压缩标签页并停手 `idleSeconds` 秒，立即无感自动 `/compact`。
 4. **Windows 与 macOS 五重安全闸门完整对齐**，全部放行后发送官方快捷键 **`Ctrl/Cmd+I` → `/compact ` → `Enter`** —— 服务端视角与你手动输入 `/compact` 回车 **100% 完全一致**。
 5. **可定制提醒样式（`card` / `compact` / `detailed` / `off`）+ 可选原生桌面 Toast（`desktopToast`）**：默认 `card` 样式采用 Antigravity 原生渲染的 GitHub Alert 卡片（`> [!NOTE]` / `> [!IMPORTANT]`）与 10 格可视化进度条（`▰`/`▱`），`0` Token 模型注入。
+6. **切号冷读智能保护（`accountSwitchGuard`，默认 `"guard"`）**：零隐私风险地追踪本地 `language_server.log`，在 `PreInvocation` 按上下文分三档防护，避免切换 Google 账号后首轮 `0%` KV 缓存冷读的高额消耗。
 
 > 可与纯提醒姊妹插件 **[Compact Guard](https://github.com/YOIMIYA66/antigravity-compact-guard)** 完美协同（`48%` 提前提醒 → `55%` 自动压缩 → `62%` 红线兜底，双插件自动去重不叠卡片）。
 
@@ -45,27 +47,43 @@ Google Antigravity 桌面端内置自动压缩要拖到 **`~495k–512k`（`~97%
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/architecture-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="./assets/architecture-light.svg" />
-  <img src="./assets/architecture-light.svg" alt="Auto-Compact v1.3 多会话后台队列与五重安全闸门架构图" width="100%" />
+  <img src="./assets/architecture-light.svg" alt="Auto-Compact v1.5 多会话后台队列与五重安全闸门架构图" width="100%" />
 </picture>
 
 ---
 
-## 可视化设置面板（MCP App） — v1.4.0
+## 可视化设置面板（MCP App） — v1.5.0
 
-Auto-Compact v1.4.0 内置零外部依赖的 **Antigravity MCP App** 可视化设置面板，可通过以下入口打开：
+Auto-Compact v1.5.0 内置零外部依赖的 **Antigravity MCP App** 可视化设置面板，可通过以下入口打开：
 1. **左侧边栏 → 插件（Plugins）** 全页视图（`global` 入口）；
 2. **侧边面板 `+` 菜单 → 概览（Overview）→ 插件**（`aux_pane` 入口）；
 3. 插件详情页的 **Suggested Prompts** 快捷提示（**Open Auto-Compact visual settings panel**）。
 
 所有配置均可视化完成：
-- 总开关 `enabled`、`dryRun` 演练模式、4 种 `noticeStyle`（`card` / `compact` / `detailed` / `off`）带**实时预览**、`desktopToast` 与一键**发送测试通知**按钮，支持 `中文 / English` 双语界面。
+- 总开关 `enabled`、`dryRun` 演练模式、4 种 `noticeStyle`（`card` / `compact` / `detailed` / `off`）带**实时预览**（支持在安全闸门跳过与切号冷读拦截预览间切换）、`desktopToast` 与一键**发送测试通知**按钮，支持 `中文 / English` 双语界面。
 - 多会话 `backgroundQueue`、`backgroundWaitSeconds` 快捷预设，以及**实时队列面板**（可移除单个会话或一键清空）。
 - 触发/重置阈值（实时显示 `≈ 282K / 512K` 换算徽章）、冷却时间与五重安全闸门。
-- 可视化的按模型 `thresholdsByModel` 规则编辑，以及实时 `--doctor` 诊断（桌面探测、配置层级、Compact Guard 检测、近期会话）。
+- 切号冷读保护控制（`guard` / `advise` / `off`、阈值 `40%`，关闭时阈值区块自动变淡并提示软拦截失效），以及可视化的按模型 `thresholdsByModel` 规则编辑（支持按模型覆盖 `accountSwitchThreshold`）。
+- 实时 `--doctor` 诊断：桌面探测、带 512K 解析阈值的切号保护模式、配置层级、Compact Guard 检测，以及近期会话的实时 `cacheHitPct` 与切号动作遥测（`guard_blocked` / `advised` / `deduped_by_sibling` / `manual_compact`）。
 
 面板以本地 stdio MCP 服务运行（`mcp_config.json` → `scripts/mcp_launcher.mjs` → `scripts/settings_mcp.py`，仅用 Python 3 标准库与 Node.js 内置模块）。仅应用可见的工具（`get_settings`、`save_settings`、`reset_settings`、`test_toast`、`manage_queue`）声明了 `_meta.ui.visibility: ["app"]`，在 Antigravity App 中对模型隐藏。设置界面为单文件自包含 HTML（`assets/settings-ui.html`），不含任何外部脚本、字体或 CDN 链接。
 
 **零 MCP 进程方案**：Hook 与触发器 Worker 完全未改动，也不依赖 MCP 服务。如果你不希望常驻额外 MCP 进程，可执行 `agy mcp disable auto-compact_settings`，所有 Hook 功能仍然 100% 正常工作，CLI `--set` / `--doctor` 同样可用。
+
+---
+
+## 切号冷读智能保护
+
+切换 Google 账号会让 KV 缓存归零，首轮对话变成高成本冷读。Auto-Compact 采用**零隐私风险**的本地检测：仅尾读 `language_server.log` 中不含敏感信息的 `[auth-login] ... done` 时间戳（不读取凭据、无 PII、不联网），并与只读 SQLite 中该会话最近一次模型调用时间对比。
+
+在 `PreInvocation` 中按上下文分三档处理：
+- **`< 40%`**：直接放行，并注入一张 0-Token 提示卡片（直接继续最省额度）。
+- **`40%–55%`**：`guard` 模式执行一次预调用软拦截，避免消耗高成本冷读（再发一次立即放行）；`advise` 模式仅展示不阻塞的提示卡片。
+- **`>= 55%` 或已压缩 `>= 4` 次**：交接档软拦截，建议 `handoff` 开新会话或 `/compact`。
+
+`/compact` 输入永远豁免，并会将该次切号标记为已处理。`thresholdsByModel` 中任意模型规则均可覆盖 `accountSwitchThreshold`（例如 `{"claude":{"accountSwitchThreshold":"30%"}}`）。语言服务重启或日志轮转后，最近切号时间可通过 **72 小时缓存**（`~/.gemini/antigravity/.agy_last_account_switch.json`）恢复。与 Compact Guard 的协同通过按「会话 + 切号时间戳」的原子 `O_EXCL` claim 文件实现**无竞态去重**，保证同一轮只会有一个插件出卡片。
+
+`--doctor` 与可视化设置面板会展示每个会话的实时 `cacheHitPct`，以及 `accountSwitchStatus`（切号保护模式 + 512K 解析阈值）和 `accountSwitchLastAction` 遥测（`guard_blocked` / `advised` / `deduped_by_sibling` / `manual_compact`）。
 
 ---
 
@@ -154,12 +172,12 @@ git clone https://github.com/YOIMIYA66/antigravity-auto-compact.git ~/.gemini/co
 3. **项目级配置文件**（`<项目根目录>/.agents/auto-compact.json`）
 4. **插件内置实测默认**（`config.json`）
 
-`thresholdsByModel` 会在上述基础上按当前模型名（不区分大小写、最长子串优先）进行模型级覆盖（支持 `trigger`、`resetBelow`、`cooldownSeconds`、`minCallsSinceCompact`、`maxAutoCompactions`、`waitForFocusSeconds` 与 `backgroundWaitSeconds`）。
+`thresholdsByModel` 会在上述基础上按当前模型名（不区分大小写、最长子串优先）进行模型级覆盖（支持 `trigger`、`resetBelow`、`accountSwitchThreshold`、`cooldownSeconds`、`minCallsSinceCompact`、`maxAutoCompactions`、`waitForFocusSeconds` 与 `backgroundWaitSeconds`）。
 
 ### 一条命令体检 / 查看 / 修改 / 重置配置
 
 ```bash
-# 一键全面体检（配置层级、共享后台队列状态、前台窗口实时探测、近期记录）
+# 一键全面体检（配置层级、共享后台队列状态、前台窗口实时探测、cacheHitPct 与切号遥测）
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --doctor
 
 # 查看当前生效配置（及 512K 窗口下的换算值）

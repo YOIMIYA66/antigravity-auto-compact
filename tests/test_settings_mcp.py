@@ -1,4 +1,4 @@
-"""Unit tests for Auto-Compact v1.4.0 visual settings panel (MCP App)."""
+"""Unit tests for Auto-Compact v1.5.0 visual settings panel (MCP App)."""
 
 from __future__ import annotations
 
@@ -68,7 +68,7 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual(resp["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual(
             resp["result"]["serverInfo"],
-            {"name": "auto-compact-settings", "version": "1.4.0"},
+            {"name": "auto-compact-settings", "version": "1.5.0"},
         )
         self.assertEqual(resp["result"]["capabilities"], {"tools": {}, "resources": {}})
 
@@ -167,7 +167,7 @@ class SettingsMcpTests(unittest.TestCase):
             self.assertEqual(res["content"][0]["type"], "text")
             self.assertTrue(res["content"][0]["text"].strip())
             snap = res["structuredContent"]
-            self.assertEqual(snap["version"], "1.4.0")
+            self.assertEqual(snap["version"], "1.5.0")
             self.assertEqual(snap["effectiveConfig"]["trigger"], "55%")
             self.assertEqual(snap["defaults"]["trigger"], "55%")
             self.assertEqual(snap["defaults"]["noticeStyle"], "card")
@@ -188,6 +188,7 @@ class SettingsMcpTests(unittest.TestCase):
                 [
                     "trigger",
                     "resetBelow",
+                    "accountSwitchThreshold",
                     "cooldownSeconds",
                     "minCallsSinceCompact",
                     "maxAutoCompactions",
@@ -532,7 +533,7 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual(len(lines), 4)
         responses = [json.loads(ln) for ln in lines]
         self.assertEqual([r["id"] for r in responses], [1, 2, 3, 4])
-        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.4.0")
+        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.5.0")
         self.assertEqual(
             [t["name"] for t in responses[1]["result"]["tools"]],
             ["open_settings", "get_settings", "save_settings", "reset_settings", "test_toast", "manage_queue"],
@@ -541,7 +542,7 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual(contents["mimeType"], "text/html;profile=mcp-app")
         self.assertIn("ui/initialize", contents["text"])
         snap = responses[3]["result"]["structuredContent"]
-        self.assertEqual(snap["version"], "1.4.0")
+        self.assertEqual(snap["version"], "1.5.0")
         self.assertEqual(snap["effectiveConfig"]["trigger"], "55%")
 
     def test_node_launcher_stdio_when_node_available(self) -> None:
@@ -569,7 +570,7 @@ class SettingsMcpTests(unittest.TestCase):
         responses = [json.loads(ln) for ln in lines]
         self.assertEqual(len(responses), 2)
         self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "auto-compact-settings")
-        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.4.0")
+        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.5.0")
         self.assertEqual(len(responses[1]["result"]["tools"]), 6)
 
     # ------------------------------------------------------------------
@@ -606,6 +607,21 @@ class SettingsMcpTests(unittest.TestCase):
         for url in re.findall(r"https?://[^\"'\s<>]+", html):
             self.assertEqual(url, "http://www.w3.org/2000/svg")
 
+    def test_settings_ui_v150_polish_markers(self) -> None:
+        html = (ROOT / "assets" / "settings-ui.html").read_text(encoding="utf-8")
+        self.assertIn('UI_VERSION = "1.5.0"', html)
+        self.assertIn("v1.5.0", html)
+        self.assertNotIn("1.4.0", html)
+        self.assertRegex(
+            html,
+            r'MODEL_KEYS\s*=\s*\[[^\]]*"accountSwitchThreshold"',
+        )
+        self.assertIn('aria-controls="panel-', html)
+        self.assertIn("accountSwitchPreviews", html)
+        self.assertIn("cacheHitPct", html)
+        self.assertIn("第 {n} 次登录", html)
+        self.assertNotIn("第 #{n} 次登录", html)
+
     def test_snapshot_recent_conversations_include_titles(self) -> None:
         import sqlite3
 
@@ -633,6 +649,90 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual(recent[0]["cidPrefix"], cid[:12])
         self.assertEqual(recent[0]["title"], "FigureAtlas Upgrade")
 
+    def test_snapshot_resolved_200k_and_account_switch_previews(self) -> None:
+        snap = _tool("get_settings", {})["structuredContent"]
+        for resolved_key in ("resolvedAt512k", "resolvedAt200k"):
+            for key in ("trigger", "resetBelow", "accountSwitchThreshold"):
+                self.assertEqual(
+                    set(snap[resolved_key][key].keys()),
+                    {"raw", "tokens", "label", "pct"},
+                    f"{resolved_key}.{key}",
+                )
+        r200 = snap["resolvedAt200k"]
+        self.assertEqual(r200["trigger"]["raw"], "55%")
+        self.assertEqual(r200["trigger"]["tokens"], 110_000)
+        self.assertEqual(r200["trigger"]["pct"], 55)
+        self.assertIn("55%", r200["trigger"]["label"])
+        self.assertEqual(r200["resetBelow"]["tokens"], 50_000)
+        self.assertEqual(r200["resetBelow"]["pct"], 25)
+        self.assertEqual(r200["accountSwitchThreshold"]["tokens"], 80_000)
+        self.assertEqual(r200["accountSwitchThreshold"]["pct"], 40)
+
+        previews = snap["accountSwitchPreviews"]
+        for lang in ("zh", "en"):
+            for style in ("card", "compact", "detailed", "off"):
+                self.assertIn(style, previews[lang])
+        self.assertEqual(previews["zh"]["off"], "")
+        self.assertEqual(previews["en"]["off"], "")
+        self.assertIn("[!IMPORTANT]", previews["en"]["card"])
+        self.assertIn("已拦下切号冷读确认", previews["zh"]["card"])
+        self.assertIn("blocked post-switch cold read", previews["en"]["compact"])
+        self.assertIn("已拦下切号后的首轮冷读确认", previews["zh"]["detailed"])
+        self.assertIn("Safety Gate Held", snap["noticePreviews"]["en"]["card"])
+        self.assertNotEqual(snap["noticePreviews"]["en"]["card"], previews["en"]["card"])
+
+    def test_snapshot_queue_lookup_matches_expected_title(self) -> None:
+        cid_wrong = "abcdef12-3456-7890-aaaa-aaaaaaaaaaaa"
+        cid_right = "abcdef12-3456-7890-bbbb-bbbbbbbbbbbb"
+        ac.save_queue(
+            self.queue_file,
+            {
+                cid_wrong: {
+                    "expectedTitle": "Other",
+                    "title": "Expected",
+                    "enqueuedAt": 100,
+                    "pct": 60,
+                },
+                cid_right: {"expectedTitle": "Expected", "enqueuedAt": 100, "pct": 61},
+            },
+        )
+        fake_doctor = {
+            "backgroundQueueStatus": {
+                "queuedConversations": [
+                    {
+                        "cidPrefix": cid_wrong[:12],
+                        "title": "Expected",
+                        "enqueuedAt": 100,
+                        "pct": 61,
+                    }
+                ]
+            }
+        }
+        with mock.patch.object(ac, "run_doctor", return_value=fake_doctor):
+            snap = sm.build_state_snapshot()
+        item = snap["doctor"]["backgroundQueueStatus"]["queuedConversations"][0]
+        self.assertEqual(item["conversationId"], cid_right)
+
+    def test_save_settings_model_override_account_switch_threshold(self) -> None:
+        res = _tool(
+            "save_settings",
+            {"thresholdsByModel": {"claude": {"accountSwitchThreshold": "30%"}}},
+        )
+        self.assertFalse(res.get("isError", False))
+        snap = res["structuredContent"]["state"]
+        self.assertEqual(
+            snap["effectiveConfig"]["thresholdsByModel"]["claude"]["accountSwitchThreshold"],
+            "30%",
+        )
+        self.assertIn("accountSwitchThreshold", snap["modelOverrideKeys"])
+        before = self.user_cfg.read_text(encoding="utf-8")
+        bad = _tool(
+            "save_settings",
+            {"thresholdsByModel": {"claude": {"accountSwitchThreshold": "250%"}}},
+        )
+        self.assertTrue(bad.get("isError", False))
+        self.assertEqual(self.user_cfg.read_text(encoding="utf-8"), before)
+
     def test_manifest_and_mcp_config(self) -> None:
         mcp_cfg = json.loads((ROOT / "mcp_config.json").read_text(encoding="utf-8"))
         self.assertEqual(
@@ -647,10 +747,13 @@ class SettingsMcpTests(unittest.TestCase):
             },
         )
         plugin = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(plugin["version"], "1.4.0")
+        self.assertEqual(plugin["version"], "1.5.0")
         prompts = plugin.get("suggestedPrompts", [])
         self.assertEqual(len(prompts), 3)
         self.assertIn("visual settings", prompts[0].lower())
+        launcher_src = (ROOT / "scripts" / "mcp_launcher.mjs").read_text(encoding="utf-8")
+        self.assertIn("windowsHide: true", launcher_src)
+        self.assertNotIn("windowsHide: false", launcher_src)
 
 
 if __name__ == "__main__":
