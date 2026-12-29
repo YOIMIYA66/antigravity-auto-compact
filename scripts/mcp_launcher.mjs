@@ -7,14 +7,27 @@ const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const scriptPath = path.join(scriptDir, "settings_mcp.py");
 
 const candidates = [];
-const envPython = process.env.AUTO_COMPACT_PYTHON;
-if (envPython && envPython.trim()) {
-  candidates.push({ cmd: envPython.trim(), prefix: [] });
+let envPython = (process.env.AUTO_COMPACT_PYTHON || "").trim();
+if (
+  envPython.length >= 2 &&
+  ((envPython.startsWith('"') && envPython.endsWith('"')) ||
+    (envPython.startsWith("'") && envPython.endsWith("'")))
+) {
+  envPython = envPython.slice(1, -1).trim();
+}
+if (envPython) {
+  candidates.push({ cmd: envPython, prefix: [] });
 }
 if (process.platform === "win32") {
-  candidates.push({ cmd: "python", prefix: [] });
   candidates.push({ cmd: "py", prefix: ["-3"] });
+  candidates.push({ cmd: "python", prefix: [] });
   candidates.push({ cmd: "python3", prefix: [] });
+} else if (process.platform === "darwin") {
+  candidates.push({ cmd: "/opt/homebrew/bin/python3", prefix: [] });
+  candidates.push({ cmd: "/usr/local/bin/python3", prefix: [] });
+  candidates.push({ cmd: "python3", prefix: [] });
+  candidates.push({ cmd: "/usr/bin/python3", prefix: [] });
+  candidates.push({ cmd: "python", prefix: [] });
 } else {
   candidates.push({ cmd: "python3", prefix: [] });
   candidates.push({ cmd: "python", prefix: [] });
@@ -58,8 +71,10 @@ const child = spawn(chosen.cmd, [...chosen.prefix, "-u", scriptPath], {
   env: childEnv,
 });
 
+let forwardedSignal = null;
 for (const sig of ["SIGINT", "SIGTERM"]) {
   process.on(sig, () => {
+    forwardedSignal = sig;
     try {
       child.kill(sig);
     } catch {
@@ -74,5 +89,15 @@ child.on("error", (err) => {
 });
 
 child.on("exit", (code, signal) => {
-  process.exit(code ?? (signal ? 0 : 1));
+  if (typeof code === "number") {
+    process.exit(code);
+  }
+  if (signal && forwardSignalMatches(signal)) {
+    process.exit(0);
+  }
+  process.exit(1);
 });
+
+function forwardSignalMatches(signal) {
+  return forwardedSignal !== null && signal === forwardedSignal;
+}

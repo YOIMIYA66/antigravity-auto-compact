@@ -1,4 +1,4 @@
-"""Unit tests for Auto-Compact v1.5.0 visual settings panel (MCP App)."""
+"""Unit tests for Auto-Compact v1.6.0 visual settings panel (MCP App)."""
 
 from __future__ import annotations
 
@@ -74,6 +74,11 @@ class SettingsMcpTests(unittest.TestCase):
 
         default_resp = _call("initialize", {})
         self.assertEqual(default_resp["result"]["protocolVersion"], "2025-03-26")
+
+        unknown_resp = _call("initialize", {"protocolVersion": "1999-01-01"})
+        self.assertEqual(unknown_resp["result"]["protocolVersion"], "2025-03-26")
+        trimmed_resp = _call("initialize", {"protocolVersion": " 2025-06-18 "})
+        self.assertEqual(trimmed_resp["result"]["protocolVersion"], "2025-06-18")
 
         self.assertEqual(_call("ping")["result"], {})
 
@@ -194,8 +199,13 @@ class SettingsMcpTests(unittest.TestCase):
                     "maxAutoCompactions",
                     "waitForFocusSeconds",
                     "backgroundWaitSeconds",
+                    "idleColdReadMinutes",
+                    "idleColdReadMode",
+                    "idleColdReadThreshold",
                 ],
             )
+            self.assertEqual(snap["modelOverrideKeys"], snap["resolvableModelOverrideKeys"])
+            self.assertEqual(len(snap["modelOverrideKeys"]), 11)
             doctor = snap["doctor"]
             for key in (
                 "backgroundQueueStatus",
@@ -464,7 +474,7 @@ class SettingsMcpTests(unittest.TestCase):
             {"updates": {"trigger": "abc"}},
             {"updates": {"trigger": "150%"}},
             {"updates": {"trigger": "-5%"}},
-            {"updates": {"trigger": 0}},
+            {"updates": {"trigger": -1}},
             {"updates": {"trigger": True}},
             {"updates": {"commandText": ""}},
             {"updates": {"commandText": "   "}},
@@ -597,12 +607,16 @@ class SettingsMcpTests(unittest.TestCase):
         empty_root.mkdir(parents=True)
         os.environ["PLUGIN_ROOT"] = str(empty_root)
         try:
-            with self.assertRaises(FileNotFoundError):
-                sm._load_ui_html()
-            missing = _call("resources/read", {"uri": sm.APP_URI})
-            self.assertEqual(missing["error"]["code"], -32002)
+            fallback_text = sm._load_ui_html()
+            self.assertIn("ui/initialize", fallback_text)
+            fallback_resp = _call("resources/read", {"uri": sm.APP_URI})
+            self.assertIn("ui/initialize", fallback_resp["result"]["contents"][0]["text"])
         finally:
             os.environ.pop("PLUGIN_ROOT", None)
+
+        with mock.patch.object(sm, "_load_ui_html", side_effect=FileNotFoundError("missing ui")):
+            missing = _call("resources/read", {"uri": sm.APP_URI})
+            self.assertEqual(missing["error"]["code"], -32002)
 
     def test_manage_queue_remove_and_clear(self) -> None:
         qpath = Path(os.environ["AUTO_COMPACT_QUEUE_PATH"])
@@ -792,8 +806,9 @@ class SettingsMcpTests(unittest.TestCase):
 
     def test_settings_ui_v150_polish_markers(self) -> None:
         html = (ROOT / "assets" / "settings-ui.html").read_text(encoding="utf-8")
-        self.assertIn('UI_VERSION = "1.5.0"', html)
-        self.assertIn("v1.5.0", html)
+        self.assertIn('UI_VERSION = "1.6.0"', html)
+        self.assertIn("v1.6.0", html)
+        self.assertNotIn("1.5.0", html)
         self.assertNotIn("1.4.0", html)
         self.assertRegex(
             html,
@@ -1113,6 +1128,14 @@ class SettingsMcpTests(unittest.TestCase):
             "data-dirty-tab",
             "tab-dirty-dot",
             "updateDirtyTabDots",
+            "preview-tiers",
+            "data-err-display",
+            "has-right-fade",
+            "historyOpen",
+            "lowerLayerModelKeys",
+            "accountSwitchAdvisePreviews",
+            "idleColdReadAdvisePreviews",
+            "handoffPreviews",
         ):
             self.assertIn(marker, html, marker)
 
@@ -1139,6 +1162,404 @@ class SettingsMcpTests(unittest.TestCase):
                 0,
                 f"inline script {index} failed node --check:\n{proc.stderr or proc.stdout}",
             )
+
+    def test_manage_queue_clear_uses_locked_helper_and_surfaces_errors(self) -> None:
+        qpath = Path(os.environ["AUTO_COMPACT_QUEUE_PATH"])
+        cid = "conv-1234567890-ccc"
+        now = time.time()
+        ac.enqueue_background_job(
+            qpath,
+            {"conversationId": cid, "expectedTitle": "Clear tab", "pct": 60.0},
+            now + 1800,
+            now=now,
+        )
+        with mock.patch.object(ac, "clear_queue", wraps=ac.clear_queue) as clear_mock:
+            res = _tool("manage_queue", {"action": "clear", "includeDoctor": False})
+        self.assertFalse(res.get("isError", False))
+        self.assertTrue(res["structuredContent"]["ok"])
+        self.assertEqual(res["structuredContent"]["removedCount"], 1)
+        clear_mock.assert_called_once_with(qpath)
+        self.assertEqual(ac.load_queue(qpath), {})
+
+        ac.enqueue_background_job(
+            qpath,
+            {"conversationId": cid, "expectedTitle": "Clear tab", "pct": 60.0},
+            now + 1800,
+            now=now,
+        )
+        with mock.patch.object(ac, "_atomic_write_json", side_effect=OSError("disk full")):
+            err_res = _tool("manage_queue", {"action": "clear", "includeDoctor": False})
+        self.assertTrue(err_res.get("isError", False), err_res)
+        self.assertFalse(err_res["structuredContent"]["ok"])
+        self.assertIn("disk full", err_res["structuredContent"]["error"])
+        self.assertEqual(list(ac.load_queue(qpath).keys()), [cid])
+
+        bad_inc = _tool("manage_queue", {"action": "clear", "includeDoctor": "no"})
+        self.assertTrue(bad_inc.get("isError", False))
+        self.assertFalse(bad_inc["structuredContent"]["ok"])
+
+    def test_load_ui_html_falls_back_when_plugin_root_missing(self) -> None:
+        missing_root = self.tmp / "nonexistent-plugin-root"
+        os.environ["PLUGIN_ROOT"] = str(missing_root)
+        try:
+            html = sm._load_ui_html()
+            self.assertIn("ui/initialize", html)
+            self.assertIn("Auto-Compact", html)
+            resp = _call("resources/read", {"uri": sm.APP_URI})
+            self.assertIn("ui/initialize", resp["result"]["contents"][0]["text"])
+        finally:
+            os.environ.pop("PLUGIN_ROOT", None)
+
+    def test_save_settings_hardening_validation_contracts(self) -> None:
+        before = self.user_cfg.read_text(encoding="utf-8") if self.user_cfg.is_file() else ""
+        bad_cmd_cases = [
+            "bad\ncmd",
+            "bad\rcmd",
+            "bad\x00cmd",
+            "bad\x1fcmd",
+            "bad\x7fcmd",
+            "x" * 129,
+            {"idleColdReadMode": 123},
+            {"resetBelow": "150%"},
+            {"minCallsSinceCompact": -1},
+            {"minCallsSinceCompact": 1.5},
+            {"maxAutoCompactions": -1},
+            {"maxAutoCompactions": 2.5},
+            {"softSkipRetrySeconds": -1},
+            {"softSkipRetrySeconds": 1.5},
+            {"focusPollSeconds": -1},
+            {"idleSeconds": -1},
+        ]
+        for case in bad_cmd_cases:
+            updates = {"commandText": case} if isinstance(case, str) else case
+            with self.subTest(updates=updates):
+                res = _tool("save_settings", {"updates": updates})
+                self.assertTrue(res.get("isError", False), res)
+                self.assertFalse(res["structuredContent"]["ok"])
+        self.assertEqual(self.user_cfg.read_text(encoding="utf-8") if self.user_cfg.is_file() else "", before)
+
+        accepted_cmd = "x" * 128
+        res_cmd = _tool("save_settings", {"updates": {"commandText": accepted_cmd}})
+        self.assertFalse(res_cmd.get("isError", False))
+        self.assertEqual(res_cmd["structuredContent"]["state"]["effectiveConfig"]["commandText"], accepted_cmd)
+
+        res_none = _tool("save_settings", {"updates": None})
+        self.assertFalse(res_none.get("isError", False))
+        self.assertTrue(res_none["structuredContent"]["ok"])
+        self.assertEqual(res_none["structuredContent"]["updatedKeys"], [])
+
+        res_zero = _tool(
+            "save_settings",
+            {
+                "updates": {
+                    "trigger": 0,
+                    "resetBelow": 0,
+                    "accountSwitchThreshold": 0,
+                    "idleColdReadThreshold": 0,
+                },
+                "thresholdsByModel": {"claude": {"trigger": 0}},
+            },
+        )
+        self.assertFalse(res_zero.get("isError", False))
+        eff_zero = res_zero["structuredContent"]["state"]["effectiveConfig"]
+        for key in ("trigger", "resetBelow", "accountSwitchThreshold", "idleColdReadThreshold"):
+            self.assertEqual(eff_zero[key], "off", key)
+        self.assertEqual(eff_zero["thresholdsByModel"]["claude"]["trigger"], "off")
+
+        res_model_idle = _tool(
+            "save_settings",
+            {"thresholdsByModel": {"claude": {"idleColdReadMode": "guard"}}},
+        )
+        self.assertFalse(res_model_idle.get("isError", False))
+        self.assertEqual(
+            res_model_idle["structuredContent"]["state"]["effectiveConfig"]["thresholdsByModel"]["claude"]["idleColdReadMode"],
+            "guard",
+        )
+        for bad_override in (
+            {"thresholdsByModel": {"claude": {"idleColdReadMode": "nope"}}},
+            {"thresholdsByModel": {"claude": {"idleColdReadMode": 123}}},
+        ):
+            with self.subTest(bad_override=bad_override):
+                bad = _tool("save_settings", bad_override)
+                self.assertTrue(bad.get("isError", False), bad)
+                self.assertFalse(bad["structuredContent"]["ok"])
+
+    def test_snapshot_previews_lower_layer_and_model_keys(self) -> None:
+        ws = self.tmp / "workspace-layer"
+        agents = ws / ".agents"
+        agents.mkdir(parents=True)
+        (agents / "auto-compact.json").write_text(
+            json.dumps({"thresholdsByModel": {"WorkspaceRule": {"trigger": "50%"}}}),
+            encoding="utf-8",
+        )
+        plugin_data = self.tmp / "plugin-data-layer"
+        plugin_data.mkdir()
+        (plugin_data / "config.json").write_text(
+            json.dumps({"thresholdsByModel": {"DataRule": {"idleColdReadMode": "guard"}}}),
+            encoding="utf-8",
+        )
+        os.environ["PLUGIN_DATA"] = str(plugin_data)
+        try:
+            _tool(
+                "save_settings",
+                {"thresholdsByModel": {"UserOnly": {"trigger": "45%"}}, "cwd": str(ws)},
+            )
+            snap = _tool("get_settings", {"cwd": str(ws)})["structuredContent"]
+        finally:
+            os.environ.pop("PLUGIN_DATA", None)
+
+        self.assertEqual(snap["version"], "1.6.0")
+        self.assertIn("WorkspaceRule", snap["lowerLayerModelKeys"])
+        self.assertIn("DataRule", snap["lowerLayerModelKeys"])
+        self.assertNotIn("UserOnly", snap["lowerLayerModelKeys"])
+        self.assertEqual(len(snap["modelOverrideKeys"]), 11)
+        for key in ("idleColdReadMinutes", "idleColdReadMode", "idleColdReadThreshold"):
+            self.assertIn(key, snap["modelOverrideKeys"])
+
+        for preview_key in (
+            "handoffPreviews",
+            "accountSwitchPreviews",
+            "accountSwitchAdvisePreviews",
+            "idleColdReadPreviews",
+            "idleColdReadAdvisePreviews",
+        ):
+            previews = snap[preview_key]
+            for lang in ("zh", "en"):
+                for style in ("card", "compact", "detailed", "off"):
+                    self.assertIn(style, previews[lang], f"{preview_key}.{lang}.{style}")
+                self.assertEqual(previews[lang]["off"], "", f"{preview_key}.{lang}.off")
+        self.assertNotEqual(
+            snap["accountSwitchPreviews"]["en"]["card"],
+            snap["accountSwitchAdvisePreviews"]["en"]["card"],
+        )
+        self.assertNotEqual(
+            snap["idleColdReadPreviews"]["en"]["card"],
+            snap["idleColdReadAdvisePreviews"]["en"]["card"],
+        )
+        self.assertIn("Non-Blocking", snap["idleColdReadAdvisePreviews"]["en"]["card"])
+        self.assertIn("4-compaction limit", snap["handoffPreviews"]["en"]["card"])
+        self.assertIn("已压 `4` 次", snap["handoffPreviews"]["zh"]["card"])
+
+        _tool("save_settings", {"updates": {"maxAutoCompactions": 7}, "cwd": str(ws)})
+        snap7 = _tool("get_settings", {"cwd": str(ws)})["structuredContent"]
+        self.assertIn("7-compaction limit", snap7["handoffPreviews"]["en"]["card"])
+        self.assertIn("`7` compactions", snap7["handoffPreviews"]["en"]["card"])
+        self.assertIn("7-compaction limit", snap7["handoffPreviews"]["en"]["compact"])
+        self.assertIn("累计 7 次", snap7["handoffPreviews"]["zh"]["detailed"])
+
+    def test_launcher_node_check_quoted_python_and_missing_python(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        launcher = ROOT / "scripts" / "mcp_launcher.mjs"
+        check = subprocess.run(
+            [node_bin, "--check", str(launcher)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(check.returncode, 0, check.stderr or check.stdout)
+
+        env = dict(os.environ)
+        env["AUTO_COMPACT_PYTHON"] = f'"{sys.executable}"'
+        requests = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}]
+        payload = ("\n".join(json.dumps(r) for r in requests) + "\n").encode("utf-8")
+        proc = subprocess.run(
+            [node_bin, str(launcher)],
+            input=payload,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+        responses = [json.loads(ln) for ln in proc.stdout.decode("utf-8").splitlines() if ln.strip()]
+        self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "auto-compact-settings")
+        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.6.0")
+
+        src = launcher.read_text(encoding="utf-8")
+        start = src.index('if (process.platform === "win32") {')
+        end = src.index("function works(candidate) {")
+        isolated = src[:start] + src[end:]
+        iso_path = self.tmp / "mcp_launcher_missing_python.mjs"
+        iso_path.write_text(isolated, encoding="utf-8")
+        env_bad = dict(os.environ)
+        missing_py = self.tmp / "no-such-python"
+        env_bad["AUTO_COMPACT_PYTHON"] = str(missing_py)
+        proc_bad = subprocess.run(
+            [node_bin, str(iso_path)],
+            input=b"",
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env_bad,
+            timeout=30,
+        )
+        self.assertNotEqual(proc_bad.returncode, 0)
+        stderr_text = proc_bad.stderr.decode("utf-8", errors="replace")
+        self.assertIn("No working Python", stderr_text)
+        self.assertIn("no-such-python", stderr_text)
+
+    def test_settings_ui_behavioral_js(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        html = (ROOT / "assets" / "settings-ui.html").read_text(encoding="utf-8")
+        scripts = re.findall(
+            r"<script(?![^>]*\bsrc\s*=)[^>]*>(.*?)</script>",
+            html,
+            re.S | re.I,
+        )
+        self.assertTrue(scripts)
+        script = scripts[0]
+        boot_marker = (
+            'if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);\n'
+            "  else boot();"
+        )
+        self.assertIn(boot_marker, script)
+        inject = (
+            "  globalThis.__ac = {\n"
+            "    I18N: I18N,\n"
+            "    UI_VERSION: UI_VERSION,\n"
+            "    buildDiagnosticsSummary: buildDiagnosticsSummary,\n"
+            "    applyDraftToPreview: applyDraftToPreview,\n"
+            "    toFileUri: toFileUri,\n"
+            "    localHandoffPreview: localHandoffPreview,\n"
+            "    computeInheritedModels: computeInheritedModels,\n"
+            "    setState: function (s) { state = s; },\n"
+            "    setDraft: function (d) { draft = d; }\n"
+            "  };"
+        )
+        patched = script.replace(boot_marker, inject)
+        unc_path = r"\\server\share\My File 100%.txt"
+        win_path = r"C:\Users\a b\config 100%.json"
+        preamble = """
+const noop = () => {};
+function makeEl() {
+  return {
+    addEventListener: noop,
+    removeEventListener: noop,
+    setAttribute: noop,
+    removeAttribute: noop,
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    classList: { add: noop, remove: noop, toggle: noop, contains: () => false },
+    style: {},
+    focus: noop,
+    select: noop,
+    appendChild: noop,
+    insertBefore: noop,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    closest: () => null,
+    innerHTML: "",
+    textContent: ""
+  };
+}
+const winStub = { addEventListener: noop, parent: null, scrollY: 0, scrollTo: noop, innerWidth: 420, innerHeight: 800 };
+winStub.parent = winStub;
+const docStub = {
+  readyState: "complete",
+  documentElement: makeEl(),
+  body: makeEl(),
+  title: "",
+  getElementById: () => makeEl(),
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  createElement: () => makeEl(),
+  createTextNode: () => makeEl(),
+  addEventListener: noop,
+  execCommand: () => false
+};
+Object.defineProperty(globalThis, "window", { value: winStub, configurable: true, writable: true });
+Object.defineProperty(globalThis, "document", { value: docStub, configurable: true, writable: true });
+Object.defineProperty(globalThis, "navigator", {
+  value: { platform: "Win32", userAgent: "node-test", language: "en-US", clipboard: null },
+  configurable: true,
+  writable: true
+});
+"""
+        epilogue = (
+            """
+const ac = globalThis.__ac;
+const rawIdleEn = "> [!IMPORTANT]\\n> **Auto-Compact · Idle Cold-Read Confirmation** · `x` **39%** (`200.0k / 512k`) · idle 25m  \\n> tail";
+const rawIdleZh = "> [!IMPORTANT]\\n> **Auto-Compact · 已拦下长时间闲置后的冷读确认** · `x` **39%** (`200.0k / 512k`) · 已闲置 25 分钟  \\n> tail";
+ac.setDraft({ trigger: "55%", accountSwitchThreshold: "40%", idleColdReadThreshold: "35%", idleColdReadMinutes: 0, maxAutoCompactions: 4, accountSwitchGuard: "guard", idleColdReadMode: "advise", language: "en" });
+const previewZeroEn = ac.applyDraftToPreview(rawIdleEn, "idle_cold_read", "en");
+const previewZeroZh = ac.applyDraftToPreview(rawIdleZh, "idle_cold_read", "zh");
+ac.setDraft({ trigger: "55%", accountSwitchThreshold: "40%", idleColdReadThreshold: "35%", idleColdReadMinutes: 10, maxAutoCompactions: 7, accountSwitchGuard: "guard", idleColdReadMode: "advise", language: "en" });
+const previewTenEn = ac.applyDraftToPreview(rawIdleEn, "idle_cold_read", "en");
+const handoffLocal = ac.localHandoffPreview("en", "card");
+ac.setState({
+  version: "1.6.0",
+  effectiveConfig: { enabled: true, trigger: "55%", resetBelow: "25%", accountSwitchGuard: "guard", accountSwitchThreshold: "40%", idleColdReadMode: "advise", idleColdReadMinutes: 0, idleColdReadThreshold: "35%", backgroundQueue: true, dryRun: false },
+  doctor: {
+    recentConversations: [{ cidPrefix: "abc123def456", title: "Secret Project Title", pct: 50, ctxCap: 512000, cacheHitPct: 40, compactionCount: 2, lastOutcome: "compacted", handoffLimitReached: false }],
+    liveProbe: {},
+    accountSwitchStatus: {},
+    idleColdReadStatus: {},
+    healthWarnings: [],
+    backgroundQueueStatus: {},
+    historySummary: {}
+  }
+});
+const diag = JSON.parse(ac.buildDiagnosticsSummary());
+const inherited = ac.computeInheritedModels({ effectiveConfig: { thresholdsByModel: {} }, userConfig: {}, lowerLayerModelKeys: ["Claude-Opus"] });
+const result = {
+  enKeys: Object.keys(ac.I18N.en).sort(),
+  zhKeys: Object.keys(ac.I18N.zh).sort(),
+  uiVersion: ac.UI_VERSION,
+  diagVersion: diag.version,
+  diagRecent: diag.recentConversations[0],
+  previewZeroEn: previewZeroEn,
+  previewZeroZh: previewZeroZh,
+  previewTenEn: previewTenEn,
+  handoffLocal: handoffLocal,
+  inherited: inherited,
+  toFileUri: {
+    unc: ac.toFileUri("""
+            + json.dumps(unc_path)
+            + """),
+    uncNoPath: ac.toFileUri("\\\\\\\\host\\\\share"),
+    win: ac.toFileUri("""
+            + json.dumps(win_path)
+            + """),
+    tilde: ac.toFileUri("~/config.json"),
+    unix: ac.toFileUri("/home/u/a b%20.json"),
+    file: ac.toFileUri("file:///already/encoded")
+  }
+};
+console.log(JSON.stringify(result));
+"""
+        )
+        harness = preamble + "\n" + patched + "\n" + epilogue
+        harness_path = self.tmp / "settings-ui-behavior.js"
+        harness_path.write_text(harness, encoding="utf-8")
+        proc = subprocess.run(
+            [node_bin, str(harness_path)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(data["uiVersion"], "1.6.0")
+        self.assertEqual(data["enKeys"], data["zhKeys"])
+        self.assertEqual(data["diagVersion"], "1.6.0")
+        self.assertNotIn("title", data["diagRecent"])
+        self.assertEqual(data["diagRecent"]["cidPrefix"], "abc123def456")
+        self.assertIn("idle 25m", data["previewZeroEn"])
+        self.assertNotIn("idle 0m", data["previewZeroEn"])
+        self.assertIn("已闲置 25 分钟", data["previewZeroZh"])
+        self.assertNotIn("已闲置 0 分钟", data["previewZeroZh"])
+        self.assertIn("idle 10m", data["previewTenEn"])
+        self.assertIn("7-compaction", data["handoffLocal"])
+        self.assertEqual(data["inherited"], {"claude-opus": "Claude-Opus"})
+        self.assertEqual(data["toFileUri"]["unc"], "file://server/share/My%20File%20100%25.txt")
+        self.assertEqual(data["toFileUri"]["uncNoPath"], "file://host/share")
+        self.assertEqual(data["toFileUri"]["win"], "file:///C:/Users/a%20b/config%20100%25.json")
+        self.assertEqual(data["toFileUri"]["tilde"], "")
+        self.assertEqual(data["toFileUri"]["unix"], "file:///home/u/a%20b%2520.json")
+        self.assertEqual(data["toFileUri"]["file"], "file:///already/encoded")
 
     def test_manifest_and_mcp_config(self) -> None:
         mcp_cfg = json.loads((ROOT / "mcp_config.json").read_text(encoding="utf-8"))

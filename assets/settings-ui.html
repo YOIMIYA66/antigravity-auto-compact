@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Auto-Compact Settings</title>
-<!-- Auto-Compact Settings UI v1.5.0 · v1.6.0 -->
+<!-- Auto-Compact Settings UI v1.6.0 -->
 <style>
 :root {
   color-scheme: light dark;
@@ -49,7 +49,7 @@
   --radius: 10px;
   --radius-sm: 7px;
   --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", Roboto, sans-serif);
-  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace);
 
   accent-color: var(--brand);
   scrollbar-color: color-mix(in srgb, var(--muted) 45%, transparent) transparent;
@@ -218,6 +218,11 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   margin: 0 -2px;
 }
 .tablist::-webkit-scrollbar { display: none; }
+.tablist.has-right-fade {
+  padding-right: 18px;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
+}
 .tab-btn {
   flex: 0 0 auto;
   scroll-snap-align: start;
@@ -293,7 +298,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
 .btn-ghost:hover:not(:disabled) { background: var(--surface-2); color: var(--text); border-color: transparent; }
 .btn-danger-ghost { background: transparent; border-color: transparent; color: var(--danger); }
 .btn-danger-ghost:hover:not(:disabled) { background: var(--danger-soft); border-color: transparent; }
-.btn-danger-ghost.armed { background: #dc2626; color: #ffffff; border-color: #dc2626; }
+.btn-danger-ghost.armed { background: var(--danger); color: #ffffff; border-color: var(--danger); }
 
 .btn:focus-visible, .tab-btn:focus-visible, .style-tile:focus-visible,
 .chip:focus-visible, input:focus-visible, select:focus-visible, .switch:focus-visible, summary:focus-visible {
@@ -406,8 +411,23 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   color: var(--muted);
 }
 .preview-bar strong { color: var(--text); font-weight: 600; }
-.preview-bar-right { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
-.preview-bar .seg button { padding: 2px 7px; font-size: 10.5px; }
+.preview-bar-right { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; max-width: 100%; min-width: 0; margin-left: auto; }
+.preview-tiers { display: flex; flex-wrap: wrap; gap: 4px; max-width: 100%; min-width: 0; }
+.preview-tiers button {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.preview-tiers button:hover { border-color: var(--brand); color: var(--text); }
+.preview-tiers button.active { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); }
+.preview-tiers button:focus-visible { outline: 2px solid var(--color-ring-primary, var(--brand)); outline-offset: 2px; }
 .preview-canvas { padding: 11px 12px; min-height: 48px; display: flex; align-items: center; }
 .preview-box { width: 100%; border-radius: 6px; padding: 9px 12px; background: var(--surface); }
 .preview-card { border-left: 3.5px solid var(--brand); }
@@ -891,7 +911,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   gap: 8px;
   flex-wrap: wrap;
 }
-.footer-status { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); min-width: 0; flex: 1 1 160px; overflow-wrap: anywhere; }
+.footer-status { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); min-width: 0; flex: 1 1 160px; overflow-wrap: anywhere; border-radius: 4px; }
+.footer-status:focus { outline: 2px solid var(--color-ring-primary, var(--brand)); outline-offset: 2px; }
 .status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: 0 0 auto; }
 .status-dot.dirty { background: var(--warn); }
 .status-dot.info { background: var(--info); }
@@ -912,6 +933,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   color: var(--muted);
 }
 .load-error strong { color: var(--text); font-size: 14px; }
+.manual-copy { margin-bottom: 12px; }
+.manual-copy-area { width: 100%; min-height: 120px; resize: vertical; }
 .footer-actions { display: flex; align-items: center; gap: 6px; }
 .kbd-hint {
   font-family: var(--mono);
@@ -940,13 +963,6 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   .model-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .brand-name { font-size: 14px; }
 }
-@container (max-width: 380px) {
-  .tablist {
-    padding-right: 18px;
-    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
-    mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
-  }
-}
 @container (max-width: 340px) {
   .model-grid { grid-template-columns: minmax(0, 1fr); }
 }
@@ -967,7 +983,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   "use strict";
 
   var APP_URI = "ui://auto-compact/settings.html";
-  var UI_VERSION = "1.5.0";
+  var UI_VERSION = "1.6.0";
   var SAMPLE_CAP = 512000;
   var SMALL_CAP = 200000;
   var LARGE_CAP = 1000000;
@@ -981,7 +997,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   var ACCOUNT_SWITCH_MODES = ["guard", "advise", "off"];
   var IDLE_COLD_READ_MODES = ["advise", "guard", "off"];
   var THRESHOLD_KEYS = ["trigger", "resetBelow", "accountSwitchThreshold", "idleColdReadThreshold"];
-  var MODEL_KEYS = ["trigger", "resetBelow", "accountSwitchThreshold", "idleColdReadThreshold", "idleColdReadMinutes", "cooldownSeconds", "minCallsSinceCompact", "maxAutoCompactions", "waitForFocusSeconds", "backgroundWaitSeconds"];
+  var MODEL_KEYS = ["trigger", "resetBelow", "accountSwitchThreshold", "idleColdReadThreshold", "idleColdReadMinutes", "idleColdReadMode", "cooldownSeconds", "minCallsSinceCompact", "maxAutoCompactions", "waitForFocusSeconds", "backgroundWaitSeconds"];
 
   var DEFAULT_CFG = {
     enabled: true,
@@ -1276,7 +1292,21 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       previewTierIdle: "Idle Cold-Read",
       modelIdleMinutes: "Idle min",
       modelIdleThreshold: "Idle thr",
+      modelIdleMode: "Idle mode",
+      inheritDefault: "Inherit default",
       errIdleMinutes: "Enter an integer between 0 and 1440.",
+      errIdleMode: "Choose advise, guard, off, or blank to inherit.",
+      minUnit: "min",
+      idlePreset5: "5m",
+      idlePreset10: "10m",
+      idlePreset30: "30m",
+      gateTag: "Gate {n}",
+      idleActionGuardBlocked: "Idle Blocked",
+      idleActionAdvised: "Idle Advised",
+      idleActionManual: "Manual Compact",
+      idleActionSilent: "Idle Skipped",
+      idleActionDeduped: "Sibling Deduped",
+      idleMinutesBadge: "idle {m}m",
       diagHeader: "Diagnostics",
       healthWarningsTitle: "Health warnings",
       historyTitle: "Event history ROI",
@@ -1299,6 +1329,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       copyDiagnostics: "Copy Diagnostics",
       copyDiagOk: "Diagnostics copied to clipboard",
       copyDiagFail: "Could not copy diagnostics",
+      copyDiagManual: "Clipboard blocked — copy from the box below",
+      copyDiagManualHint: "Clipboard is unavailable. Select the text below and press {key} to copy:",
       openConfig: "Open",
       openConfigOk: "Opened config file",
       openConfigFailed: "Host does not support opening files directly",
@@ -1557,7 +1589,21 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       previewTierIdle: "久置冷读",
       modelIdleMinutes: "久置分钟",
       modelIdleThreshold: "久置阈值",
+      modelIdleMode: "久置模式",
+      inheritDefault: "继承默认",
       errIdleMinutes: "请输入 0 到 1440 之间的整数。",
+      errIdleMode: "请选择 advise、guard、off，或留空继承。",
+      minUnit: "分钟",
+      idlePreset5: "5 分钟",
+      idlePreset10: "10 分钟",
+      idlePreset30: "30 分钟",
+      gateTag: "闸门 {n}",
+      idleActionGuardBlocked: "久置拦截",
+      idleActionAdvised: "久置提示",
+      idleActionManual: "手动压缩",
+      idleActionSilent: "久置跳过",
+      idleActionDeduped: "协同去重",
+      idleMinutesBadge: "闲置 {m} 分钟",
       diagHeader: "诊断概览",
       healthWarningsTitle: "健康检查提示",
       historyTitle: "事件历史概览",
@@ -1580,6 +1626,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       copyDiagnostics: "复制诊断信息",
       copyDiagOk: "诊断信息已复制到剪贴板",
       copyDiagFail: "复制诊断信息失败",
+      copyDiagManual: "剪贴板不可用——请从下方文本框复制",
+      copyDiagManualHint: "剪贴板不可用。请选中下方文本后按 {key} 复制：",
       openConfig: "打开",
       openConfigOk: "已打开配置文件",
       openConfigFailed: "当前宿主不支持直接打开文件",
@@ -1607,6 +1655,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   var statusKind = "";
   var statusTimer = null;
   var nextId = 1;
+  var reqSeq = 0;
   var pending = new Map();
   var gotToolResult = false;
   var bridgeStarted = false;
@@ -1640,6 +1689,12 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     return String(v === null || v === undefined ? "" : v)
       .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  function appVersion() {
+    if (state && state.snapshot && state.snapshot.version) return String(state.snapshot.version);
+    if (state && state.version) return String(state.version);
+    return UI_VERSION;
   }
 
   function announce(text) {
@@ -1810,6 +1865,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         var raw = String(row[k] == null ? "" : row[k]).trim();
         if (!raw) return;
         if (k === "trigger" || k === "resetBelow" || k === "accountSwitchThreshold" || k === "idleColdReadThreshold") ov[k] = isOffToken(raw) ? "off" : raw;
+        else if (k === "idleColdReadMode") ov[k] = raw.toLowerCase();
         else ov[k] = parseInt(raw, 10);
       });
       if (Object.keys(ov).length === 0) return;
@@ -1900,6 +1956,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
           var im = Number(raw);
           if (!isFinite(im) || Math.floor(im) !== im || im < 0 || im > 1440) {
             errs["m-" + idx + "-" + k] = t("errIdleMinutes");
+          }
+        } else if (k === "idleColdReadMode") {
+          if (IDLE_COLD_READ_MODES.indexOf(raw.toLowerCase()) === -1) {
+            errs["m-" + idx + "-" + k] = t("errIdleMode");
           }
         } else {
           var mn = Number(raw);
@@ -2005,18 +2065,20 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var recent = (doc.recentConversations || []).map(function (c) {
       return {
         cidPrefix: c.cidPrefix || "",
-        title: c.title || "",
         pct: c.pct,
         cacheHitPct: c.cacheHitPct,
         compactionCount: c.compactionCount || 0,
         lastOutcome: c.lastOutcome || "",
-        handoffLimitReached: !!c.handoffLimitReached
+        handoffLimitReached: !!c.handoffLimitReached,
+        accountSwitchLastAction: c.accountSwitchLastAction || "",
+        idleColdReadLastAction: c.idleColdReadLastAction || "",
+        idleColdReadLastMinutes: c.idleColdReadLastMinutes != null ? c.idleColdReadLastMinutes : null
       };
     });
     var bg = doc.backgroundQueueStatus || {};
     var payload = {
       app: "Auto-Compact",
-      version: (state && state.version) || UI_VERSION,
+      version: appVersion(),
       generatedAt: new Date().toISOString(),
       config: {
         enabled: cfg.enabled,
@@ -2056,18 +2118,81 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   }
 
   function toFileUri(rawPath) {
-    var p = String(rawPath || "").trim().replace(/\\/g, "/");
-    if (!p) return "";
-    if (/^file:\/\//i.test(p)) return p;
+    var raw = String(rawPath || "").trim();
+    if (!raw) return "";
+    if (/^file:\/\//i.test(raw)) return raw;
+    if (raw.charAt(0) === "~") return "";
+    var p = raw.replace(/\\/g, "/");
     var enc = function (s) {
       return s.split("/").map(function (seg, idx) {
         if (idx === 0 && /^[A-Za-z]:$/.test(seg)) return seg;
         return encodeURIComponent(seg);
       }).join("/");
     };
+    if (p.indexOf("//") === 0) {
+      var rest = p.slice(2);
+      var slash = rest.indexOf("/");
+      if (slash === -1) {
+        return rest ? "file://" + encodeURIComponent(rest) : "";
+      }
+      var host = rest.slice(0, slash);
+      if (!host) return "";
+      var sharePath = rest.slice(slash + 1);
+      var encodedShare = sharePath.split("/").map(function (seg) { return encodeURIComponent(seg); }).join("/");
+      return "file://" + encodeURIComponent(host) + (encodedShare ? "/" + encodedShare : "");
+    }
     if (/^[A-Za-z]:\//.test(p)) return "file:///" + enc(p);
     if (p.charAt(0) === "/") return "file://" + enc(p);
     return "file:///" + enc(p);
+  }
+
+  function copyTextFallback(text) {
+    if (typeof document === "undefined" || !document.body || !document.createElement) return false;
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-9999px";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    var ok = false;
+    try {
+      ta.focus();
+      ta.select();
+      if (typeof document.execCommand === "function") ok = !!document.execCommand("copy");
+    } catch (e) {
+      ok = false;
+    }
+    if (ta.parentNode) ta.parentNode.removeChild(ta);
+    return ok;
+  }
+
+  function showManualCopyBox(text) {
+    var existing = document.getElementById("manualCopyBox");
+    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+    var host = document.getElementById("panel-diagnostics") || document.getElementById("app");
+    if (!host || !document.createElement) {
+      setStatus(t("copyDiagFail"), "err");
+      return;
+    }
+    var wrap = document.createElement("div");
+    wrap.id = "manualCopyBox";
+    wrap.className = "manual-copy";
+    var hint = document.createElement("div");
+    hint.className = "field-hint";
+    hint.textContent = t("copyDiagManualHint", { key: IS_MAC ? "Cmd+C" : "Ctrl+C" });
+    var ta = document.createElement("textarea");
+    ta.className = "input mono manual-copy-area";
+    ta.setAttribute("readonly", "");
+    ta.rows = 6;
+    ta.value = text;
+    wrap.appendChild(hint);
+    wrap.appendChild(ta);
+    if (host.firstChild) host.insertBefore(wrap, host.firstChild);
+    else host.appendChild(wrap);
+    ta.focus();
+    ta.select();
+    setStatus(t("copyDiagManual"), "warn");
   }
 
   function runCopyDiagnostics() {
@@ -2076,13 +2201,15 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       ? navigator.clipboard.writeText(text)
       : null;
     if (!clip) {
-      setStatus(t("copyDiagFail"), "err");
+      if (copyTextFallback(text)) setStatus(t("copyDiagOk"), "ok");
+      else showManualCopyBox(text);
       return;
     }
     clip.then(function () {
       setStatus(t("copyDiagOk"), "ok");
     }).catch(function () {
-      setStatus(t("copyDiagFail"), "err");
+      if (copyTextFallback(text)) setStatus(t("copyDiagOk"), "ok");
+      else showManualCopyBox(text);
     });
   }
 
@@ -2140,7 +2267,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   function localHandoffPreview(lang, style) {
     if (style === "off") return "";
     var bar = "▰▰▰▰▰▰▱▱▱▱";
-    var compactions = 1;
+    var compactions = draft ? (Number(draft.maxAutoCompactions) || 4) : 4;
+    if (!isFinite(compactions) || compactions <= 0) compactions = 4;
     if (style === "card") {
       if (lang === "zh") {
         return "> [!IMPORTANT]\n> **Auto-Compact · 已暂停自动压缩** · `" + bar + "` **55%** (`282.0k / 512k`) · 已压 `" + compactions + "` 次  \n> 已达 `" + compactions + "` 次自动压缩上限，建议本里程碑后直接 `handoff` 开新会话";
@@ -2180,6 +2308,48 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     return "**[Auto-Compact] Idle cold-read confirmation**\n- Current context: `200.0k / 512k` (**39%**) · idle 25m\n- KV cache expired during idle (`0%` cold read); run `/compact <next-step>` to avoid the cold read, or **resend once to proceed**.";
   }
 
+  function localAccountSwitchAdvisePreview(lang, style) {
+    if (style === "off") return "";
+    var bar = "▰▰▰▰▰▰▱▱▱▱";
+    if (style === "card") {
+      if (lang === "zh") {
+        return "> [!IMPORTANT]\n> **Auto-Compact · 检测到刚切号（中高上下文冷读）** · `" + bar + "` **55%** (`282.0k / 512k`) · 本轮 `0%` 命中  \n> 短收尾直接继续即可；若后续还有 20+ 轮，下轮可 `/compact <下一步>`（`0` Token 注入）";
+      }
+      return "> [!IMPORTANT]\n> **Auto-Compact · Account Switch Detected (Cold Read)** · `" + bar + "` **55%** (`282.0k / 512k`) · `0%` cache hit  \n> Direct continuation is fine for short wrap-up; if 20+ turns remain, consider `/compact <next-step>` next (`0` tokens injected)";
+    }
+    if (style === "compact") {
+      if (lang === "zh") {
+        return "> 🔄 **Auto-Compact** · `" + bar + "` **55%** (`282.0k/512k`) · 切号冷读 · 长任务建议 `/compact`";
+      }
+      return "> 🔄 **Auto-Compact** · `" + bar + "` **55%** (`282.0k/512k`) · post-switch cold read · `/compact` if long run";
+    }
+    if (lang === "zh") {
+      return "**[Auto-Compact] 检测到刚切号（中高上下文冷读）**\n- 当前上下文：`282.0k / 512k`（**55%** · `0%` 命中）\n- 短收尾直接继续即可；若后续还有 20+ 轮，下轮可 `/compact <下一步>`。";
+    }
+    return "**[Auto-Compact] Account switch detected (cold read)**\n- Current context: `282.0k / 512k` (**55%**, `0%` cache hit)\n- Direct continuation is fine for short wrap-up; if 20+ turns remain, consider `/compact <next-step>` next.";
+  }
+
+  function localIdleColdReadAdvisePreview(lang, style) {
+    if (style === "off") return "";
+    var bar = "▰▰▰▰▱▱▱▱▱▱";
+    if (style === "card") {
+      if (lang === "zh") {
+        return "> [!IMPORTANT]\n> **Auto-Compact · 久置冷读提醒（不拦截）** · `" + bar + "` **39%** (`200.0k / 512k`) · 已闲置 25 分钟  \n> 闲置 25 分钟后 KV 缓存可能已过期，继续前先 `/compact <下一步>` 可避免高成本 `0%` 冷读（仅提示，不拦截本轮）";
+      }
+      return "> [!IMPORTANT]\n> **Auto-Compact · Idle Cold-Read Advisory (Non-Blocking)** · `" + bar + "` **39%** (`200.0k / 512k`) · idle 25m  \n> KV cache likely expired after idle 25m — run `/compact <next-step>` before continuing to avoid a costly `0%` cold read (advisory only; not blocking)";
+    }
+    if (style === "compact") {
+      if (lang === "zh") {
+        return "> **Auto-Compact** · `" + bar + "` **39%** (`200.0k/512k`) · 已闲置 25 分钟 · 久置冷读提醒（不拦截）· 建议 `/compact`";
+      }
+      return "> **Auto-Compact** · `" + bar + "` **39%** (`200.0k/512k`) · idle 25m · idle cold read advisory (non-blocking) · `/compact` advised";
+    }
+    if (lang === "zh") {
+      return "**[Auto-Compact] 久置冷读提醒（不拦截）**\n- 当前上下文：`200.0k / 512k`（**39%**）· 已闲置 25 分钟\n- 闲置后 KV 缓存可能已过期，建议先 `/compact <下一步>` 避免高成本 `0%` 冷读（仅提示，不拦截本轮）。";
+    }
+    return "**[Auto-Compact] Idle cold-read advisory (non-blocking)**\n- Current context: `200.0k / 512k` (**39%**) · idle 25m\n- KV cache likely expired during idle; run `/compact <next-step>` to avoid a costly `0%` cold read. *(Advisory only; not blocking.)*";
+  }
+
   function previewContext(rawThreshold, fallbackUsedK) {
     var tok = parseThresholdLocal(rawThreshold, SAMPLE_CAP);
     if (tok === null) return { ok: false, pct: null, usedK: fallbackUsedK };
@@ -2207,6 +2377,16 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     return out;
   }
 
+  function replaceHandoffLimit(raw, limitLabel) {
+    var out = String(raw);
+    out = out.replace(/(已压\s*`?)\d+(`?\s*次)/g, "$1" + limitLabel + "$2");
+    out = out.replace(/(已达\s*`?)\d+(`?\s*次)/g, "$1" + limitLabel + "$2");
+    out = out.replace(/(累计\s*)\d+(\s*次)/g, "$1" + limitLabel + "$2");
+    out = out.replace(/(`?)\b\d+(`?\s*compactions\b)/g, "$1" + limitLabel + "$2");
+    out = out.replace(/(\b\d+)-compaction limit/g, limitLabel + "-compaction limit");
+    return out;
+  }
+
   function applyDraftToPreview(raw, tier, plang) {
     if (!raw || !draft) return raw;
     var out = String(raw);
@@ -2216,12 +2396,16 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       out = replaceSampleContext(out, 55, "282.0", previewContext(draft.accountSwitchThreshold, "282.0"));
     } else if (tier === "handoff") {
       out = replaceSampleContext(out, 55, "282.0", previewContext(draft.trigger, "282.0"));
+      var handoffLimit = Number(draft.maxAutoCompactions);
+      if (!isFinite(handoffLimit) || handoffLimit <= 0) handoffLimit = 4;
+      out = replaceHandoffLimit(out, String(Math.round(handoffLimit)));
     } else if (tier === "idle_cold_read") {
       out = replaceSampleContext(out, 39, "200.0", previewContext(draft.idleColdReadThreshold, "200.0"));
       var minsRaw = String(draft.idleColdReadMinutes == null ? "" : draft.idleColdReadMinutes).trim();
       var minsNum = Number(minsRaw);
-      var minsLabel = minsRaw === "" || !isFinite(minsNum) ? "25" : String(Math.max(0, Math.round(minsNum)));
-      out = replaceIdleMinutes(out, minsLabel);
+      if (minsRaw !== "" && isFinite(minsNum) && minsNum > 0) {
+        out = replaceIdleMinutes(out, String(Math.round(minsNum)));
+      }
     }
     return out;
   }
@@ -2230,12 +2414,18 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var defaults = JSON.parse(JSON.stringify(DEFAULT_CFG));
     var previews = { zh: {}, en: {} };
     var switchPreviews = { zh: {}, en: {} };
+    var switchAdvisePreviews = { zh: {}, en: {} };
     var idlePreviews = { zh: {}, en: {} };
+    var idleAdvisePreviews = { zh: {}, en: {} };
+    var handoffPreviews = { zh: {}, en: {} };
     ["zh", "en"].forEach(function (l) {
       NOTICE_STYLES.forEach(function (s) {
         previews[l][s] = localPreview(l, s);
         switchPreviews[l][s] = localAccountSwitchPreview(l, s);
+        switchAdvisePreviews[l][s] = localAccountSwitchAdvisePreview(l, s);
         idlePreviews[l][s] = localIdleColdReadPreview(l, s);
+        idleAdvisePreviews[l][s] = localIdleColdReadAdvisePreview(l, s);
+        handoffPreviews[l][s] = localHandoffPreview(l, s);
       });
       previews[l].idle_cold_read = idlePreviews[l];
     });
@@ -2259,6 +2449,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       validAccountSwitchModes: ACCOUNT_SWITCH_MODES.slice(),
       validIdleColdReadModes: IDLE_COLD_READ_MODES.slice(),
       modelOverrideKeys: MODEL_KEYS.slice(),
+      resolvableModelOverrideKeys: MODEL_KEYS.slice(),
+      lowerLayerModelKeys: [],
       idleColdReadStatus: { mode: "advise", minutes: 0, threshold: "35%" },
       recentHistory: [],
       historySummary: { totalEvents: 0, autoCompacts: 0, queued: 0, coldReadsGuarded: 0, handoffs: 0 },
@@ -2277,7 +2469,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       },
       noticePreviews: previews,
       idleColdReadPreviews: idlePreviews,
-      accountSwitchPreviews: switchPreviews
+      idleColdReadAdvisePreviews: idleAdvisePreviews,
+      accountSwitchPreviews: switchPreviews,
+      accountSwitchAdvisePreviews: switchAdvisePreviews,
+      handoffPreviews: handoffPreviews
     };
   }
 
@@ -2300,27 +2495,40 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     return uiLang === "zh" ? "zh" : "en";
   }
 
+  function computeInheritedModels(snap) {
+    var effModels = (snap && snap.effectiveConfig && snap.effectiveConfig.thresholdsByModel) || {};
+    var usrModels = (snap && snap.userConfig && snap.userConfig.thresholdsByModel) || {};
+    var usrLower = {};
+    Object.keys(usrModels).forEach(function (k) { usrLower[String(k).toLowerCase()] = true; });
+    var lowerKeys = snap && Array.isArray(snap.lowerLayerModelKeys)
+      ? snap.lowerLayerModelKeys
+      : Object.keys(effModels).filter(function (k) { return !usrLower[String(k).toLowerCase()]; });
+    var nextInherited = {};
+    lowerKeys.forEach(function (k) {
+      var s = String(k);
+      if (!s.trim()) return;
+      nextInherited[s.toLowerCase()] = s;
+    });
+    return nextInherited;
+  }
+
   function applyState(snap, opts) {
     if (!snap || typeof snap !== "object" || !snap.effectiveConfig) return;
     opts = opts || {};
+    var prevHistoryOpen = !!(state && state.historyOpen);
     state = snap;
+    if (prevHistoryOpen) state.historyOpen = true;
     loadError = "";
-    var effModels = (snap.effectiveConfig && snap.effectiveConfig.thresholdsByModel) || {};
     var usrModels = (snap.userConfig && snap.userConfig.thresholdsByModel) || {};
-    var usrLower = {};
-    Object.keys(usrModels).forEach(function (k) { usrLower[String(k).toLowerCase()] = true; });
-    var nextInherited = {};
-    Object.keys(effModels).forEach(function (k) {
-      if (!usrLower[String(k).toLowerCase()]) nextInherited[String(k).toLowerCase()] = String(k);
-    });
-    inheritedModels = nextInherited;
+    var nextInherited = computeInheritedModels(snap);
     var nextTombstones = {};
     Object.keys(usrModels).forEach(function (k) {
       if (usrModels[k] === null) nextTombstones[String(k)] = String(k);
     });
-    tombstonedModels = nextTombstones;
     if (typeof snap.cwd === "string" && snap.cwd.trim()) pendingCwd = snap.cwd.trim();
     if (!opts.preserveDraft || !draft || !baseline) {
+      inheritedModels = nextInherited;
+      tombstonedModels = nextTombstones;
       baseline = draftFromConfig(snap.effectiveConfig);
       draft = draftFromConfig(snap.effectiveConfig);
       touched = {};
@@ -2390,17 +2598,39 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var useSwitch = previewTier === "account_switch";
     var useHandoff = previewTier === "handoff";
     var useIdle = previewTier === "idle_cold_read";
+    var swGuardMode = (draft && draft.accountSwitchGuard) || "guard";
+    var idleGuardMode = (draft && draft.idleColdReadMode) || "advise";
     var previews = null;
     if (state) {
-      if (useSwitch) previews = state.accountSwitchPreviews;
-      else if (useIdle) previews = state.idleColdReadPreviews || (state.noticePreviews && state.noticePreviews.idle_cold_read);
-      else if (useHandoff) previews = state.handoffPreviews;
-      else previews = state.noticePreviews;
+      if (useSwitch) {
+        previews = swGuardMode === "guard"
+          ? state.accountSwitchPreviews
+          : (state.accountSwitchAdvisePreviews || state.accountSwitchPreviews);
+      } else if (useIdle) {
+        previews = idleGuardMode === "guard"
+          ? (state.idleColdReadPreviews || (state.noticePreviews && state.noticePreviews.idle_cold_read))
+          : (state.idleColdReadAdvisePreviews || state.idleColdReadPreviews || (state.noticePreviews && state.noticePreviews.idle_cold_read));
+      } else if (useHandoff) {
+        previews = state.handoffPreviews;
+      } else {
+        previews = state.noticePreviews;
+      }
     }
     var langMap = previews && previews[plang] ? previews[plang] : ((previews && previews.en) || {});
-    var localRaw = useSwitch
-      ? localAccountSwitchPreview(plang, style)
-      : (useHandoff ? localHandoffPreview(plang, style) : (useIdle ? localIdleColdReadPreview(plang, style) : localPreview(plang, style)));
+    var localRaw;
+    if (useSwitch) {
+      localRaw = swGuardMode === "guard"
+        ? localAccountSwitchPreview(plang, style)
+        : localAccountSwitchAdvisePreview(plang, style);
+    } else if (useHandoff) {
+      localRaw = localHandoffPreview(plang, style);
+    } else if (useIdle) {
+      localRaw = idleGuardMode === "guard"
+        ? localIdleColdReadPreview(plang, style)
+        : localIdleColdReadAdvisePreview(plang, style);
+    } else {
+      localRaw = localPreview(plang, style);
+    }
     var raw = typeof langMap[style] === "string" ? langMap[style] : localRaw;
     raw = applyDraftToPreview(raw, previewTier, plang);
     var wrap = document.createElement("div");
@@ -2501,6 +2731,14 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       if (show && errEl) el.setAttribute("aria-describedby", "err-" + key);
       else el.removeAttribute("aria-describedby");
     }
+    var displayEls = document.querySelectorAll("[data-err-display]");
+    for (var j = 0; j < displayEls.length; j++) {
+      var displayEl = displayEls[j];
+      var displayKey = displayEl.getAttribute("data-err-display");
+      var displayShow = !!errs[displayKey];
+      displayEl.textContent = displayShow ? errs[displayKey] : "";
+      displayEl.classList.toggle("show", displayShow);
+    }
     return errs;
   }
 
@@ -2534,9 +2772,9 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     }
     var discardBtn = document.getElementById("btn-discard");
     var saveBtn = document.getElementById("btn-save");
-    if (discardBtn) discardBtn.disabled = dirtyCount === 0 || busy === "save";
+    if (discardBtn) discardBtn.disabled = dirtyCount === 0 || !!busy;
     if (saveBtn) {
-      saveBtn.disabled = dirtyCount === 0 || errCount > 0 || busy === "save";
+      saveBtn.disabled = dirtyCount === 0 || errCount > 0 || !!busy;
       saveBtn.innerHTML = esc(busy === "save" ? t("saving") : t("save")) + ' <span class="kbd-hint">' + (IS_MAC ? "⌘S" : "Ctrl+S") + '</span>';
     }
   }
@@ -2665,7 +2903,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         '<div class="topbar">' +
           '<div class="brand">' + logoMarkup() +
             '<h1 class="brand-name">' + esc(t("appTitle")) + '</h1>' +
-            '<span class="ver-chip">v' + esc((state && state.version) || UI_VERSION) + '</span>' +
+            '<span class="ver-chip">v' + esc(appVersion()) + '</span>' +
             '<span class="pill ' + statusInfo.cls + '" id="statusPill">' + esc(statusInfo.txt) + '</span>' +
           '</div>' +
           '<div class="topbar-actions">' +
@@ -2731,7 +2969,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
           '<div class="preview-stage">' +
             '<div class="preview-bar"><strong>' + esc(t("preview")) + '</strong>' +
               '<div class="preview-bar-right">' +
-                '<div class="seg" role="group" aria-label="' + esc(t("ariaPreviewTier")) + '">' +
+                '<div class="preview-tiers" role="group" aria-label="' + esc(t("ariaPreviewTier")) + '">' +
                   '<button type="button" data-action="preview-tier" data-tier="skip" aria-pressed="' + (previewTier === "skip" ? "true" : "false") + '" class="' + (previewTier === "skip" ? "active" : "") + '">' + esc(t("previewTierSkip")) + '</button>' +
                   '<button type="button" data-action="preview-tier" data-tier="account_switch" aria-pressed="' + (previewTier === "account_switch" ? "true" : "false") + '" class="' + (previewTier === "account_switch" ? "active" : "") + '">' + esc(t("previewTierSwitch")) + '</button>' +
                   '<button type="button" data-action="preview-tier" data-tier="handoff" aria-pressed="' + (previewTier === "handoff" ? "true" : "false") + '" class="' + (previewTier === "handoff" ? "active" : "") + '">' + esc(t("previewTierHandoff")) + '</button>' +
@@ -2883,9 +3121,9 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var idleMinVal = Number(draft.idleColdReadMinutes);
     var minPresets = [
       { val: 0, label: t("idlePresetOff") },
-      { val: 5, label: "5m" },
-      { val: 10, label: "10m" },
-      { val: 30, label: "30m" }
+      { val: 5, label: t("idlePreset5") },
+      { val: 10, label: t("idlePreset10") },
+      { val: 30, label: t("idlePreset30") }
     ].map(function (p) {
       var active = isFinite(idleMinVal) && idleMinVal === p.val;
       return '<button type="button" class="chip' + (active ? " active" : "") + '" data-action="idle-min-preset" data-min="' + p.val + '" aria-pressed="' + (active ? "true" : "false") + '">' + esc(p.label) + '</button>';
@@ -2911,7 +3149,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
             '<div class="field">' +
               '<div class="field-head"><label class="field-label" for="f-idleColdReadMinutes">' + esc(t("idleMinutes")) + '</label></div>' +
               '<div class="preset-row" style="margin:0">' + minPresets + '</div>' +
-              '<div class="input-wrap"><input class="input num" id="f-idleColdReadMinutes" type="number" inputmode="numeric" min="0" max="1440" step="1" data-bind="idleColdReadMinutes" data-kind="int" data-err-key="idleColdReadMinutes" value="' + esc(draft.idleColdReadMinutes) + '"><span class="suffix">min</span></div>' +
+              '<div class="input-wrap"><input class="input num" id="f-idleColdReadMinutes" type="number" inputmode="numeric" min="0" max="1440" step="1" data-bind="idleColdReadMinutes" data-kind="int" data-err-key="idleColdReadMinutes" value="' + esc(draft.idleColdReadMinutes) + '"><span class="suffix">' + esc(t("minUnit")) + '</span></div>' +
               '<div class="field-error" id="err-idleColdReadMinutes"></div>' +
               '<span class="field-hint">' + esc(t("idleMinutesHint")) + '</span>' +
             '</div>' +
@@ -2944,13 +3182,32 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     ];
     var modelIdleDefs = [
       { k: "idleColdReadThreshold", l: "modelIdleThreshold", ph: "30%" },
-      { k: "idleColdReadMinutes", l: "modelIdleMinutes", ph: "10", num: true }
+      { k: "idleColdReadMinutes", l: "modelIdleMinutes", ph: "10", num: true },
+      {
+        k: "idleColdReadMode",
+        l: "modelIdleMode",
+        select: [
+          ["advise", t("idleModeAdvise")],
+          ["guard", t("idleModeGuard")],
+          ["off", t("idleModeOff")]
+        ]
+      }
     ];
     var renderModelField = function (d, idx, row) {
       var ek = "m-" + idx + "-" + d.k;
       var fid = "f-" + ek;
-      var maxAttr = d.k === "idleColdReadMinutes" ? ' max="1440"' : "";
       var val = row && row[d.k] != null ? row[d.k] : "";
+      if (d.select) {
+        var selOpts = '<option value="">' + esc(t("inheritDefault")) + '</option>' +
+          d.select.map(function (o) {
+            var selected = String(val).trim().toLowerCase() === o[0];
+            return '<option value="' + esc(o[0]) + '"' + (selected ? " selected" : "") + '>' + esc(o[1]) + '</option>';
+          }).join("");
+        return '<div class="field"><label class="field-label" for="' + fid + '">' + esc(t(d.l)) + '</label>' +
+          '<select class="select" id="' + fid + '" data-model-index="' + idx + '" data-model-field="' + d.k + '" data-err-key="' + ek + '">' + selOpts + '</select>' +
+          '<div class="field-error" id="err-' + ek + '"></div></div>';
+      }
+      var maxAttr = d.k === "idleColdReadMinutes" ? ' max="1440"' : "";
       return '<div class="field"><label class="field-label" for="' + fid + '">' + esc(t(d.l)) + '</label>' +
         '<input class="input mono" id="' + fid + '" type="' + (d.num ? "number" : "text") + '"' + (d.num ? ' min="0"' + maxAttr + ' step="1"' : '') +
           ' data-model-index="' + idx + '" data-model-field="' + d.k + '" data-err-key="' + ek + '"' +
@@ -2975,7 +3232,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
                 '<div class="field-error" id="err-' + patErrKey + '"></div></div>' +
               '<button type="button" class="btn btn-danger-ghost btn-sm" data-action="remove-model" data-index="' + idx + '">' + esc(t("remove")) + '</button>' +
             '</div>' +
-            '<div class="field-error model-row-error" id="err-m-' + idx + '-override" data-err-key="m-' + idx + '-override"></div>' +
+            '<div class="field-error model-row-error" id="err-m-' + idx + '-override" data-err-display="m-' + idx + '-override"></div>' +
             '<div class="model-grid">' + flds + '</div>' +
             '<div class="field-grid model-idle-grid" style="margin-top:8px">' + idleFlds + '</div>' +
           '</div>';
@@ -3018,17 +3275,17 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
           '<p class="group-desc">' + esc(t("safetySub")) + '</p></div></div>' +
         '<div class="group-body">' +
           '<div class="row">' +
-            '<div class="row-text"><div class="row-title"><span class="gate-tag">Gate 2</span>' + esc(t("gateForeground")) + '</div>' +
+            '<div class="row-text"><div class="row-title"><span class="gate-tag">' + esc(t("gateTag", { n: 2 })) + '</span>' + esc(t("gateForeground")) + '</div>' +
               '<div class="row-desc">' + esc(t("gateForegroundHint")) + '</div></div>' +
             '<div class="row-right">' + switchControl("requireForeground", t("gateForeground")) + '</div>' +
           '</div>' +
           '<div class="row">' +
-            '<div class="row-text"><div class="row-title"><span class="gate-tag">Gate 3</span>' + esc(t("gateTitle")) + '</div>' +
+            '<div class="row-text"><div class="row-title"><span class="gate-tag">' + esc(t("gateTag", { n: 3 })) + '</span>' + esc(t("gateTitle")) + '</div>' +
               '<div class="row-desc">' + esc(t("gateTitleHint")) + '</div></div>' +
             '<div class="row-right">' + switchControl("requireTitleMatch", t("gateTitle")) + '</div>' +
           '</div>' +
           '<div class="row">' +
-            '<div class="row-text"><div class="row-title"><span class="gate-tag">Gate 5</span>' + esc(t("gateDraft")) + '</div>' +
+            '<div class="row-text"><div class="row-title"><span class="gate-tag">' + esc(t("gateTag", { n: 5 })) + '</span>' + esc(t("gateDraft")) + '</div>' +
               '<div class="row-desc">' + esc(t("gateDraftHint")) + '</div></div>' +
             '<div class="row-right">' + switchControl("strictDraftCheck", t("gateDraft")) + '</div>' +
           '</div>' +
@@ -3044,7 +3301,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
           '</div>' +
           '<div class="field-grid-3">' +
             '<div class="field">' +
-              '<label class="field-label" for="f-idleSeconds"><span class="gate-tag" style="margin-right:5px">Gate 4</span>' + esc(t("idle")) + '</label>' +
+              '<label class="field-label" for="f-idleSeconds"><span class="gate-tag" style="margin-right:5px">' + esc(t("gateTag", { n: 4 })) + '</span>' + esc(t("idle")) + '</label>' +
               '<div class="input-wrap"><input class="input num" id="f-idleSeconds" type="number" inputmode="decimal" min="0" step="0.1" data-bind="idleSeconds" data-kind="float" data-err-key="idleSeconds" value="' + esc(draft.idleSeconds) + '"><span class="suffix">s</span></div>' +
               '<div class="field-error" id="err-idleSeconds"></div>' +
               '<span class="field-hint">' + esc(t("idleHint")) + '</span>' +
@@ -3100,7 +3357,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       : "";
 
     var historyListHtml = historyEvents.length
-      ? '<details class="adv-details"><summary>' + esc(t("historyEvents", { n: historyEvents.length })) + '</summary>' +
+      ? '<details class="adv-details" id="historyDetails"' + (state && state.historyOpen ? " open" : "") + '><summary>' + esc(t("historyEvents", { n: historyEvents.length })) + '</summary>' +
           '<div class="adv-body"><div class="layer-list">' +
             historyEvents.map(function (ev) {
               var evTime = "";
@@ -3200,16 +3457,16 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         '<div class="layer-path">' + esc(envList.length ? envList.join(", ") : t("none")) + '</div></div>' +
         '<span class="pill ' + (envList.length ? "pill-warn" : "pill-muted") + '">' + esc(envList.length ? String(envList.length) : t("none")) + '</span></div>';
 
-    var trigPct = pctOf(draft.trigger, rulerCap);
-    var warnAt = trigPct !== null ? trigPct : 55;
-    var dangerAt = Math.min(95, Math.max(70, warnAt + 15));
-
     var recentHtml = !recent.length
       ? '<div class="empty-state empty-box">' + esc(t("noRecent")) + '</div>'
       : '<div class="session-list">' + recent.map(function (c) {
           var rawPct = c.pct != null ? c.pct : c.lastPct;
           var pct = rawPct == null ? null : Number(rawPct);
           var hasPct = pct !== null && isFinite(pct);
+          var sessCap = Number(c.ctxCap) || SAMPLE_CAP;
+          var sessTrigPct = pctOf(draft.trigger, sessCap);
+          var warnAt = sessTrigPct !== null ? sessTrigPct : 55;
+          var dangerAt = Math.min(95, Math.max(70, warnAt + 15));
           var w = hasPct ? Math.max(0, Math.min(100, pct)) : 0;
           var cls = w >= dangerAt ? "danger" : (w >= warnAt ? "warn" : "");
           var pctPillCls = cls === "danger" ? "pill-danger" : (cls === "warn" ? "pill-warn" : "pill-muted");
@@ -3234,6 +3491,27 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
           }
           var isQueued = !!(c.cidPrefix && queuedPrefixes[c.cidPrefix]);
           var queuedPillHtml = isQueued ? '<span class="pill pill-info">' + esc(t("queuedBadge")) + '</span>' : "";
+          var idleAction = c.idleColdReadLastAction ? String(c.idleColdReadLastAction) : "";
+          var idleActionDefs = {
+            guard_blocked: { cls: "pill-warn", key: "idleActionGuardBlocked" },
+            advised: { cls: "pill-info", key: "idleActionAdvised" },
+            manual_compact: { cls: "pill-muted", key: "idleActionManual" },
+            silent_skipped: { cls: "pill-muted", key: "idleActionSilent" },
+            deduped_by_sibling: { cls: "pill-muted", key: "idleActionDeduped" }
+          };
+          var idleActionDef = idleActionDefs[idleAction];
+          var idleMinutesRaw = c.idleColdReadLastMinutes;
+          var idleMinutesNum = idleMinutesRaw != null && isFinite(Number(idleMinutesRaw)) ? Number(idleMinutesRaw) : null;
+          var idleBadgeText = "";
+          if (idleActionDef) idleBadgeText = t(idleActionDef.key);
+          else if (idleAction) idleBadgeText = idleAction;
+          if (idleMinutesNum !== null) {
+            var idleMinTxt = t("idleMinutesBadge", { m: Math.round(idleMinutesNum) });
+            idleBadgeText = idleBadgeText ? idleBadgeText + " · " + idleMinTxt : idleMinTxt;
+          }
+          var idleBadgeHtml = idleBadgeText
+            ? '<span class="pill ' + (idleActionDef ? idleActionDef.cls : "pill-muted") + '">' + esc(idleBadgeText) + '</span>'
+            : "";
           var outcomeRaw = String(c.lastOutcome || "").trim();
           var outcomeCls = outcomeRaw === "compacted" ? "pill-ok" : (outcomeRaw === "queued" ? "pill-info" : (outcomeRaw === "draft_present" ? "pill-warn" : "pill-muted"));
           var outcomePillHtml = outcomeRaw ? '<span class="pill ' + outcomeCls + '">' + esc(outcomeLabel(outcomeRaw)) + '</span>' : "";
@@ -3254,6 +3532,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
               '<div class="session-head">' + headHtml + '</div>' +
               '<div class="session-badges">' +
                 (swActionDef ? '<span class="pill ' + swActionDef.cls + '">' + esc(t(swActionDef.key)) + '</span>' : '') +
+                idleBadgeHtml +
                 (c.handoffLimitReached ? '<span class="pill pill-warn">' + esc(t("handoffReached")) + '</span>' : '') +
                 queuedPillHtml +
                 outcomePillHtml +
@@ -3292,10 +3571,18 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     );
   }
 
+  function updateTablistOverflowMask() {
+    var tablist = document.querySelector(".tablist");
+    if (!tablist) return;
+    var hasOverflow = tablist.scrollWidth > tablist.clientWidth + 1;
+    var moreRight = hasOverflow && (tablist.scrollLeft + tablist.clientWidth < tablist.scrollWidth - 1);
+    tablist.classList.toggle("has-right-fade", !!moreRight);
+  }
+
   function renderFooter() {
     return (
       '<footer class="footer"><div class="footer-inner">' +
-        '<div class="footer-status" id="footerStatus"></div>' +
+        '<div class="footer-status" id="footerStatus" tabindex="-1"></div>' +
         '<div class="footer-actions">' +
           '<button type="button" class="btn btn-ghost" id="btn-discard" data-action="discard">' + esc(t("discard")) + '</button>' +
           '<button type="button" class="btn btn-primary" id="btn-save" data-action="save">' + esc(t("save")) + '</button>' +
@@ -3339,6 +3626,11 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       renderFooter();
     updatePreview();
     updateFooter();
+    updateTablistOverflowMask();
+    var tablistEl = document.querySelector(".tablist");
+    if (tablistEl && tablistEl.addEventListener) {
+      tablistEl.addEventListener("scroll", updateTablistOverflowMask, { passive: true });
+    }
     window.scrollTo(0, scrollY);
     reportSize();
   }
@@ -3363,6 +3655,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         else panel.setAttribute("hidden", "until-found");
       }
     });
+    updateTablistOverflowMask();
     reportSize();
   }
 
@@ -3392,10 +3685,25 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     postToHost({ jsonrpc: "2.0", method: method, params: params || {} });
   }
 
+  function toolResultError(result) {
+    if (!result || !result.isError) return null;
+    var sc = extractToolResult(result);
+    if (sc && sc.error) return new Error(String(sc.error));
+    var content = result.content;
+    if (Array.isArray(content) && content[0] && content[0].text) {
+      var text = String(content[0].text);
+      if (text.indexOf("Error: ") === 0) text = text.slice(7);
+      return new Error(text || "Tool call failed");
+    }
+    return new Error("Tool call failed");
+  }
+
   function callServerTool(name, args) {
     return request("tools/call", { name: name, arguments: args || {} }, 20000).then(function (res) {
       if (res && res.error) throw new Error(res.error.message || "Tool call failed");
-      return (res && res.result !== undefined) ? res.result : res;
+      var result = (res && res.result !== undefined) ? res.result : res;
+      if (result && result.isError) throw toolResultError(result) || new Error("Tool call failed");
+      return result;
     });
   }
 
@@ -3407,6 +3715,16 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     if (fallback && fallback.focus && !fallback.disabled) fallback.focus();
   }
 
+  function focusFooterStatusIfSaveDisabled() {
+    var saveBtn = document.getElementById("btn-save");
+    if (!saveBtn || !saveBtn.disabled) return false;
+    var statusEl = document.getElementById("footerStatus");
+    if (!statusEl || !statusEl.focus) return false;
+    if (!statusEl.hasAttribute("tabindex")) statusEl.setAttribute("tabindex", "-1");
+    statusEl.focus();
+    return true;
+  }
+
   function extractToolResult(payload) {
     if (!payload || typeof payload !== "object") return null;
     if (payload.structuredContent) return payload.structuredContent;
@@ -3415,12 +3733,62 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     return null;
   }
 
+  function parseColorLuminance(raw) {
+    var s = String(raw || "").trim().toLowerCase();
+    if (!s) return null;
+    var r;
+    var g;
+    var b;
+    var m;
+    if ((m = /^#([0-9a-f]{3,4})$/.exec(s))) {
+      r = parseInt(m[1].charAt(0) + m[1].charAt(0), 16);
+      g = parseInt(m[1].charAt(1) + m[1].charAt(1), 16);
+      b = parseInt(m[1].charAt(2) + m[1].charAt(2), 16);
+    } else if ((m = /^#([0-9a-f]{6})([0-9a-f]{2})?$/.exec(s))) {
+      r = parseInt(m[1].slice(0, 2), 16);
+      g = parseInt(m[1].slice(2, 4), 16);
+      b = parseInt(m[1].slice(4, 6), 16);
+    } else if ((m = /^rgba?\(\s*([0-9.]+%?)[,\s]+([0-9.]+%?)[,\s]+([0-9.]+%?)/.exec(s))) {
+      var conv = function (tok) {
+        var isPct = tok.indexOf("%") !== -1;
+        var val = parseFloat(tok);
+        if (!isFinite(val)) return NaN;
+        return Math.max(0, Math.min(255, Math.round(isPct ? val * 2.55 : val)));
+      };
+      r = conv(m[1]);
+      g = conv(m[2]);
+      b = conv(m[3]);
+    } else {
+      return null;
+    }
+    if (!isFinite(r) || !isFinite(g) || !isFinite(b)) return null;
+    var lin = function (c) {
+      var x = c / 255;
+      return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  }
+
+  function inferHostTheme(vars) {
+    var raw = "";
+    if (vars && typeof vars === "object" && vars["--color-background-primary"] != null) {
+      raw = String(vars["--color-background-primary"]);
+    }
+    if (!raw && typeof getComputedStyle === "function" && document.documentElement) {
+      try {
+        raw = getComputedStyle(document.documentElement).getPropertyValue("--color-background-primary") || "";
+      } catch (e) {
+        raw = "";
+      }
+    }
+    var lum = parseColorLuminance(raw);
+    if (lum === null) return "";
+    return lum < 0.5 ? "dark" : "light";
+  }
+
   function applyHostContext(hostContext) {
     if (!hostContext || typeof hostContext !== "object") return;
     if (hostContext.containerDimensions) containerDimensions = hostContext.containerDimensions;
-    if (hostContext.theme === "dark" || hostContext.theme === "light") {
-      document.documentElement.setAttribute("data-theme", hostContext.theme);
-    }
     var vars = hostContext.styles && hostContext.styles.variables;
     var root = document.documentElement;
     var nextKeys = [];
@@ -3436,6 +3804,12 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       if (nextKeys.indexOf(k) === -1) root.style.removeProperty(k);
     });
     appliedHostVars = nextKeys;
+    if (hostContext.theme === "dark" || hostContext.theme === "light") {
+      root.setAttribute("data-theme", hostContext.theme);
+    } else {
+      var inferredTheme = inferHostTheme(vars);
+      if (inferredTheme) root.setAttribute("data-theme", inferredTheme);
+    }
     if (typeof hostContext.locale === "string" && hostContext.locale) {
       hostLocale = hostContext.locale;
       if (state && !userLangChosen) { resolveLang(); renderAll(); }
@@ -3446,6 +3820,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     if (standalone) return;
     clearTimeout(sizeTimer);
     sizeTimer = setTimeout(function () {
+      updateTablistOverflowMask();
       var h = Math.ceil(Math.max(document.documentElement.scrollHeight || 0, document.body ? document.body.scrollHeight : 0));
       var w = Math.ceil(document.documentElement.clientWidth || window.innerWidth || 420);
       notifyHost("ui/notifications/size-changed", { width: w, height: h });
@@ -3457,16 +3832,20 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     if (standalone) { renderAll(); return Promise.resolve(); }
     if (busy) return Promise.resolve();
     busy = "refresh";
+    updateFooter();
+    var seq = ++reqSeq;
     loadError = "";
     var activeCwd = (state && state.cwd) || pendingCwd;
     var args = activeCwd ? { cwd: activeCwd } : {};
     return callServerTool("get_settings", args).then(function (res) {
+      if (seq !== reqSeq) return;
       var sc = extractToolResult(res);
       if (!sc || !sc.effectiveConfig) throw new Error("Empty settings snapshot");
       gotToolResult = true;
       applyState(sc, { preserveDraft: false });
       if (!opts.silent) setStatus(t("allSaved"), "info");
     }).catch(function (err) {
+      if (seq !== reqSeq) return;
       var msg = err && err.message ? err.message : String(err);
       if (!state) {
         loadError = msg || t("loadErrorTitle");
@@ -3475,6 +3854,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         setStatus(t("refreshFailed") + ": " + msg, "err");
       }
     }).finally(function () {
+      if (seq !== reqSeq) return;
       busy = null;
       updateFooter();
       if (state && draft && !opts.silent) focusSelector("#btn-refresh");
@@ -3486,9 +3866,15 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     if (busy) return;
     submitAttempted = true;
     var errs = syncValidationDom();
-    if (Object.keys(errs).length > 0) {
+    var errKeys = Object.keys(errs);
+    if (errKeys.length > 0) {
       updateFooter();
-      var firstErr = document.querySelector("[aria-invalid='true']");
+      var firstErr = null;
+      var overrideMatch = /^m-(\d+)-override$/.exec(errKeys[0] || "");
+      if (overrideMatch) {
+        firstErr = document.querySelector('[data-model-field="pattern"][data-model-index="' + overrideMatch[1] + '"]');
+      }
+      if (!firstErr) firstErr = document.querySelector("[aria-invalid='true']");
       if (firstErr) {
         var pp = firstErr.closest(".tab-panel");
         if (pp && pp.id) selectTab(pp.id.replace("panel-", ""), false);
@@ -3501,21 +3887,28 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var updates = computeUpdates();
     if (!Object.keys(updates).length) { setStatus(t("noChanges"), "info"); return; }
     busy = "save";
+    var seq = ++reqSeq;
     updateFooter();
     var args = { updates: updates };
     if (state.cwd) args.cwd = state.cwd;
     callServerTool("save_settings", args).then(function (res) {
+      if (seq !== reqSeq) return;
       var sc = extractToolResult(res);
       if (res && res.isError) throw new Error((sc && sc.error) || (res.content && res.content[0] && res.content[0].text) || "save_settings failed");
       if (!sc || sc.ok === false) throw new Error((sc && sc.error) || "save_settings failed");
       if (sc.state) applyState(sc.state, { keepLang: false });
       setStatus(t("saved"), "ok");
     }).catch(function (err) {
+      if (seq !== reqSeq) return;
       setStatus(t("saveFailed") + ": " + (err && err.message ? err.message : String(err)), "err");
     }).finally(function () {
+      if (seq !== reqSeq) return;
       busy = null;
       updateFooter();
-      if (state && draft) focusSelector("#btn-save");
+      updateTablistOverflowMask();
+      if (state && draft) {
+        if (!focusFooterStatusIfSaveDisabled()) focusSelector("#btn-save");
+      }
     });
   }
 
@@ -3537,16 +3930,20 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     resetArmed = false;
     if (resetTimer) clearTimeout(resetTimer);
     busy = "reset";
+    var seq = ++reqSeq;
     var args = state.cwd ? { cwd: state.cwd } : {};
     callServerTool("reset_settings", args).then(function (res) {
+      if (seq !== reqSeq) return;
       var sc = extractToolResult(res);
       if (res && res.isError) throw new Error((sc && sc.error) || "reset_settings failed");
       if (sc && sc.ok === false) throw new Error(sc.error || "reset_settings failed");
       if (sc && sc.state) applyState(sc.state);
       setStatus(t("resetDone"), "ok");
     }).catch(function (err) {
+      if (seq !== reqSeq) return;
       setStatus(t("resetFailed") + ": " + (err && err.message ? err.message : String(err)), "err");
     }).finally(function () {
+      if (seq !== reqSeq) return;
       busy = null;
       updateFooter();
       if (state && draft) focusSelector("#btn-reset");
@@ -3557,23 +3954,29 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     if (standalone) { setStatus(t("standalone"), "warn"); return; }
     if (busy) return;
     busy = "toast";
+    var seq = ++reqSeq;
     renderAll();
     var args = { language: previewLang() };
     var localeHint = hostLocale || (typeof navigator !== "undefined" ? navigator.language : "");
     if (localeHint) args.locale = String(localeHint);
     if (state.cwd) args.cwd = state.cwd;
     callServerTool("test_toast", args).then(function (res) {
+      if (seq !== reqSeq) return;
       var sc = extractToolResult(res);
       if (res && res.isError) throw new Error((sc && sc.error) || "test_toast failed");
       if (sc && sc.sent) setStatus(t("toastSent"), "ok");
       else setStatus(t("toastFailed"), "warn");
     }).catch(function (err) {
+      if (seq !== reqSeq) return;
       setStatus(t("toastFailedErr") + ": " + (err && err.message ? err.message : String(err)), "err");
     }).finally(function () {
+      if (seq !== reqSeq) return;
       busy = null;
       if (state && draft) {
         renderAll();
         focusSelector('[data-action="test-toast"]');
+      } else {
+        updateFooter();
       }
     });
   }
@@ -3584,11 +3987,13 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     clearQueueArmed = false;
     if (clearQueueTimer) clearTimeout(clearQueueTimer);
     busy = "queue";
+    var seq = ++reqSeq;
     renderAll();
     var args = {};
     Object.keys(payload).forEach(function (k) { args[k] = payload[k]; });
     if (state.cwd) args.cwd = state.cwd;
     callServerTool("manage_queue", args).then(function (res) {
+      if (seq !== reqSeq) return;
       var sc = extractToolResult(res);
       if (res && res.isError) throw new Error((sc && sc.error) || "manage_queue failed");
       if (sc && sc.ok === false) throw new Error(sc.error || "manage_queue failed");
@@ -3597,12 +4002,16 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         setStatus(t("queueRemoved") + " (-" + (sc.removedCount || 0) + ")", "ok");
       }
     }).catch(function (err) {
+      if (seq !== reqSeq) return;
       setStatus(t("queueFailed") + ": " + (err && err.message ? err.message : String(err)), "err");
     }).finally(function () {
+      if (seq !== reqSeq) return;
       busy = null;
       if (state && draft) {
         renderAll();
         focusSelector('#btn-queue-clear');
+      } else {
+        updateFooter();
       }
     });
   }
@@ -3811,7 +4220,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         submitAttempted = false;
         setStatus("", "");
         renderAll();
-        focusSelector("#btn-discard");
+        if (!focusFooterStatusIfSaveDisabled()) focusSelector("#btn-discard");
       }
       return;
     }
@@ -3851,15 +4260,32 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   appEl.addEventListener("change", function (ev) {
     var el = ev.target;
     if (!el || !draft) return;
+    if (el.dataset && el.dataset.modelIndex !== undefined && el.dataset.modelField) {
+      var midx = Number(el.dataset.modelIndex);
+      var mrow = draft._modelRows[midx];
+      if (mrow) { mrow[el.dataset.modelField] = el.value; updateFooter(); }
+      return;
+    }
     if (el.getAttribute && el.getAttribute("data-bind") === "language") {
       draft.language = el.value;
       refreshLiveWidgets();
     }
   });
 
+  appEl.addEventListener("scroll", function (ev) {
+    if (ev.target && ev.target.classList && ev.target.classList.contains("tablist")) {
+      updateTablistOverflowMask();
+    }
+  }, true);
+
   appEl.addEventListener("toggle", function (ev) {
     if (ev.target && ev.target.id === "advDetails") {
       advOpen = !!ev.target.open;
+      reportSize();
+      return;
+    }
+    if (ev.target && ev.target.id === "historyDetails") {
+      if (state) state.historyOpen = !!ev.target.open;
       reportSize();
     }
   }, true);
@@ -3943,9 +4369,29 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         clearTimeout(bootFallbackTimer);
         bootFallbackTimer = null;
       }
+      reqSeq += 1;
+      var cp = msg.params || {};
+      var cancelId = cp.requestId !== undefined ? cp.requestId : (cp.id !== undefined ? cp.id : undefined);
+      var cancelErr = new Error("Request cancelled");
+      cancelErr.cancelled = true;
+      if (cancelId !== undefined && pending.has(cancelId)) {
+        var centry = pending.get(cancelId);
+        pending.delete(cancelId);
+        clearTimeout(centry.timer);
+        centry.reject(cancelErr);
+      } else {
+        var cancelEntries = [];
+        pending.forEach(function (entry) { cancelEntries.push(entry); });
+        pending.clear();
+        cancelEntries.forEach(function (entry) {
+          clearTimeout(entry.timer);
+          entry.reject(cancelErr);
+        });
+      }
       if (busy) {
         busy = null;
         updateFooter();
+        updateTablistOverflowMask();
       }
       return;
     }
@@ -3983,7 +4429,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     }
     request("ui/initialize", {
       protocolVersion: "2026-01-26",
-      appInfo: { name: "Auto-Compact Settings", version: UI_VERSION },
+      appInfo: { name: "Auto-Compact Settings", version: appVersion() },
       appCapabilities: {}
     }, 5000).then(function (result) {
       if (result && result.hostCapabilities) hostCapabilities = result.hostCapabilities;

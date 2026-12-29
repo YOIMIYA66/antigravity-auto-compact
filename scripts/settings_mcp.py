@@ -29,6 +29,7 @@ import auto_compact as ac  # noqa: E402
 SERVER_NAME = "auto-compact-settings"
 VERSION = "1.6.0"
 PROTOCOL_VERSION = "2025-03-26"
+_SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26")
 UI_PROTOCOL_VERSION = "2026-01-26"
 APP_URI = "ui://auto-compact/settings.html"
 APP_MIME = "text/html;profile=mcp-app"
@@ -72,7 +73,7 @@ _RESOLVABLE_OVERRIDE_KEYS = tuple(
     getattr(
         ac,
         "_RESOLVABLE_MODEL_OVERRIDE_KEYS",
-        ac._MODEL_OVERRIDE_KEYS + ("idleColdReadMinutes", "idleColdReadThreshold"),
+        ac._MODEL_OVERRIDE_KEYS + ("idleColdReadMinutes", "idleColdReadMode", "idleColdReadThreshold"),
     )
 )
 _VALID_IDLE_COLD_READ_MODES = tuple(
@@ -140,7 +141,9 @@ def _validate_threshold(key: str, value: Any) -> Any:
         raise ValueError(f"{key} must be a percentage, token count, or 'off'")
     if _is_number(value):
         num = float(value)
-        if num <= 0:
+        if num == 0:
+            return "off"
+        if num < 0:
             raise ValueError(f"{key} must be positive or 'off'")
         return int(num) if num == int(num) else num
     if isinstance(value, str):
@@ -191,6 +194,12 @@ def _validate_model_overrides(value: Any) -> Dict[str, Optional[Dict[str, Any]]]
                 clean_override[key] = _validate_threshold(field_name, raw_val)
             elif key == "idleColdReadMinutes":
                 clean_override[key] = _validate_idle_minutes(field_name, raw_val)
+            elif key == "idleColdReadMode":
+                if not isinstance(raw_val, str) or raw_val.strip().lower() not in _VALID_IDLE_COLD_READ_MODES:
+                    raise ValueError(
+                        f"{field_name} must be one of: {', '.join(_VALID_IDLE_COLD_READ_MODES)}"
+                    )
+                clean_override[key] = raw_val.strip().lower()
             elif key == "backgroundWaitSeconds":
                 clean_override[key] = _validate_int(field_name, raw_val, max_value=_MAX_BG_WAIT)
             else:
@@ -230,6 +239,10 @@ def _validate_config_value(key: str, value: Any) -> Any:
     if key == "commandText":
         if not isinstance(value, str) or not value.strip():
             raise ValueError("commandText must be a non-empty string")
+        if len(value) > 128:
+            raise ValueError("commandText must be at most 128 characters")
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+            raise ValueError("commandText must not contain control characters")
         return value
     if key == "thresholdsByModel":
         return _validate_model_overrides(value)
@@ -237,6 +250,8 @@ def _validate_config_value(key: str, value: Any) -> Any:
 
 
 def _validate_updates(updates: Any) -> Dict[str, Any]:
+    if updates is None:
+        return {}
     if not isinstance(updates, dict):
         raise ValueError("updates must be an object")
     cleaned: Dict[str, Any] = {}
@@ -314,6 +329,7 @@ def _resolve_threshold_map(cfg: Dict[str, Any], cap: int) -> Dict[str, Dict[str,
 
 def build_idle_cold_read_previews(
     sample_info: Optional[Dict[str, Any]] = None,
+    blocked: bool = True,
 ) -> Dict[str, Dict[str, str]]:
     idle_info = {
         "totalInput": 200_000,
@@ -329,7 +345,57 @@ def build_idle_cold_read_previews(
     for lang in ("zh", "en"):
         for style in ac._VALID_NOTICE_STYLES:
             previews[lang][style] = ac.build_idle_cold_read_notice(
-                "high", idle_info, lang, style=style, blocked=True
+                "high", idle_info, lang, style=style, blocked=blocked
+            )
+    return previews
+
+
+def build_account_switch_previews(
+    sample_info: Optional[Dict[str, Any]] = None,
+    blocked: bool = True,
+) -> Dict[str, Dict[str, str]]:
+    preview_info = {
+        "totalInput": 282_000,
+        "ctxCap": 512_000,
+        "pct": 55.1,
+        "compactionCount": 1,
+        "skipReason": "not_foreground",
+    }
+    if isinstance(sample_info, dict):
+        preview_info.update(sample_info)
+    previews: Dict[str, Dict[str, str]] = {"zh": {}, "en": {}}
+    for lang in ("zh", "en"):
+        for style in ac._VALID_NOTICE_STYLES:
+            previews[lang][style] = ac._build_account_switch_notice(
+                "high", preview_info, lang, style=style, blocked=blocked
+            )
+    return previews
+
+
+def build_handoff_previews(
+    max_auto_compactions: Any = None,
+    sample_info: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Dict[str, str]]:
+    default_limit = int(ac.DEFAULT_CONFIG.get("maxAutoCompactions", 4))
+    try:
+        limit = int(max_auto_compactions)
+    except (TypeError, ValueError):
+        limit = default_limit
+    if limit <= 0:
+        limit = default_limit
+    handoff_info = {
+        "totalInput": 282_000,
+        "ctxCap": 512_000,
+        "pct": 55.1,
+        "compactionCount": limit,
+    }
+    if isinstance(sample_info, dict):
+        handoff_info.update(sample_info)
+    previews: Dict[str, Dict[str, str]] = {"zh": {}, "en": {}}
+    for lang in ("zh", "en"):
+        for style in ac._VALID_NOTICE_STYLES:
+            previews[lang][style] = ac._build_pre_notice(
+                "handoff_limit", handoff_info, lang, style=style
             )
     return previews
 
@@ -376,6 +442,7 @@ def build_state_snapshot(
         user_cfg_file=ufile,
     )
     user_config = _read_user_config(ufile)
+    lower_layer_model_keys = ac.collect_lower_layer_model_keys(cwd=workspace_dir)
 
     resolved_512k = _resolve_threshold_map(cfg, 512_000)
     resolved_200k = _resolve_threshold_map(cfg, 200_000)
@@ -449,20 +516,12 @@ def build_state_snapshot(
 
     notice_previews = build_notice_previews()
     idle_cold_read_previews = notice_previews["idle_cold_read"]
-
-    account_switch_previews: Dict[str, Dict[str, str]] = {"zh": {}, "en": {}}
-    preview_info = {
-        "totalInput": 282_000,
-        "ctxCap": 512_000,
-        "pct": 55.1,
-        "compactionCount": 1,
-        "skipReason": "not_foreground",
-    }
-    for lang in ("zh", "en"):
-        for style in ac._VALID_NOTICE_STYLES:
-            account_switch_previews[lang][style] = ac._build_account_switch_notice(
-                "high", preview_info, lang, style=style, blocked=True
-            )
+    idle_cold_read_advise_previews = build_idle_cold_read_previews(blocked=False)
+    account_switch_previews = build_account_switch_previews(blocked=True)
+    account_switch_advise_previews = build_account_switch_previews(blocked=False)
+    handoff_previews = build_handoff_previews(
+        cfg.get("maxAutoCompactions", ac.DEFAULT_CONFIG.get("maxAutoCompactions", 4))
+    )
 
     return {
         "version": VERSION,
@@ -479,8 +538,9 @@ def build_state_snapshot(
         "validNoticeStyles": list(ac._VALID_NOTICE_STYLES),
         "validAccountSwitchModes": list(ac._VALID_ACCOUNT_SWITCH_MODES),
         "validIdleColdReadModes": list(_VALID_IDLE_COLD_READ_MODES),
-        "modelOverrideKeys": list(ac._MODEL_OVERRIDE_KEYS),
+        "modelOverrideKeys": list(_RESOLVABLE_OVERRIDE_KEYS),
         "resolvableModelOverrideKeys": list(_RESOLVABLE_OVERRIDE_KEYS),
+        "lowerLayerModelKeys": lower_layer_model_keys,
         "doctor": doctor,
         "idleColdReadStatus": idle_cold_read_status,
         "recentHistory": recent_history,
@@ -488,7 +548,10 @@ def build_state_snapshot(
         "healthWarnings": health_warnings,
         "noticePreviews": notice_previews,
         "idleColdReadPreviews": idle_cold_read_previews,
+        "idleColdReadAdvisePreviews": idle_cold_read_advise_previews,
         "accountSwitchPreviews": account_switch_previews,
+        "accountSwitchAdvisePreviews": account_switch_advise_previews,
+        "handoffPreviews": handoff_previews,
     }
 
 
@@ -540,7 +603,7 @@ _CWD_PROP = {
 OPEN_SETTINGS_TOOL = _tool_def(
     "open_settings",
     "Auto-Compact Settings",
-    "Open the Auto-Compact v1.5.0 visual settings panel (master switch, live notice style preview, desktop toast test, background queue, thresholds, 5 safety gates, per-model overrides, and --doctor diagnostics).",
+    f"Open the Auto-Compact v{VERSION} visual settings panel (master switch, live notice style preview, desktop toast test, background queue, thresholds, 5 safety gates, per-model overrides, and --doctor diagnostics).",
     {
         "type": "object",
         "properties": {"cwd": _CWD_PROP},
@@ -673,7 +736,7 @@ TOOLS = [
 RESOURCE_DEF = {
     "uri": APP_URI,
     "name": "Auto-Compact Settings UI",
-    "description": "Interactive visual settings panel for Auto-Compact v1.5.0.",
+    "description": f"Interactive visual settings panel for Auto-Compact v{VERSION}.",
     "mimeType": APP_MIME,
     "_meta": {"ui": {"prefersBorder": False}},
 }
@@ -831,10 +894,7 @@ def _handle_manage_queue(args: Dict[str, Any]) -> Dict[str, Any]:
             raise ValueError("conversationId is required for action 'remove'")
         removed = 1 if ac.remove_from_queue(qpath, cid.strip()) else 0
     elif action == "clear":
-        queue = ac.load_queue(qpath)
-        removed = len(queue)
-        if removed:
-            ac.save_queue(qpath, {})
+        removed = ac.clear_queue(qpath)
     else:
         raise ValueError("action must be 'remove' or 'clear'")
 
@@ -878,8 +938,7 @@ def _load_ui_html() -> str:
     env_root = os.environ.get("PLUGIN_ROOT")
     if env_root and env_root.strip():
         candidates.append(Path(env_root.strip()).expanduser() / "assets" / "settings-ui.html")
-    else:
-        candidates.append(SCRIPT_DIR.parent / "assets" / "settings-ui.html")
+    candidates.append(SCRIPT_DIR.parent / "assets" / "settings-ui.html")
     for path in candidates:
         try:
             if path.is_file():
@@ -913,7 +972,9 @@ def handle_request(msg: Any) -> Optional[Dict[str, Any]]:
     try:
         if method == "initialize":
             pv = params.get("protocolVersion") if isinstance(params, dict) else None
-            if not isinstance(pv, str) or not pv.strip():
+            if isinstance(pv, str):
+                pv = pv.strip()
+            if not isinstance(pv, str) or pv not in _SUPPORTED_PROTOCOL_VERSIONS:
                 pv = PROTOCOL_VERSION
             return _ok_response(
                 req_id,
