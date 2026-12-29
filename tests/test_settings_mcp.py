@@ -587,10 +587,39 @@ class SettingsMcpTests(unittest.TestCase):
             "appCapabilities",
             "hostContext",
             "acTop",
+            "session-title",
+            "session-sub",
         ):
             self.assertIn(marker, html)
         for url in re.findall(r"https?://[^\"'\s<>]+", html):
             self.assertEqual(url, "http://www.w3.org/2000/svg")
+
+    def test_snapshot_recent_conversations_include_titles(self) -> None:
+        import sqlite3
+
+        fake_home = self.tmp / "fake_home"
+        app_dir = fake_home / ".gemini" / "antigravity"
+        cid = "e0087ba7-8490-4444-8888-aaaaaaaaaaaa"
+        scratch = app_dir / "brain" / cid / "scratch"
+        scratch.mkdir(parents=True, exist_ok=True)
+        ac.save_state(
+            scratch / ".auto_compact_state.json",
+            {cid: {"lastPct": None, "compactionCount": 0, "lastOutcome": "", "lastOutcomeAt": 5000}},
+        )
+        scon = sqlite3.connect(app_dir / "conversation_summaries.db")
+        scon.execute(
+            "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, nesting_depth INTEGER)"
+        )
+        scon.execute("INSERT INTO conversation_summaries VALUES (?, ?, 0)", (cid, "FigureAtlas Upgrade"))
+        scon.commit()
+        scon.close()
+
+        with mock.patch.object(Path, "home", return_value=fake_home):
+            snap = _tool("get_settings", {})["structuredContent"]
+        recent = snap["doctor"]["recentConversations"]
+        self.assertEqual(len(recent), 1)
+        self.assertEqual(recent[0]["cidPrefix"], cid[:12])
+        self.assertEqual(recent[0]["title"], "FigureAtlas Upgrade")
 
     def test_manifest_and_mcp_config(self) -> None:
         mcp_cfg = json.loads((ROOT / "mcp_config.json").read_text(encoding="utf-8"))

@@ -825,6 +825,35 @@ def read_summary_info(app_data_dir: Path, conversation_id: str) -> Dict[str, Any
     return info
 
 
+def _read_conversation_titles(app_data_dir: Path, conversation_ids: List[str]) -> Dict[str, str]:
+    ids = [str(cid) for cid in conversation_ids if cid]
+    if not ids:
+        return {}
+    conn = _open_readonly_sqlite(app_data_dir / "conversation_summaries.db")
+    if conn is None:
+        return {}
+    titles: Dict[str, str] = {}
+    try:
+        placeholders = ",".join("?" for _ in ids)
+        rows = conn.execute(
+            f"SELECT conversation_id, title FROM conversation_summaries WHERE conversation_id IN ({placeholders})",
+            tuple(ids),
+        ).fetchall()
+        for row in rows:
+            if row and row[0]:
+                title = str(row[1] or "").strip()
+                if title:
+                    titles[str(row[0])] = title
+    except Exception:
+        pass
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    return titles
+
+
 def read_conversation_metrics(app_data_dir: Path, conversation_id: str) -> Optional[Dict[str, Any]]:
     conn = _open_readonly_sqlite(app_data_dir / "conversations" / f"{conversation_id}.db")
     if conn is None:
@@ -1732,7 +1761,7 @@ def _collect_recent_conversations(app_data_dir: Path, limit: int = 8) -> List[Di
     brain_dir = app_data_dir / "brain"
     if not brain_dir.is_dir():
         return []
-    entries: List[Tuple[float, Dict[str, Any]]] = []
+    by_cid: Dict[str, Tuple[float, Dict[str, Any]]] = {}
     try:
         for st_file in brain_dir.glob("*/scratch/.auto_compact_state.json"):
             try:
@@ -1741,30 +1770,54 @@ def _collect_recent_conversations(app_data_dir: Path, limit: int = 8) -> List[Di
                 mtime = 0.0
             data = load_state(st_file)
             for cid, conv in data.items():
-                if not isinstance(conv, dict):
+                if not isinstance(cid, str) or not isinstance(conv, dict):
                     continue
                 sort_ts = max(
                     mtime,
                     float(conv.get("lastOutcomeAt") or 0.0),
                     float(conv.get("lastAttemptAt") or 0.0),
                 )
-                entries.append(
-                    (
-                        sort_ts,
-                        {
-                            "cidPrefix": str(cid)[:12],
-                            "lastPct": conv.get("lastPct"),
-                            "compactionCount": int(conv.get("compactionCount", 0)),
-                            "lastOutcome": str(conv.get("lastOutcome", "")),
-                            "triggeredInCycle": bool(conv.get("triggeredInCycle", False)),
-                            "handoffLimitReached": bool(conv.get("handoffLimitReached", False)),
-                        },
-                    )
-                )
+                prev = by_cid.get(cid)
+                if prev is None or sort_ts > prev[0]:
+                    by_cid[cid] = (sort_ts, conv)
     except Exception:
         return []
-    entries.sort(key=lambda item: item[0], reverse=True)
-    return [item[1] for item in entries[:limit]]
+
+    ranked = sorted(by_cid.items(), key=lambda kv: kv[1][0], reverse=True)[:limit]
+    titles = _read_conversation_titles(app_data_dir, [cid for cid, _ in ranked])
+    results: List[Dict[str, Any]] = []
+    for cid, (_sort_ts, conv) in ranked:
+        live = read_conversation_metrics(app_data_dir, cid)
+        state_pct = conv.get("lastPct")
+        state_comp = int(conv.get("compactionCount", 0))
+        if live is not None:
+            cap = max(1, int(live["ctxCap"]))
+            tot = int(live["totalInput"])
+            live_pct = round((tot / cap) * 100.0, 1)
+            live_comp = int(live.get("compactionCount", state_comp))
+            model_name = str(live.get("modelName", ""))
+        else:
+            cap = None
+            tot = None
+            live_pct = state_pct
+            live_comp = state_comp
+            model_name = ""
+        results.append(
+            {
+                "cidPrefix": cid[:12],
+                "title": titles.get(cid, ""),
+                "pct": live_pct,
+                "lastPct": state_pct,
+                "totalInput": tot,
+                "ctxCap": cap,
+                "modelName": model_name,
+                "compactionCount": live_comp,
+                "lastOutcome": str(conv.get("lastOutcome", "")),
+                "triggeredInCycle": bool(conv.get("triggeredInCycle", False)),
+                "handoffLimitReached": bool(conv.get("handoffLimitReached", False)),
+            }
+        )
+    return results
 
 
 def run_doctor(
@@ -1794,14 +1847,24 @@ def run_doctor(
     raw_queue = load_queue(qpath)
     now_ts = time.time()
     queued_conversations: List[Dict[str, Any]] = []
+    queue_titles = _read_conversation_titles(
+        resolved_app_dir,
+        [
+            str(qcid)
+            for qcid, entry in raw_queue.items()
+            if isinstance(entry, dict) and not str(entry.get("expectedTitle", "")).strip()
+        ],
+    )
     for qcid, entry in raw_queue.items():
         if not isinstance(entry, dict):
             continue
         exp = float(entry.get("expiresAt", 0.0))
+        qcid_str = str(qcid)
+        q_title = str(entry.get("expectedTitle", "")).strip() or queue_titles.get(qcid_str, "")
         queued_conversations.append(
             {
-                "cidPrefix": str(qcid)[:12],
-                "title": str(entry.get("expectedTitle", "")),
+                "cidPrefix": qcid_str[:12],
+                "title": q_title,
                 "pct": entry.get("pct"),
                 "enqueuedAt": entry.get("enqueuedAt"),
                 "expiresInSeconds": max(0, int(round(exp - now_ts))) if exp > 0 else 0,

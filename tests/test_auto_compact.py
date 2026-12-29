@@ -1372,6 +1372,113 @@ class AutoCompactTests(unittest.TestCase):
                 self.assertTrue(cfg["desktopToast"])
                 self.assertEqual(ac.queue_file_path(Path(td) / "unused"), custom_q)
 
+    def test_recent_conversations_titles_live_metrics_and_queue_title_backfill(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid_live = "5910489e-3ece-4a14-8eb7-07e04787f75a"
+            cid_state_only = "2618f30e-1640-4444-8888-111111111111"
+            cid_queued = "7a8e0ece-8bb0-4444-8888-222222222222"
+
+            app_dir, art_live = create_mock_env(
+                tmp,
+                cid_live,
+                uncached=10_000,
+                cached=85_200,
+                compactions=2,
+                title="Antigravity MCP Settings UI Handoff",
+                model_name="Gemini Neon (High)",
+            )
+            # Also register queued conversation title in conversation_summaries.db
+            scon = sqlite3.connect(app_dir / "conversation_summaries.db")
+            scon.execute(
+                "INSERT OR REPLACE INTO conversation_summaries VALUES (?, ?, ?)",
+                (cid_queued, "GridJev 交接文档处理与归档", 0),
+            )
+            scon.commit()
+            scon.close()
+
+            # Write state for cid_live (stale lastPct=60.0 should be superseded by live pct=18.6)
+            live_scratch = art_live / "scratch"
+            live_scratch.mkdir(parents=True, exist_ok=True)
+            ac.save_state(
+                live_scratch / ".auto_compact_state.json",
+                {
+                    cid_live: {
+                        "lastPct": 60.0,
+                        "compactionCount": 1,
+                        "lastOutcome": "triggered",
+                        "lastOutcomeAt": 3000,
+                        "triggeredInCycle": True,
+                        "handoffLimitReached": True,
+                    }
+                },
+            )
+            # Duplicate older entry in another scratch dir to verify deduplication keeps newest
+            dup_scratch = app_dir / "brain" / "dup-dir" / "scratch"
+            dup_scratch.mkdir(parents=True, exist_ok=True)
+            ac.save_state(
+                dup_scratch / ".auto_compact_state.json",
+                {
+                    cid_live: {
+                        "lastPct": 10.0,
+                        "compactionCount": 0,
+                        "lastOutcome": "older",
+                        "lastOutcomeAt": 1000,
+                    },
+                    cid_state_only: {
+                        "lastPct": 56.0,
+                        "compactionCount": 4,
+                        "lastOutcome": "skipped:user_active",
+                        "lastOutcomeAt": 2000,
+                        "handoffLimitReached": False,
+                    },
+                },
+            )
+            os.utime(dup_scratch / ".auto_compact_state.json", (1000, 1000))
+
+            # Enqueue cid_queued with blank expectedTitle so doctor backfills from conversation_summaries.db
+            qpath = ac.queue_file_path(app_dir)
+            ac.enqueue_background_job(
+                qpath,
+                {"conversationId": cid_queued, "expectedTitle": "", "pct": 58.5},
+                expires_at=time.time() + 600.0,
+            )
+
+            report = ac.run_doctor(
+                workspace_dir=tmp,
+                plugin_root=ROOT,
+                user_cfg_file=tmp / "missing-user.json",
+                app_data_dir=app_dir,
+                live_probe=False,
+            )
+            recent = report["recentConversations"]
+            self.assertEqual(len(recent), 2)
+            by_prefix = {item["cidPrefix"]: item for item in recent}
+
+            rec_live = by_prefix[cid_live[:12]]
+            self.assertEqual(rec_live["title"], "Antigravity MCP Settings UI Handoff")
+            self.assertAlmostEqual(rec_live["pct"], 18.6, places=1)
+            self.assertEqual(rec_live["lastPct"], 60.0)
+            self.assertEqual(rec_live["totalInput"], 95_200)
+            self.assertEqual(rec_live["ctxCap"], 512_000)
+            self.assertEqual(rec_live["modelName"], "Gemini Neon (High)")
+            self.assertEqual(rec_live["compactionCount"], 2)
+            self.assertEqual(rec_live["lastOutcome"], "triggered")
+            self.assertTrue(rec_live["handoffLimitReached"])
+
+            rec_state = by_prefix[cid_state_only[:12]]
+            self.assertEqual(rec_state["title"], "")
+            self.assertEqual(rec_state["pct"], 56.0)
+            self.assertEqual(rec_state["lastPct"], 56.0)
+            self.assertIsNone(rec_state["totalInput"])
+            self.assertIsNone(rec_state["ctxCap"])
+            self.assertEqual(rec_state["modelName"], "")
+            self.assertEqual(rec_state["compactionCount"], 4)
+
+            queued_list = report["backgroundQueueStatus"]["queuedConversations"]
+            self.assertEqual(len(queued_list), 1)
+            self.assertEqual(queued_list[0]["title"], "GridJev 交接文档处理与归档")
+
     def test_cli_fail_open_on_malformed_stdin(self) -> None:
         for mode, expected in (("stop", {"decision": "allow"}), ("pre", {})):
             proc = subprocess.run(
