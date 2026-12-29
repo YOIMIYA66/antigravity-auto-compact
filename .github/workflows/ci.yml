@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     strategy:
@@ -24,6 +28,11 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
       - name: Validate JSON manifests
         run: |
           python -c "import json, pathlib; [json.loads(pathlib.Path(p).read_text(encoding='utf-8')) for p in ('plugin.json', 'hooks.json', 'config.json', 'mcp_config.json')]; print('JSON manifests valid')"
@@ -32,14 +41,23 @@ jobs:
         run: python -m unittest discover -s tests -v
 
       - name: Validate inline settings UI JavaScript syntax
-        shell: bash
+        shell: python
         run: |
-          python - <<'PY'
           import pathlib
           import re
           import subprocess
           import sys
           import tempfile
+
+          launcher = pathlib.Path("scripts/mcp_launcher.mjs")
+          launcher_proc = subprocess.run(
+              ["node", "--check", str(launcher)],
+              capture_output=True,
+              text=True,
+          )
+          if launcher_proc.returncode != 0:
+              sys.stderr.write(launcher_proc.stderr or launcher_proc.stdout)
+              sys.exit(launcher_proc.returncode)
 
           html_path = pathlib.Path("assets/settings-ui.html")
           html = html_path.read_text(encoding="utf-8")
@@ -63,10 +81,281 @@ jobs:
                   if proc.returncode != 0:
                       sys.stderr.write(proc.stderr or proc.stdout)
                       sys.exit(proc.returncode)
-          print(f"Inline JavaScript syntax OK ({len(scripts)} block(s))")
-          PY
+          print(
+              f"JavaScript syntax OK (scripts/mcp_launcher.mjs + {len(scripts)} inline block(s))"
+          )
 
-      - name: CLI smoke test (--show and --doctor)
+      - name: Repository hygiene gate
+        shell: python
         run: |
-          python scripts/auto_compact.py --show
-          python scripts/auto_compact.py --doctor
+          import json
+          import pathlib
+          import re
+          import sys
+
+          root = pathlib.Path.cwd()
+          scripts_dir = root / "scripts"
+          if str(scripts_dir) not in sys.path:
+              sys.path.insert(0, str(scripts_dir))
+          import auto_compact
+          import settings_mcp
+
+          # 1. JSON manifests valid, version/key parity, referenced scripts exist
+          manifests = {
+              name: json.loads((root / name).read_text(encoding="utf-8"))
+              for name in ("plugin.json", "hooks.json", "config.json", "mcp_config.json")
+          }
+          plugin = manifests["plugin.json"]
+          if not (plugin["version"] == auto_compact.VERSION == settings_mcp.VERSION):
+              raise SystemExit(
+                  "Version parity mismatch: "
+                  f"plugin.json={plugin['version']} "
+                  f"auto_compact={auto_compact.VERSION} "
+                  f"settings_mcp={settings_mcp.VERSION}"
+              )
+          config_keys = set(manifests["config.json"].keys())
+          default_keys = set(auto_compact.DEFAULT_CONFIG.keys())
+          if config_keys != default_keys:
+              raise SystemExit(
+                  "config.json keys mismatch: "
+                  f"missing={sorted(default_keys - config_keys)} "
+                  f"extra={sorted(config_keys - default_keys)}"
+              )
+
+          referenced = set()
+          for entries in manifests["hooks.json"].values():
+              if not isinstance(entries, dict):
+                  continue
+              for hook_list in entries.values():
+                  for hook in hook_list or []:
+                      if not isinstance(hook, dict):
+                          continue
+                      command = str(hook.get("command", ""))
+                      for token in re.findall(
+                          r"[^\s\"']*scripts[/\\][^\s\"']+\.(?:py|mjs|js)", command
+                      ):
+                          referenced.add(token.replace("\\", "/"))
+          for server in manifests["mcp_config.json"].get("mcpServers", {}).values():
+              if not isinstance(server, dict):
+                  continue
+              for arg in server.get("args", []) or []:
+                  token = (
+                      str(arg)
+                      .replace("${PLUGIN_ROOT}/", "")
+                      .replace("\\", "/")
+                  )
+                  if token.lower().endswith((".py", ".mjs", ".js")):
+                      referenced.add(token)
+          for rel in sorted(referenced):
+              rel_clean = rel[2:] if rel.startswith("./") else rel
+              if not (root / rel_clean).is_file():
+                  raise SystemExit(f"Referenced script missing: {rel}")
+
+          # 2. No CRLF line endings in scripts/*.py or scripts/mcp_launcher.mjs
+          script_files = sorted(scripts_dir.glob("*.py")) + [
+              scripts_dir / "mcp_launcher.mjs"
+          ]
+          crlf_files = [
+              str(path.relative_to(root))
+              for path in script_files
+              if b"\r\n" in path.read_bytes()
+          ]
+          if crlf_files:
+              raise SystemExit(f"CRLF line endings found in: {', '.join(crlf_files)}")
+
+          # 3. I18N.en vs I18N.zh exact key parity in assets/settings-ui.html
+          ui_html = (root / "assets" / "settings-ui.html").read_text(encoding="utf-8")
+          ui_lines = ui_html.splitlines()
+
+          def i18n_keys(lang):
+              marker = f"    {lang}: {{"
+              try:
+                  start = ui_lines.index(marker)
+              except ValueError:
+                  raise SystemExit(
+                      f"I18N.{lang} block not found in assets/settings-ui.html"
+                  )
+              keys = []
+              for line in ui_lines[start + 1:]:
+                  if line.startswith("    }"):
+                      break
+                  match = re.match(r"^      ([A-Za-z0-9_]+):", line)
+                  if match:
+                      keys.append(match.group(1))
+              return keys
+
+          en_keys = i18n_keys("en")
+          zh_keys = i18n_keys("zh")
+          if not en_keys or not zh_keys:
+              raise SystemExit("I18N.en or I18N.zh block is empty")
+          if set(en_keys) != set(zh_keys):
+              missing = sorted(set(en_keys) - set(zh_keys))
+              extra = sorted(set(zh_keys) - set(en_keys))
+              raise SystemExit(
+                  f"I18N key parity mismatch: missing_in_zh={missing} extra_in_zh={extra}"
+              )
+
+          # 4. README.md & README_zh.md relative local links and #anchors resolve
+          def slugify(heading):
+              text = heading.strip().lower()
+              text = re.sub(r"[^\w\- ]", "", text, flags=re.UNICODE)
+              return text.replace(" ", "-")
+
+          def collect_headings(text):
+              slugs = set()
+              in_fence = False
+              for line in text.splitlines():
+                  if line.strip().startswith("```"):
+                      in_fence = not in_fence
+                      continue
+                  if in_fence:
+                      continue
+                  match = re.match(r"^#{1,6}\s+(.*?)\s*#*\s*$", line)
+                  if match:
+                      slugs.add(slugify(match.group(1)))
+              return slugs
+
+          def local_link_targets(text):
+              targets = []
+              for match in re.finditer(
+                  r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)", text
+              ):
+                  targets.append(match.group(1))
+              for match in re.finditer(
+                  r"(?:href|src|srcset)\s*=\s*\"([^\"]+)\"", text, re.I
+              ):
+                  value = match.group(1).strip()
+                  if match.group(0).lower().startswith("srcset"):
+                      parts = [p.strip().split()[0] for p in value.split(",") if p.strip()]
+                  else:
+                      parts = [value]
+                  targets.extend(parts)
+              return targets
+
+          readmes = {
+              name: (root / name).read_text(encoding="utf-8")
+              for name in ("README.md", "README_zh.md")
+          }
+          headings_by_file = {name: collect_headings(text) for name, text in readmes.items()}
+          for name, text in readmes.items():
+              for target in local_link_targets(text):
+                  if not target or target.startswith(
+                      ("http://", "https://", "mailto:", "//")
+                  ):
+                      continue
+                  if target.startswith("#"):
+                      anchor = target[1:]
+                      if anchor not in headings_by_file[name]:
+                          raise SystemExit(f"Broken anchor in {name}: #{anchor}")
+                      continue
+                  path_part, _, fragment = target.partition("#")
+                  resolved = (root / path_part).resolve()
+                  if not resolved.is_file():
+                      raise SystemExit(f"Broken local link in {name}: {target}")
+                  if fragment and resolved.name in headings_by_file:
+                      if fragment not in headings_by_file[resolved.name]:
+                          raise SystemExit(f"Broken anchor in {name}: {target}")
+
+          print(
+              "Repository hygiene OK: manifests/versions, referenced scripts, LF endings, "
+              f"I18N parity ({len(en_keys)} keys), README links & anchors"
+          )
+
+      - name: CLI, hook JSON, and MCP stdio smoke tests
+        shell: python
+        run: |
+          import json
+          import os
+          import subprocess
+          import sys
+          import tempfile
+
+          with tempfile.TemporaryDirectory() as tmpdir:
+              env = os.environ.copy()
+              env["AUTO_COMPACT_CONFIG"] = os.path.join(tmpdir, "config.json")
+              env["AUTO_COMPACT_QUEUE_PATH"] = os.path.join(tmpdir, "queue.json")
+              env["AUTO_COMPACT_LS_LOG_PATH"] = os.path.join(tmpdir, "missing.log")
+
+              def run_auto_compact(*args, stdin_text=""):
+                  proc = subprocess.run(
+                      [sys.executable, "scripts/auto_compact.py", *args],
+                      input=stdin_text,
+                      capture_output=True,
+                      text=True,
+                      encoding="utf-8",
+                      errors="replace",
+                      env=env,
+                  )
+                  if proc.returncode != 0:
+                      sys.stderr.write(proc.stderr or proc.stdout)
+                      sys.exit(proc.returncode)
+                  return proc
+
+              run_auto_compact("--show")
+              run_auto_compact("--doctor")
+
+              hook_input = json.dumps(
+                  {"conversationId": "ci-smoke", "invocationNum": 0}
+              )
+              for mode in ("stop", "pre"):
+                  proc = run_auto_compact(mode, stdin_text=hook_input)
+                  try:
+                      payload = json.loads(proc.stdout)
+                  except Exception as exc:
+                      sys.stderr.write(
+                          f"Invalid JSON stdout from hook mode '{mode}': {exc}\n"
+                          f"{proc.stdout}\n"
+                      )
+                      sys.exit(1)
+                  if not isinstance(payload, dict):
+                      sys.stderr.write(
+                          f"Hook mode '{mode}' stdout is not a JSON object\n"
+                      )
+                      sys.exit(1)
+
+              mcp_request = (
+                  json.dumps(
+                      {
+                          "jsonrpc": "2.0",
+                          "id": 1,
+                          "method": "initialize",
+                          "params": {
+                              "protocolVersion": "2025-03-26",
+                              "capabilities": {},
+                              "clientInfo": {"name": "ci-smoke", "version": "1.0.0"},
+                          },
+                      }
+                  )
+                  + "\n"
+              )
+              mcp_proc = subprocess.run(
+                  [sys.executable, "scripts/settings_mcp.py"],
+                  input=mcp_request,
+                  capture_output=True,
+                  text=True,
+                  encoding="utf-8",
+                  errors="replace",
+                  env=env,
+              )
+              if mcp_proc.returncode != 0:
+                  sys.stderr.write(mcp_proc.stderr or mcp_proc.stdout)
+                  sys.exit(mcp_proc.returncode)
+              stdout_lines = (mcp_proc.stdout or "").strip().splitlines()
+              if not stdout_lines:
+                  sys.stderr.write("Empty MCP initialize response\n")
+                  sys.exit(1)
+              try:
+                  mcp_payload = json.loads(stdout_lines[0])
+              except Exception as exc:
+                  sys.stderr.write(
+                      f"Invalid MCP initialize response: {exc}\n{mcp_proc.stdout}\n"
+                  )
+                  sys.exit(1)
+              version = mcp_payload.get("result", {}).get("serverInfo", {}).get("version")
+              if version != "1.6.0":
+                  sys.stderr.write(
+                      f"Unexpected MCP serverInfo.version: {version!r}\n"
+                  )
+                  sys.exit(1)
+
+          print("CLI, hook JSON, and MCP stdio initialize smoke tests passed")

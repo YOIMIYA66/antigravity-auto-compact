@@ -6,7 +6,7 @@
   <p>
     <a href="./README_zh.md">中文文档</a> ·
     <a href="#architecture">Architecture</a> ·
-    <a href="#visual-settings-panel-mcp-app--v150">Visual Settings</a> ·
+    <a href="#visual-settings-panel-mcp-app--v160">Visual Settings</a> ·
     <a href="#account-switch-cold-read-guard">Switch Guard</a> ·
     <a href="#empirical-defaults-512k-replay">Empirical Defaults</a> ·
     <a href="#the-5-safety-gates">5 Safety Gates</a> ·
@@ -31,7 +31,7 @@
 
 Google Antigravity Desktop's built-in auto-compaction only fires near **`~495k–512k` (`~97%`)**, and desktop App hooks currently cannot invoke `/compact` natively inside the executor loop.
 
-**Auto-Compact v1.5** bridges that gap using the **lowest-risk local architecture possible**:
+**Auto-Compact v1.6** bridges that gap using the **lowest-risk local architecture possible**:
 1. **Zero client binary patching, zero Electron DOM injection, zero undocumented internal RPCs, zero network calls.**
 2. **Official `Stop` + `PreInvocation` lifecycle hooks** read local SQLite strictly read-only (`?mode=ro`).
 3. **Persistent Multi-Conversation Background Queue (`backgroundQueue: true`, `backgroundWaitSeconds: 1800`)**: send a prompt in Conversation A, switch to Conversation B or C for 5–20 minutes, and come back later — a single lightweight shared watcher tracks all queued conversations without stealing focus or touching your clipboard, auto-prunes stale entries if SQLite advances or you send a new message, and compacts each queued conversation cleanly the instant you switch back to its tab and pause `idleSeconds`.
@@ -48,7 +48,7 @@ Google Antigravity Desktop's built-in auto-compaction only fires near **`~495k�
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/architecture-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="./assets/architecture-light.svg" />
-  <img src="./assets/architecture-light.svg" alt="Auto-Compact v1.5 Background Queue and 5-Gate Pipeline" width="100%" />
+  <img src="./assets/architecture-light.svg" alt="Auto-Compact v1.6 Background Queue and 5-Gate Pipeline" width="100%" />
 </picture>
 
 ---
@@ -61,11 +61,11 @@ Auto-Compact v1.6.0 ships a zero-external-dependency **Antigravity MCP App** vis
 3. The plugin detail page's **Suggested Prompts** chip (**Open Auto-Compact visual settings panel**).
 
 Everything is configurable in one place:
-- Master `enabled` switch, `dryRun` simulation, 4 `noticeStyle` cards (`card` / `compact` / `detailed` / `off`) with **live preview** (toggle between safety-gate skip previews and account-switch cold-read previews), `desktopToast` with a one-click **Send Test Toast** button, and a bilingual `中文 / English` UI.
+- Master `enabled` switch, `dryRun` simulation, 4 `noticeStyle` cards (`card` / `compact` / `detailed` / `off`) with **live preview** across **4 interactive live preview tiers** (`safety-gate skip`, `account-switch`, `handoff`, and `idle_cold_read`, with live `guard`/`advise` mode switching), `desktopToast` with a one-click **Send Test Toast** button, and a bilingual `中文 / English` UI.
 - Multi-conversation `backgroundQueue`, `backgroundWaitSeconds` presets, and a **live queue panel** to remove or clear queued conversations.
 - Trigger/reset thresholds with live resolved token badges (`≈ 282K / 512K`), cooldowns, and all 5 safety gates.
-- Account-switch cold-read guard controls (`guard` / `advise` / `off`, threshold `40%`, dimmed threshold block with an explanatory note when off) and editable per-model `thresholdsByModel` rules (including per-model `accountSwitchThreshold`).
-- Live `--doctor` diagnostics: desktop probe, Switch Guard Mode with resolved 512K threshold, config layers, sibling Compact Guard detection, and recent conversations showing live `cacheHitPct` and switch-action telemetry (`guard_blocked` / `advised` / `deduped_by_sibling` / `manual_compact`).
+- Account-switch cold-read guard controls (`guard` / `advise` / `off`, threshold `40%`, dimmed threshold block with an explanatory note when off), long-idle KV-cache TTL cold-read guard controls (`idleColdReadMinutes`, `idleColdReadMode`, `idleColdReadThreshold`), and editable per-model `thresholdsByModel` rules (including per-model `accountSwitchThreshold`, `idleColdReadMinutes`, `idleColdReadMode`, and `idleColdReadThreshold`).
+- Live `--doctor` diagnostics: desktop probe, Switch Guard Mode with resolved 512K threshold, `idleColdReadStatus`, config layers, sibling Compact Guard detection, the sanitized 20-event `recentHistory` ring buffer, actionable `healthWarnings`, and recent conversations showing live `cacheHitPct` and switch-action telemetry (`guard_blocked` / `advised` / `deduped_by_sibling` / `manual_compact`).
 
 The panel runs as a local stdio MCP server (`mcp_config.json` → `scripts/mcp_launcher.mjs` → `scripts/settings_mcp.py`; Python 3 stdlib only, Node.js built-ins only). App-only tools (`get_settings`, `save_settings`, `reset_settings`, `test_toast`, `manage_queue`) declare `_meta.ui.visibility: ["app"]`, so they stay hidden from the model inside the Antigravity App. The UI is a single self-contained HTML file (`assets/settings-ui.html`) with zero external scripts, fonts, or CDN links.
 
@@ -102,7 +102,7 @@ Live `cacheHitPct` and switch telemetry (`guard_blocked`, `advised`, `deduped_by
   - `detailed`: classic multi-line explanatory format.
   - `off`: suppresses inline `metadata.user_markdown` cards completely.
 - **Optional Native Desktop Toast (`desktopToast: false`)**: Non-blocking, fail-open, zero-dependency OS notifications (Windows WinRT Toast, macOS `osascript`, Linux `notify-send`) on successful trigger, safety-gate skip, or handoff limit — even when `noticeStyle: "off"`.
-- **Enhanced `--doctor` Diagnostics**: Reports `noticeStyle`, `desktopToast`, `backgroundQueue`, `backgroundWaitSeconds`, live queued conversations, and whether the shared background watcher is currently active.
+- **Enhanced `--doctor` Diagnostics**: Reports `noticeStyle`, `desktopToast`, `backgroundQueue`, `backgroundWaitSeconds`, `accountSwitchStatus`, `idleColdReadStatus`, live queued conversations, shared background watcher status, the sanitized 20-event `recentHistory` ring buffer, and actionable `healthWarnings`.
 
 ---
 
@@ -173,17 +173,24 @@ git clone https://github.com/YOIMIYA66/antigravity-auto-compact.git ~/.gemini/co
 ## Configuration (4 Persistent Layers)
 
 Settings resolve in order (highest priority wins):
-1. **Environment variables** (`AUTO_COMPACT_TRIGGER=280K`, `AUTO_COMPACT_BACKGROUND_QUEUE=true`, `AUTO_COMPACT_BACKGROUND_WAIT_SEC=1800`, `AUTO_COMPACT_NOTICE_STYLE=card`, `AUTO_COMPACT_DESKTOP_TOAST=false`, etc.)
+1. **Environment variables** (`AUTO_COMPACT_*` — e.g. `AUTO_COMPACT_TRIGGER=280K`, `AUTO_COMPACT_BACKGROUND_QUEUE=true`, `AUTO_COMPACT_BACKGROUND_WAIT_SEC=1800`, `AUTO_COMPACT_NOTICE_STYLE=card`, `AUTO_COMPACT_DESKTOP_TOAST=false`)
 2. **User persistent config** (`~/.gemini/config/auto-compact.json` — **survives `git pull`!**)
 3. **Workspace config** (`<repo>/.agents/auto-compact.json` — shareable per-project overrides)
 4. **Bundled empirical defaults** (`config.json`)
 
-Per-model overrides in `thresholdsByModel` apply on top using longest case-insensitive substring match against the active model name (supports `trigger`, `resetBelow`, `accountSwitchThreshold`, `cooldownSeconds`, `minCallsSinceCompact`, `maxAutoCompactions`, `waitForFocusSeconds`, and `backgroundWaitSeconds`).
+Per-model overrides in `thresholdsByModel` apply on top using longest case-insensitive substring match against the active model name (supports all 11 keys: `trigger`, `resetBelow`, `accountSwitchThreshold`, `cooldownSeconds`, `minCallsSinceCompact`, `maxAutoCompactions`, `waitForFocusSeconds`, `backgroundWaitSeconds`, `idleColdReadMinutes`, `idleColdReadMode`, and `idleColdReadThreshold`).
+
+Supported `AUTO_COMPACT_*` environment variables:
+- **Config paths & runtime**: `AUTO_COMPACT_CONFIG`, `AUTO_COMPACT_QUEUE_PATH`, `AUTO_COMPACT_LS_LOG_PATH`, `AUTO_COMPACT_PYTHON`, `AUTO_COMPACT_UI_HTML`
+- **Thresholds & model rules**: `AUTO_COMPACT_TRIGGER` / `AUTO_COMPACT_TRIGGER_PCT`, `AUTO_COMPACT_RESET_BELOW` / `AUTO_COMPACT_RESET_BELOW_PCT`, `AUTO_COMPACT_ACCOUNT_SWITCH_THRESHOLD`, `AUTO_COMPACT_IDLE_COLD_READ_THRESHOLD`, `AUTO_COMPACT_THRESHOLDS_BY_MODEL`
+- **Cold-read guards**: `AUTO_COMPACT_ACCOUNT_SWITCH_GUARD`, `AUTO_COMPACT_IDLE_COLD_READ_MINUTES`, `AUTO_COMPACT_IDLE_COLD_READ_MODE`
+- **Queue, timing & cooldowns**: `AUTO_COMPACT_COOLDOWN_SEC`, `AUTO_COMPACT_SOFT_RETRY_SEC`, `AUTO_COMPACT_MIN_CALLS`, `AUTO_COMPACT_MAX_COMPACTIONS`, `AUTO_COMPACT_WAIT_FOR_FOCUS_SEC`, `AUTO_COMPACT_BACKGROUND_WAIT_SEC`, `AUTO_COMPACT_SETTLE_SEC`, `AUTO_COMPACT_FOCUS_POLL_SEC`, `AUTO_COMPACT_IDLE_SEC`
+- **Switches & notices**: `AUTO_COMPACT_ENABLED`, `AUTO_COMPACT_DRY_RUN`, `AUTO_COMPACT_REQUIRE_FOREGROUND`, `AUTO_COMPACT_REQUIRE_TITLE_MATCH`, `AUTO_COMPACT_STRICT_DRAFT_CHECK`, `AUTO_COMPACT_SKIP_SUBAGENTS`, `AUTO_COMPACT_NOTIFY_ON_SKIP`, `AUTO_COMPACT_DEDUPLICATE_COMPACT_GUARD` (alias `AUTO_COMPACT_DEDUPLICATE_WITH_COMPACT_GUARD`), `AUTO_COMPACT_BACKGROUND_QUEUE`, `AUTO_COMPACT_DESKTOP_TOAST`, `AUTO_COMPACT_NOTICE_STYLE`, `AUTO_COMPACT_COMMAND_TEXT`, `AUTO_COMPACT_LANG`
 
 ### One-Command CLI Customization & Diagnostics
 
 ```bash
-# Run full diagnostics (config layers, shared background queue status, live probe, cacheHitPct & account-switch telemetry)
+# Run full diagnostics (config layers, shared background queue status, live probe, cacheHitPct, account-switch telemetry, idleColdReadStatus, recentHistory & healthWarnings)
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --doctor
 
 # View effective config and resolved token counts on 512K
@@ -192,6 +199,7 @@ python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --show
 # Customize thresholds, background queue window, notice style, and native toast
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set trigger=280K --set backgroundWaitSeconds=1800 --set noticeStyle=card --set desktopToast=true
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set 'thresholdsByModel={"claude":{"trigger":"62%","cooldownSeconds":1200,"backgroundWaitSeconds":1800}}'
+python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set idleColdReadMinutes=30 --set idleColdReadMode=advise --set idleColdReadThreshold=35%
 
 # Test all 5 safety gates without sending keystrokes (Dry-Run)
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set dryRun=true

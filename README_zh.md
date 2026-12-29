@@ -6,7 +6,7 @@
   <p>
     <a href="./README.md">English</a> ·
     <a href="#工作原理架构图">架构图</a> ·
-    <a href="#可视化设置面板mcp-app--v150">可视化设置</a> ·
+    <a href="#可视化设置面板mcp-app--v160">可视化设置</a> ·
     <a href="#切号冷读智能保护">切号保护</a> ·
     <a href="#实测拐点与默认阈值">实测默认阈值</a> ·
     <a href="#五重安全闸门windows--macos-完整对齐">五重安全闸门</a> ·
@@ -29,7 +29,7 @@
 
 ## 为什么做 Auto-Compact？
 
-Google Antigravity 桌面端内置自动压缩要拖到 **`~495k–512k`（`~97%`）** 才触发。**Auto-Compact v1.5** 采用能实现真·自动压缩前提下风险最低的纯本地架构：
+Google Antigravity 桌面端内置自动压缩要拖到 **`~495k–512k`（`~97%`）** 才触发。**Auto-Compact v1.6** 采用能实现真·自动压缩前提下风险最低的纯本地架构：
 
 1. **绝不修改客户端二进制、绝不注入 Electron DOM、绝不调用未公开内部 RPC、绝不联网**。
 2. 借助官方 `Stop` + `PreInvocation` Hook 只读本地 SQLite（`?mode=ro`）。
@@ -47,7 +47,7 @@ Google Antigravity 桌面端内置自动压缩要拖到 **`~495k–512k`（`~97%
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/architecture-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="./assets/architecture-light.svg" />
-  <img src="./assets/architecture-light.svg" alt="Auto-Compact v1.5 多会话后台队列与五重安全闸门架构图" width="100%" />
+  <img src="./assets/architecture-light.svg" alt="Auto-Compact v1.6 多会话后台队列与五重安全闸门架构图" width="100%" />
 </picture>
 
 ---
@@ -60,11 +60,11 @@ Auto-Compact v1.6.0 内置零外部依赖的 **Antigravity MCP App** 可视化�
 3. 插件详情页的 **Suggested Prompts** 快捷提示（**Open Auto-Compact visual settings panel**）。
 
 所有配置均可视化完成：
-- 总开关 `enabled`、`dryRun` 演练模式、4 种 `noticeStyle`（`card` / `compact` / `detailed` / `off`）带**实时预览**（支持在安全闸门跳过与切号冷读拦截预览间切换）、`desktopToast` 与一键**发送测试通知**按钮，支持 `中文 / English` 双语界面。
+- 总开关 `enabled`、`dryRun` 演练模式、4 种 `noticeStyle`（`card` / `compact` / `detailed` / `off`）带**实时预览**（支持 **4 个交互式实时预览档位**：`safety-gate skip`、`account-switch`、`handoff` 与 `idle_cold_read`，并随 `guard`/`advise` 模式实时切换）、`desktopToast` 与一键**发送测试通知**按钮，支持 `中文 / English` 双语界面。
 - 多会话 `backgroundQueue`、`backgroundWaitSeconds` 快捷预设，以及**实时队列面板**（可移除单个会话或一键清空）。
 - 触发/重置阈值（实时显示 `≈ 282K / 512K` 换算徽章）、冷却时间与五重安全闸门。
-- 切号冷读保护控制（`guard` / `advise` / `off`、阈值 `40%`，关闭时阈值区块自动变淡并提示软拦截失效），以及可视化的按模型 `thresholdsByModel` 规则编辑（支持按模型覆盖 `accountSwitchThreshold`）。
-- 实时 `--doctor` 诊断：桌面探测、带 512K 解析阈值的切号保护模式、配置层级、Compact Guard 检测，以及近期会话的实时 `cacheHitPct` 与切号动作遥测（`guard_blocked` / `advised` / `deduped_by_sibling` / `manual_compact`）。
+- 切号冷读保护控制（`guard` / `advise` / `off`、阈值 `40%`，关闭时阈值区块自动变淡并提示软拦截失效）、长时闲置 KV 缓存 TTL 冷读守卫控制（`idleColdReadMinutes`、`idleColdReadMode`、`idleColdReadThreshold`），以及可视化的按模型 `thresholdsByModel` 规则编辑（支持按模型覆盖 `accountSwitchThreshold`、`idleColdReadMinutes`、`idleColdReadMode` 与 `idleColdReadThreshold`）。
+- 实时 `--doctor` 诊断：桌面探测、带 512K 解析阈值的切号保护模式、`idleColdReadStatus`、配置层级、Compact Guard 检测、脱敏的 20 条 `recentHistory` 环形记录、可操作的 `healthWarnings`，以及近期会话的实时 `cacheHitPct` 与切号动作遥测（`guard_blocked` / `advised` / `deduped_by_sibling` / `manual_compact`）。
 
 面板以本地 stdio MCP 服务运行（`mcp_config.json` → `scripts/mcp_launcher.mjs` → `scripts/settings_mcp.py`，仅用 Python 3 标准库与 Node.js 内置模块）。仅应用可见的工具（`get_settings`、`save_settings`、`reset_settings`、`test_toast`、`manage_queue`）声明了 `_meta.ui.visibility: ["app"]`，在 Antigravity App 中对模型隐藏。设置界面为单文件自包含 HTML（`assets/settings-ui.html`），不含任何外部脚本、字体或 CDN 链接。
 
@@ -100,7 +100,7 @@ Auto-Compact v1.6.0 内置零外部依赖的 **Antigravity MCP App** 可视化�
   - `detailed`：经典多行完整说明格式。
   - `off`：静默关闭内联卡片注入。
 - **可选系统原生桌面 Toast（`desktopToast: false`）**：零依赖、非阻塞、失败不报错的操作系统通知（Windows WinRT Toast / macOS `osascript` / Linux `notify-send`），在触发成功、安全闸门拦截或达到 `handoff` 上限时提醒（即使 `noticeStyle: "off"` 也可单独启用）。
-- **`--doctor` 体检增强**：新增展示 `noticeStyle`、`desktopToast`、`backgroundQueue`、`backgroundWaitSeconds`、当前排队中的后台会话列表以及共享 Watcher 是否在线。
+- **`--doctor` 体检增强**：展示 `noticeStyle`、`desktopToast`、`backgroundQueue`、`backgroundWaitSeconds`、`accountSwitchStatus`、`idleColdReadStatus`、当前排队中的后台会话列表、共享 Watcher 是否在线、脱敏的 20 条 `recentHistory` 环形记录以及可操作的 `healthWarnings`。
 
 ---
 
@@ -171,17 +171,24 @@ git clone https://github.com/YOIMIYA66/antigravity-auto-compact.git ~/.gemini/co
 ## 自定义配置（4 层持久优先级）
 
 配置按 4 层优先级生效（高优先级覆盖低优先级）：
-1. **环境变量**（如 `AUTO_COMPACT_TRIGGER=280K`、`AUTO_COMPACT_BACKGROUND_QUEUE=true`、`AUTO_COMPACT_BACKGROUND_WAIT_SEC=1800`、`AUTO_COMPACT_NOTICE_STYLE=card`、`AUTO_COMPACT_DESKTOP_TOAST=false`）
+1. **环境变量**（`AUTO_COMPACT_*`，如 `AUTO_COMPACT_TRIGGER=280K`、`AUTO_COMPACT_BACKGROUND_QUEUE=true`、`AUTO_COMPACT_BACKGROUND_WAIT_SEC=1800`、`AUTO_COMPACT_NOTICE_STYLE=card`、`AUTO_COMPACT_DESKTOP_TOAST=false`）
 2. **个人持久配置文件**（`~/.gemini/config/auto-compact.json`，**`git pull` 升级插件不会覆盖**）
 3. **项目级配置文件**（`<项目根目录>/.agents/auto-compact.json`）
 4. **插件内置实测默认**（`config.json`）
 
-`thresholdsByModel` 会在上述基础上按当前模型名（不区分大小写、最长子串优先）进行模型级覆盖（支持 `trigger`、`resetBelow`、`accountSwitchThreshold`、`cooldownSeconds`、`minCallsSinceCompact`、`maxAutoCompactions`、`waitForFocusSeconds` 与 `backgroundWaitSeconds`）。
+`thresholdsByModel` 会在上述基础上按当前模型名（不区分大小写、最长子串优先）进行模型级覆盖（支持全部 11 个键：`trigger`、`resetBelow`、`accountSwitchThreshold`、`cooldownSeconds`、`minCallsSinceCompact`、`maxAutoCompactions`、`waitForFocusSeconds`、`backgroundWaitSeconds`、`idleColdReadMinutes`、`idleColdReadMode` 与 `idleColdReadThreshold`）。
+
+支持的 `AUTO_COMPACT_*` 环境变量：
+- **配置路径与运行时**：`AUTO_COMPACT_CONFIG`、`AUTO_COMPACT_QUEUE_PATH`、`AUTO_COMPACT_LS_LOG_PATH`、`AUTO_COMPACT_PYTHON`、`AUTO_COMPACT_UI_HTML`
+- **阈值与模型规则**：`AUTO_COMPACT_TRIGGER` / `AUTO_COMPACT_TRIGGER_PCT`、`AUTO_COMPACT_RESET_BELOW` / `AUTO_COMPACT_RESET_BELOW_PCT`、`AUTO_COMPACT_ACCOUNT_SWITCH_THRESHOLD`、`AUTO_COMPACT_IDLE_COLD_READ_THRESHOLD`、`AUTO_COMPACT_THRESHOLDS_BY_MODEL`
+- **冷读守卫**：`AUTO_COMPACT_ACCOUNT_SWITCH_GUARD`、`AUTO_COMPACT_IDLE_COLD_READ_MINUTES`、`AUTO_COMPACT_IDLE_COLD_READ_MODE`
+- **队列、计时与冷却**：`AUTO_COMPACT_COOLDOWN_SEC`、`AUTO_COMPACT_SOFT_RETRY_SEC`、`AUTO_COMPACT_MIN_CALLS`、`AUTO_COMPACT_MAX_COMPACTIONS`、`AUTO_COMPACT_WAIT_FOR_FOCUS_SEC`、`AUTO_COMPACT_BACKGROUND_WAIT_SEC`、`AUTO_COMPACT_SETTLE_SEC`、`AUTO_COMPACT_FOCUS_POLL_SEC`、`AUTO_COMPACT_IDLE_SEC`
+- **开关与提醒**：`AUTO_COMPACT_ENABLED`、`AUTO_COMPACT_DRY_RUN`、`AUTO_COMPACT_REQUIRE_FOREGROUND`、`AUTO_COMPACT_REQUIRE_TITLE_MATCH`、`AUTO_COMPACT_STRICT_DRAFT_CHECK`、`AUTO_COMPACT_SKIP_SUBAGENTS`、`AUTO_COMPACT_NOTIFY_ON_SKIP`、`AUTO_COMPACT_DEDUPLICATE_COMPACT_GUARD`（别名 `AUTO_COMPACT_DEDUPLICATE_WITH_COMPACT_GUARD`）、`AUTO_COMPACT_BACKGROUND_QUEUE`、`AUTO_COMPACT_DESKTOP_TOAST`、`AUTO_COMPACT_NOTICE_STYLE`、`AUTO_COMPACT_COMMAND_TEXT`、`AUTO_COMPACT_LANG`
 
 ### 一条命令体检 / 查看 / 修改 / 重置配置
 
 ```bash
-# 一键全面体检（配置层级、共享后台队列状态、前台窗口实时探测、cacheHitPct 与切号遥测）
+# 一键全面体检（配置层级、共享后台队列状态、前台窗口实时探测、cacheHitPct、切号遥测、idleColdReadStatus、recentHistory 与 healthWarnings）
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --doctor
 
 # 查看当前生效配置（及 512K 窗口下的换算值）
@@ -190,6 +197,7 @@ python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --show
 # 自定义阈值、后台队列时长、卡片样式与原生桌面 Toast（自动持久化）
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set trigger=280K --set backgroundWaitSeconds=1800 --set noticeStyle=card --set desktopToast=true
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set 'thresholdsByModel={"claude":{"trigger":"62%","cooldownSeconds":1200,"backgroundWaitSeconds":1800}}'
+python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set idleColdReadMinutes=30 --set idleColdReadMode=advise --set idleColdReadThreshold=35%
 
 # 演练模式：跑完 5 道安全闸门但不发真实按键
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set dryRun=true
