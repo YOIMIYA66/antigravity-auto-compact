@@ -34,13 +34,17 @@
   --brand-border: color-mix(in srgb, var(--brand) 32%, transparent);
 
   --ok: var(--color-text-success, #059669);
-  --ok-soft: color-mix(in srgb, var(--ok) 13%, transparent);
+  --ok-soft: var(--color-background-success, color-mix(in srgb, var(--ok) 13%, transparent));
+  --ok-border: var(--color-border-success, color-mix(in srgb, var(--ok) 28%, transparent));
   --warn: var(--color-text-warning, #b45309);
-  --warn-soft: color-mix(in srgb, var(--warn) 13%, transparent);
+  --warn-soft: var(--color-background-warning, color-mix(in srgb, var(--warn) 13%, transparent));
+  --warn-border: var(--color-border-warning, color-mix(in srgb, var(--warn) 30%, transparent));
   --danger: var(--color-text-danger, #dc2626);
-  --danger-soft: color-mix(in srgb, var(--danger) 12%, transparent);
+  --danger-soft: var(--color-background-danger, color-mix(in srgb, var(--danger) 12%, transparent));
+  --danger-border: var(--color-border-danger, color-mix(in srgb, var(--danger) 30%, transparent));
   --info: var(--color-text-info, #2563eb);
-  --info-soft: color-mix(in srgb, var(--info) 12%, transparent);
+  --info-soft: var(--color-background-info, color-mix(in srgb, var(--info) 12%, transparent));
+  --info-border: var(--color-border-info, color-mix(in srgb, var(--info) 30%, transparent));
 
   --radius: 10px;
   --radius-sm: 7px;
@@ -289,7 +293,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
 .btn-ghost:hover:not(:disabled) { background: var(--surface-2); color: var(--text); border-color: transparent; }
 .btn-danger-ghost { background: transparent; border-color: transparent; color: var(--danger); }
 .btn-danger-ghost:hover:not(:disabled) { background: var(--danger-soft); border-color: transparent; }
-.btn-danger-ghost.armed { background: var(--danger); color: #fff; border-color: var(--danger); }
+.btn-danger-ghost.armed { background: #dc2626; color: #ffffff; border-color: #dc2626; }
 
 .btn:focus-visible, .tab-btn:focus-visible, .style-tile:focus-visible,
 .chip:focus-visible, input:focus-visible, select:focus-visible, .switch:focus-visible, summary:focus-visible {
@@ -310,8 +314,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   align-items: center;
   gap: 6px;
 }
-.banner.warn { background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 35%, transparent); color: var(--warn); }
-.banner.info { background: var(--brand-soft); border-color: var(--brand-border); color: var(--brand); }
+.banner.warn { background: var(--warn-soft); border-color: var(--warn-border); color: var(--warn); }
+.banner.info { background: var(--info-soft); border-color: var(--info-border); color: var(--info); }
 .banner code { background: var(--surface); color: var(--text); padding: 1px 5px; border-radius: 4px; }
 
 /* Native flat grouped sections */
@@ -458,6 +462,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
 .ruler-seg.ready { background: color-mix(in srgb, var(--brand) 28%, transparent); }
 .ruler-seg.fire { background: color-mix(in srgb, var(--brand) 68%, transparent); }
 .ruler-pins { position: relative; height: 18px; margin-top: 2px; }
+.ruler-pins.staggered { height: 34px; }
 .ruler-pin {
   position: absolute;
   top: 0;
@@ -467,6 +472,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   color: var(--muted);
   white-space: nowrap;
 }
+.ruler-pin.lower { top: 16px; }
 .ruler-pin::before {
   content: "";
   display: block;
@@ -625,7 +631,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   transition: transform 0.14s ease, background 0.14s ease;
 }
 .switch[aria-checked="true"] { background: var(--brand); border-color: var(--brand); }
-.switch[aria-checked="true"]::after { transform: translateX(16px); background: #ffffff; border-color: transparent; }
+.switch[aria-checked="true"]::after { transform: translateX(16px); background: var(--brand-fg); border-color: transparent; }
 
 /* Queue panel */
 .preset-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 6px 0 10px; }
@@ -696,10 +702,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   border: 1px solid transparent;
   white-space: nowrap;
 }
-.pill-ok { background: var(--ok-soft); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 28%, transparent); }
-.pill-warn { background: var(--warn-soft); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 30%, transparent); }
-.pill-danger { background: var(--danger-soft); color: var(--danger); border-color: color-mix(in srgb, var(--danger) 30%, transparent); }
-.pill-info { background: var(--brand-soft); color: var(--brand); border-color: var(--brand-border); }
+.pill-ok { background: var(--ok-soft); color: var(--ok); border-color: var(--ok-border); }
+.pill-warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-border); }
+.pill-danger { background: var(--danger-soft); color: var(--danger); border-color: var(--danger-border); }
+.pill-info { background: var(--info-soft); color: var(--info); border-color: var(--info-border); }
 .pill-muted { background: var(--surface-2); color: var(--muted); border-color: var(--border); }
 
 .probe-grid {
@@ -819,7 +825,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   gap: 8px;
   flex-wrap: wrap;
 }
-.footer-status { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); min-width: 0; }
+.footer-status { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); min-width: 0; flex: 1 1 160px; overflow-wrap: anywhere; }
 .status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: 0 0 auto; }
 .status-dot.dirty { background: var(--warn); }
 .status-dot.info { background: var(--info); }
@@ -865,12 +871,18 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   .row-right { width: 100%; justify-content: flex-end; }
   .topbar { gap: 8px; }
   .style-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .model-grid { grid-template-columns: minmax(0, 1fr); }
+  .model-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .brand-name { font-size: 14px; }
 }
-@container (max-width: 520px) {
-  .app-shell { padding-bottom: 0; }
-  .tab-panels, main { padding-bottom: 96px; }
+@container (max-width: 380px) {
+  .tablist {
+    padding-right: 18px;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
+  }
+}
+@container (max-width: 340px) {
+  .model-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 520px) {
   .app-shell { padding-bottom: 0; }
@@ -971,7 +983,11 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       previewOffMsg: "Inline notices are off. Desktop toast still fires when enabled.",
       previewTierSkip: "Gate Skipped",
       previewTierSwitch: "Account-Switch Guard",
+      previewTierHandoff: "Handoff Limit",
       ariaPreviewTier: "Preview type",
+      ariaStyleGroup: "Notice style",
+      ariaTriggerPresets: "Trigger presets",
+      ariaSwModeGroup: "Account-switch guard mode",
       notifSection: "Notifications & language",
       toast: "Desktop toast notifications",
       toastHint: "Native OS banner on trigger, safety-gate hold, or handoff limit.",
@@ -1106,7 +1122,21 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       recentTitle: "Recent conversations",
       noRecent: "No recent Auto-Compact telemetry recorded yet.",
       compactionsShort: "compactions",
+      untitledConversation: "conversation",
       cacheHitLabel: "hit {pct}%",
+      outcomeNotForeground: "not foreground",
+      outcomeDifferentTab: "different tab",
+      outcomeDraftPresent: "draft present",
+      outcomeCompacted: "compacted",
+      outcomeQueued: "queued",
+      outcomeSkipped: "skipped",
+      outcomeUserActive: "user active",
+      outcomeModifierHeld: "modifier held",
+      outcomeClipboardNonText: "non-text clipboard",
+      outcomeDbChanged: "session changed",
+      outcomeUnsupportedOs: "unsupported OS",
+      outcomeDryRun: "dry-run",
+      outcomeHandoffLimit: "handoff limit",
       swActionGuardBlocked: "Switch Blocked",
       swActionAdvised: "Switch Advised",
       swActionDeduped: "Sibling Deduped",
@@ -1132,6 +1162,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       errCmdEmpty: "Command text cannot be blank.",
       errDupModel: "Duplicate model pattern.",
       errEmptyPattern: "Enter a model substring or remove this rule.",
+      errNoModelFields: "Fill at least one override field or remove this rule.",
       inheritedRule: "Inherited",
       draftKept: "Refreshed live state; your unsaved edits were kept.",
       refreshConfirm: "Discard & refresh?",
@@ -1178,7 +1209,11 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       previewOffMsg: "已关闭内联提醒；若启用桌面通知仍会照常弹出。",
       previewTierSkip: "安全闸门跳过",
       previewTierSwitch: "切号冷读拦截",
+      previewTierHandoff: "已达交接上限",
       ariaPreviewTier: "预览类型",
+      ariaStyleGroup: "提醒样式",
+      ariaTriggerPresets: "触发阈值预设",
+      ariaSwModeGroup: "切号保护模式",
       notifSection: "桌面通知与语言",
       toast: "系统桌面 Toast 通知",
       toastHint: "触发成功、闸门拦截或达到交接上限时发送原生通知。",
@@ -1313,7 +1348,21 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       recentTitle: "近期会话遥测",
       noRecent: "暂未发现近期 Auto-Compact 会话记录。",
       compactionsShort: "次压缩",
+      untitledConversation: "未命名对话",
       cacheHitLabel: "命中 {pct}%",
+      outcomeNotForeground: "窗口不在前台",
+      outcomeDifferentTab: "其他对话标签页",
+      outcomeDraftPresent: "输入框有草稿",
+      outcomeCompacted: "已压缩",
+      outcomeQueued: "已入队",
+      outcomeSkipped: "已跳过",
+      outcomeUserActive: "用户正在操作",
+      outcomeModifierHeld: "快捷键按下",
+      outcomeClipboardNonText: "非文本剪贴板",
+      outcomeDbChanged: "会话已变动",
+      outcomeUnsupportedOs: "不支持当前系统",
+      outcomeDryRun: "演练模式",
+      outcomeHandoffLimit: "已达交接上限",
       swActionGuardBlocked: "切号拦截",
       swActionAdvised: "切号放行",
       swActionDeduped: "协同去重",
@@ -1339,6 +1388,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       errCmdEmpty: "命令文本不能为空。",
       errDupModel: "存在重复的模型匹配串。",
       errEmptyPattern: "请输入模型匹配串，或移除此规则。",
+      errNoModelFields: "请至少填写一项覆盖参数，或移除此规则。",
       inheritedRule: "继承自配置层",
       draftKept: "已同步最新状态，你的未保存修改已保留。",
       refreshConfirm: "确认丢弃并刷新",
@@ -1379,6 +1429,15 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   var submitAttempted = false;
   var advOpen = false;
   var previewTier = "skip";
+  var hostCapabilities = null;
+  var containerDimensions = null;
+  var appliedHostVars = [];
+  var bootFallbackTimer = null;
+  var inheritedModels = {};
+  var tombstonedModels = {};
+  var IS_MAC = /Mac|iPhone|iPad|iPod/i.test(
+    (typeof navigator !== "undefined" && (navigator.platform || navigator.userAgent)) || ""
+  );
 
   function t(key, vars) {
     var table = I18N[uiLang] || I18N.en;
@@ -1527,7 +1586,9 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var out = [];
     if (!map || typeof map !== "object") return out;
     Object.keys(map).forEach(function (pat) {
-      var ov = map[pat] && typeof map[pat] === "object" ? map[pat] : {};
+      var rawOverride = map[pat];
+      if (rawOverride === null || typeof rawOverride !== "object") return;
+      var ov = rawOverride;
       var row = { pattern: pat };
       MODEL_KEYS.forEach(function (k) {
         var isThresh = k === "trigger" || k === "resetBelow" || k === "accountSwitchThreshold";
@@ -1540,6 +1601,18 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
 
   function rowsToMap(rows) {
     var out = {};
+    var present = {};
+    (rows || []).forEach(function (row) {
+      var pat = String(row.pattern || "").trim();
+      if (pat) present[pat.toLowerCase()] = true;
+    });
+    Object.keys(tombstonedModels || {}).forEach(function (pat) {
+      if (!present[String(pat).toLowerCase()]) out[pat] = null;
+    });
+    Object.keys(inheritedModels || {}).forEach(function (lowerKey) {
+      var origPat = inheritedModels[lowerKey];
+      if (!present[String(origPat).toLowerCase()]) out[origPat] = null;
+    });
     (rows || []).forEach(function (row) {
       var pat = String(row.pattern || "").trim();
       if (!pat) return;
@@ -1550,6 +1623,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         if (k === "trigger" || k === "resetBelow" || k === "accountSwitchThreshold") ov[k] = isOffToken(raw) ? "off" : raw;
         else ov[k] = parseInt(raw, 10);
       });
+      if (Object.keys(ov).length === 0) return;
       out[pat] = ov;
     });
     return out;
@@ -1620,6 +1694,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         var low = pat.toLowerCase();
         if (seen[low]) errs["m-" + idx + "-pattern"] = t("errDupModel");
         seen[low] = true;
+        if (!hasVal) errs["m-" + idx + "-override"] = t("errNoModelFields");
       }
       MODEL_KEYS.forEach(function (k) {
         var raw = String(row[k] == null ? "" : row[k]).trim();
@@ -1651,6 +1726,27 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   function countDirty() {
     if (!draft || !baseline) return 0;
     return Object.keys(computeUpdates()).length;
+  }
+
+  var OUTCOME_KEYS = {
+    not_foreground: "outcomeNotForeground",
+    different_tab: "outcomeDifferentTab",
+    draft_present: "outcomeDraftPresent",
+    compacted: "outcomeCompacted",
+    queued: "outcomeQueued",
+    skipped: "outcomeSkipped",
+    user_active: "outcomeUserActive",
+    modifier_held: "outcomeModifierHeld",
+    clipboard_non_text: "outcomeClipboardNonText",
+    db_changed: "outcomeDbChanged",
+    unsupported_os: "outcomeUnsupportedOs",
+    dry_run: "outcomeDryRun",
+    handoff_limit: "outcomeHandoffLimit"
+  };
+
+  function outcomeLabel(raw) {
+    var key = OUTCOME_KEYS[String(raw || "").trim()];
+    return key ? t(key) : String(raw || "");
   }
 
   // ------------------------------------------------------------------
@@ -1691,6 +1787,28 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     return lang === "zh"
       ? "**[Auto-Compact] 已拦下切号后的首轮冷读确认**\n- 当前上下文：`282.0k / 512k`（**55%**，跨号首轮 `0%` 缓存命中）\n- 如果预计 10 轮内收尾，**再发一次即可直接放行**；如果还有 20+ 轮重任务，建议先 `/compact <下一步>` 或 `handoff` 开新会话。"
       : "**[Auto-Compact] Post-account-switch cold-read confirmation**\n- Current context: `282.0k / 512k` (**55%**, `0%` cache hit on first post-switch call)\n- **Resend once to proceed** if finishing soon; otherwise run `/compact <next-step>` or start a `handoff` chat.";
+  }
+
+  function localHandoffPreview(lang, style) {
+    if (style === "off") return "";
+    var bar = "▰▰▰▰▰▰▱▱▱▱";
+    var compactions = 1;
+    if (style === "card") {
+      if (lang === "zh") {
+        return "> [!IMPORTANT]\n> **Auto-Compact · 已暂停自动压缩** · `" + bar + "` **55%** (`282.0k / 512k`) · 已压 `" + compactions + "` 次  \n> 已达 `" + compactions + "` 次自动压缩上限，建议本里程碑后直接 `handoff` 开新会话";
+      }
+      return "> [!IMPORTANT]\n> **Auto-Compact · Auto-Compact Paused** · `" + bar + "` **55%** (`282.0k / 512k`) · `" + compactions + "` compactions  \n> Reached your " + compactions + "-compaction limit — start a clean `handoff` conversation after this milestone";
+    }
+    if (style === "compact") {
+      if (lang === "zh") {
+        return "> 🟣 **Auto-Compact** · `" + bar + "` **55%** (`282.0k/512k`) · 已达 `" + compactions + "` 次上限 · 建议 `handoff`";
+      }
+      return "> 🟣 **Auto-Compact** · `" + bar + "` **55%** (`282.0k/512k`) · " + compactions + "-compaction limit · `handoff` recommended";
+    }
+    if (lang === "zh") {
+      return "**[Auto-Compact] 已达到你设定的自动压缩上限（累计 " + compactions + " 次），已自动暂停自动压缩**\n- 当前上下文：`282.0k / 512k`（**55%**）\n- 连续多次压缩会导致摘要底座膨胀，建议本节点完成后直接 `handoff` 开启新会话。";
+    }
+    return "**[Auto-Compact] Auto-compact paused at your " + compactions + "-compaction limit**\n- Current context: `282.0k / 512k` (**55%**)\n- Repeated compactions inflate summary overhead; start a clean `handoff` conversation after this milestone.";
   }
 
   function buildFallbackState() {
@@ -1758,6 +1876,20 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     opts = opts || {};
     state = snap;
     loadError = "";
+    var effModels = (snap.effectiveConfig && snap.effectiveConfig.thresholdsByModel) || {};
+    var usrModels = (snap.userConfig && snap.userConfig.thresholdsByModel) || {};
+    var usrLower = {};
+    Object.keys(usrModels).forEach(function (k) { usrLower[String(k).toLowerCase()] = true; });
+    var nextInherited = {};
+    Object.keys(effModels).forEach(function (k) {
+      if (!usrLower[String(k).toLowerCase()]) nextInherited[String(k).toLowerCase()] = String(k);
+    });
+    inheritedModels = nextInherited;
+    var nextTombstones = {};
+    Object.keys(usrModels).forEach(function (k) {
+      if (usrModels[k] === null) nextTombstones[String(k)] = String(k);
+    });
+    tombstonedModels = nextTombstones;
     if (typeof snap.cwd === "string" && snap.cwd.trim()) pendingCwd = snap.cwd.trim();
     if (!opts.preserveDraft || !draft || !baseline) {
       baseline = draftFromConfig(snap.effectiveConfig);
@@ -1827,9 +1959,12 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       return;
     }
     var useSwitch = previewTier === "account_switch";
-    var previews = state && (useSwitch ? state.accountSwitchPreviews : state.noticePreviews);
+    var useHandoff = previewTier === "handoff";
+    var previews = state && (useSwitch ? state.accountSwitchPreviews : (useHandoff ? state.handoffPreviews : state.noticePreviews));
     var langMap = previews && previews[plang] ? previews[plang] : ((previews && previews.en) || {});
-    var localRaw = useSwitch ? localAccountSwitchPreview(plang, style) : localPreview(plang, style);
+    var localRaw = useSwitch
+      ? localAccountSwitchPreview(plang, style)
+      : (useHandoff ? localHandoffPreview(plang, style) : localPreview(plang, style));
     var raw = typeof langMap[style] === "string" ? langMap[style] : localRaw;
     var wrap = document.createElement("div");
     wrap.className = "preview-rendered";
@@ -1863,9 +1998,17 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       segs += '<span class="ruler-seg ready" style="left:' + start.toFixed(1) + '%;width:' + (pTrig - start).toFixed(1) + '%"></span>';
       segs += '<span class="ruler-seg fire" style="left:' + pTrig.toFixed(1) + '%;width:' + (100 - pTrig).toFixed(1) + '%"></span>';
     }
-    var pins = "";
-    if (pReset !== null) pins += '<span class="ruler-pin" style="left:' + Math.max(4, Math.min(96, pReset)).toFixed(1) + '%">' + Math.round(pReset) + '%</span>';
-    if (pTrig !== null) pins += '<span class="ruler-pin" style="left:' + Math.max(4, Math.min(96, pTrig)).toFixed(1) + '%">' + Math.round(pTrig) + '%</span>';
+    var pinDefs = [];
+    if (pReset !== null) pinDefs.push({ pct: pReset, left: Math.max(4, Math.min(96, pReset)), lower: false });
+    if (pTrig !== null) pinDefs.push({ pct: pTrig, left: Math.max(4, Math.min(96, pTrig)), lower: false });
+    var staggered = false;
+    if (pinDefs.length === 2 && Math.abs(pinDefs[0].left - pinDefs[1].left) < 11) {
+      staggered = true;
+      pinDefs[1].lower = true;
+    }
+    var pins = pinDefs.map(function (d) {
+      return '<span class="ruler-pin' + (d.lower ? " lower" : "") + '" style="left:' + d.left.toFixed(1) + '%">' + Math.round(d.pct) + '%</span>';
+    }).join("");
 
     var warnHtml = (pReset !== null && pTrig !== null && pReset >= pTrig)
       ? '<div class="order-warn">' + esc(t("orderWarn", { a: thresholdLabel(draft.resetBelow), b: thresholdLabel(draft.trigger) })) + '</div>'
@@ -1878,9 +2021,9 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     }).join("");
 
     return (
-      '<div class="ruler-top"><span class="ruler-title">' + esc(t("rulerTitle")) + '</span><div class="preset-chips">' + chips + '</div></div>' +
+      '<div class="ruler-top"><span class="ruler-title">' + esc(t("rulerTitle")) + '</span><div class="preset-chips" role="group" aria-label="' + esc(t("ariaTriggerPresets")) + '">' + chips + '</div></div>' +
       '<div class="ruler-track">' + segs + '</div>' +
-      '<div class="ruler-pins">' + pins + '</div>' +
+      '<div class="ruler-pins' + (staggered ? " staggered" : "") + '">' + pins + '</div>' +
       '<div class="ruler-legend">' +
         '<span class="legend-item"><span class="dot reset"></span>' + esc(t("legendReset")) + ': ' + esc(thresholdLabel(draft.resetBelow)) + '</span>' +
         '<span class="legend-item"><span class="dot trigger"></span>' + esc(t("legendTrigger")) + ': ' + esc(thresholdLabel(draft.trigger)) + '</span>' +
@@ -1894,7 +2037,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     for (var i = 0; i < els.length; i++) {
       var el = els[i];
       var key = el.getAttribute("data-err-key");
-      var show = !!(errs[key] && (touched[key] || submitAttempted));
+      var alwaysShow = key.indexOf("-override") !== -1;
+      var show = !!(errs[key] && (alwaysShow || touched[key] || submitAttempted));
       el.classList.toggle("invalid", show);
       el.setAttribute("aria-invalid", show ? "true" : "false");
       var errEl = document.getElementById("err-" + key);
@@ -1906,6 +2050,13 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       else el.removeAttribute("aria-describedby");
     }
     return errs;
+  }
+
+  function statusPillInfo() {
+    var triggerOff = parseThresholdLocal(draft.trigger, SAMPLE_CAP) === null;
+    var statusCls = (!draft.enabled || triggerOff) ? "pill-muted" : (draft.dryRun ? "pill-warn" : "pill-ok");
+    var statusTxt = !draft.enabled ? t("statusOff") : (triggerOff ? t("statusTriggerOff") : (draft.dryRun ? t("statusDry") : t("statusOn")));
+    return { cls: statusCls, txt: statusTxt };
   }
 
   function updateFooter() {
@@ -1933,7 +2084,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     if (discardBtn) discardBtn.disabled = dirtyCount === 0 || busy === "save";
     if (saveBtn) {
       saveBtn.disabled = dirtyCount === 0 || errCount > 0 || busy === "save";
-      saveBtn.innerHTML = esc(busy === "save" ? t("saving") : t("save")) + ' <span class="kbd-hint">Ctrl+S</span>';
+      saveBtn.innerHTML = esc(busy === "save" ? t("saving") : t("save")) + ' <span class="kbd-hint">' + (IS_MAC ? "⌘S" : "Ctrl+S") + '</span>';
     }
   }
 
@@ -1945,6 +2096,28 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         badge.classList.toggle("off", parseThresholdLocal(draft[k], SAMPLE_CAP) === null);
       }
     });
+    var statusPill = document.getElementById("statusPill");
+    if (statusPill) {
+      var st = statusPillInfo();
+      statusPill.className = "pill " + st.cls;
+      statusPill.textContent = st.txt;
+    }
+    var bgRaw = String(draft.backgroundWaitSeconds == null ? "" : draft.backgroundWaitSeconds).trim();
+    var bgWait = bgRaw === "" ? NaN : Number(bgRaw);
+    var bgChips = document.querySelectorAll('[data-action="bg-preset"]');
+    for (var i = 0; i < bgChips.length; i++) {
+      var bgSec = Number(bgChips[i].getAttribute("data-sec"));
+      var bgActive = isFinite(bgWait) && bgSec === bgWait;
+      bgChips[i].classList.toggle("active", bgActive);
+      bgChips[i].setAttribute("aria-pressed", bgActive ? "true" : "false");
+    }
+    var swVal = String(draft.accountSwitchThreshold || "").trim().toLowerCase();
+    var swChips = document.querySelectorAll('[data-action="sw-preset"]');
+    for (var j = 0; j < swChips.length; j++) {
+      var swActive = String(swChips[j].getAttribute("data-val") || "").trim().toLowerCase() === swVal;
+      swChips[j].classList.toggle("active", swActive);
+      swChips[j].setAttribute("aria-pressed", swActive ? "true" : "false");
+    }
     var ruler = document.getElementById("rulerBox");
     if (ruler) ruler.innerHTML = renderRulerMarkup();
     updatePreview();
@@ -1995,9 +2168,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var envCount = ((state.envOverrides && state.envOverrides.length) ? state.envOverrides : ((state.sources && state.sources.envOverrides) || [])).length;
     var hasDiagDot = envCount > 0 || ((state.doctor && state.doctor.recentConversations) || []).some(function (c) { return !!c.handoffLimitReached; });
 
-    var triggerOff = parseThresholdLocal(draft.trigger, SAMPLE_CAP) === null;
-    var statusCls = (!draft.enabled || triggerOff) ? "pill-muted" : (draft.dryRun ? "pill-warn" : "pill-ok");
-    var statusTxt = !draft.enabled ? t("statusOff") : (triggerOff ? t("statusTriggerOff") : (draft.dryRun ? t("statusDry") : t("statusOn")));
+    var statusInfo = statusPillInfo();
 
     var tabHtml = [
       { id: "overview", label: t("tabOverview") },
@@ -2020,7 +2191,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
           '<div class="brand">' + logoMarkup() +
             '<h1 class="brand-name">' + esc(t("appTitle")) + '</h1>' +
             '<span class="ver-chip">v' + esc((state && state.version) || UI_VERSION) + '</span>' +
-            '<span class="pill ' + statusCls + '">' + esc(statusTxt) + '</span>' +
+            '<span class="pill ' + statusInfo.cls + '" id="statusPill">' + esc(statusInfo.txt) + '</span>' +
           '</div>' +
           '<div class="topbar-actions">' +
             '<div class="seg" role="group" aria-label="' + esc(t("ariaLang")) + '">' +
@@ -2081,13 +2252,14 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         '<div class="group-head"><div><h2 class="group-title">' + esc(t("styleSection")) + '</h2>' +
           '<p class="group-desc">' + esc(t("styleSectionDesc")) + '</p></div></div>' +
         '<div class="group-body">' +
-          '<div class="style-grid">' + styleCards + '</div>' +
+          '<div class="style-grid" role="group" aria-label="' + esc(t("ariaStyleGroup")) + '">' + styleCards + '</div>' +
           '<div class="preview-stage">' +
             '<div class="preview-bar"><strong>' + esc(t("preview")) + '</strong>' +
               '<div class="preview-bar-right">' +
                 '<div class="seg" role="group" aria-label="' + esc(t("ariaPreviewTier")) + '">' +
                   '<button type="button" data-action="preview-tier" data-tier="skip" aria-pressed="' + (previewTier === "skip" ? "true" : "false") + '" class="' + (previewTier === "skip" ? "active" : "") + '">' + esc(t("previewTierSkip")) + '</button>' +
                   '<button type="button" data-action="preview-tier" data-tier="account_switch" aria-pressed="' + (previewTier === "account_switch" ? "true" : "false") + '" class="' + (previewTier === "account_switch" ? "active" : "") + '">' + esc(t("previewTierSwitch")) + '</button>' +
+                  '<button type="button" data-action="preview-tier" data-tier="handoff" aria-pressed="' + (previewTier === "handoff" ? "true" : "false") + '" class="' + (previewTier === "handoff" ? "active" : "") + '">' + esc(t("previewTierHandoff")) + '</button>' +
                 '</div>' +
                 '<span class="mono" id="previewLangTag"></span>' +
               '</div>' +
@@ -2133,7 +2305,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var qRows = items.length ? items.map(function (item) {
       var rawTitle = item.title ? String(item.title).trim() : "";
       var cidPrefix = item.cidPrefix || (item.conversationId ? String(item.conversationId).slice(0, 12) : "");
-      var title = rawTitle || cidPrefix || "conversation";
+      var title = rawTitle || cidPrefix || t("untitledConversation");
       var pct = item.pct != null ? Math.round(Number(item.pct)) + "%" : "";
       var cid = item.conversationId || "";
       return '<div class="queue-item">' +
@@ -2212,16 +2384,13 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       { k: "backgroundWaitSeconds", l: "modelBgWait", ph: "1800", num: true }
     ];
 
-    var userModels = (state && state.userConfig && state.userConfig.thresholdsByModel) || {};
-    var userLower = {};
-    Object.keys(userModels).forEach(function (k) { userLower[k.toLowerCase()] = true; });
     var modelBody = !rows.length
       ? '<div class="empty-state empty-box">' + esc(t("noModels")) + '</div>'
       : '<div class="model-list">' + rows.map(function (row, idx) {
           var patErrKey = "m-" + idx + "-pattern";
           var patId = "f-" + patErrKey;
           var patTrim = String(row.pattern || "").trim();
-          var inherited = !!(patTrim && baseline && (baseline._modelRows || []).some(function (b) { return String(b.pattern || "").trim().toLowerCase() === patTrim.toLowerCase(); }) && !userLower[patTrim.toLowerCase()]);
+          var inherited = !!(patTrim && inheritedModels[patTrim.toLowerCase()]);
           var flds = modelDefs.map(function (d) {
             var ek = "m-" + idx + "-" + d.k;
             var fid = "f-" + ek;
@@ -2240,6 +2409,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
                 '<div class="field-error" id="err-' + patErrKey + '"></div></div>' +
               '<button type="button" class="btn btn-danger-ghost btn-sm" data-action="remove-model" data-index="' + idx + '">' + esc(t("remove")) + '</button>' +
             '</div>' +
+            '<div class="field-error model-row-error" id="err-m-' + idx + '-override" data-err-key="m-' + idx + '-override"></div>' +
             '<div class="model-grid">' + flds + '</div>' +
           '</div>';
         }).join("") + '</div>';
@@ -2265,7 +2435,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
           '<div class="row">' +
             '<div class="row-text"><div class="row-title">' + esc(t("swMode")) + '</div>' +
               '<div class="row-desc">' + esc(swModeHints[swMode] || swModeHints.guard) + '</div></div>' +
-            '<div class="row-right"><div class="preset-chips">' + swModeChips + '</div></div>' +
+            '<div class="row-right"><div class="preset-chips" role="group" aria-label="' + esc(t("ariaSwModeGroup")) + '">' + swModeChips + '</div></div>' +
           '</div>' +
           '<div class="field sub-block' + (swMode === "off" ? " dimmed" : "") + '" style="margin-top:10px">' +
             '<div class="preset-row" style="margin-bottom:6px">' + swPresets + '</div>' +
@@ -2362,7 +2532,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var swSafeVal = swModeEff === "off"
       ? t("probeSwModeOff")
       : swModeLabel + " · " + thresholdLabel(swThrRaw, SAMPLE_CAP);
-    var swSafeCls = swModeEff === "off" ? "pill-muted" : "pill-info";
+    var swSafeCls = swModeEff === "off" ? "pill-muted" : (swModeEff === "advise" ? "pill-info" : "pill-ok");
 
     var probeHtml = probe.supported === false
       ? '<div class="empty-state empty-box">' + esc(t("probeUnsupported")) + (probe.reason ? ' (' + esc(probe.reason) + ')' : '') + '</div>'
@@ -2447,7 +2617,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
               (tok ? '<span>' + esc(tok) + '</span>' : '') +
               (hasCacheHit ? '<span>' + esc(t("cacheHitLabel", { pct: Number(c.cacheHitPct).toFixed(1) })) + '</span>' : '') +
               '<span>' + esc((c.compactionCount || 0) + " " + t("compactionsShort")) + '</span>' +
-              (c.lastOutcome ? '<span>' + esc(c.lastOutcome) + '</span>' : '') +
+              (c.lastOutcome ? '<span>' + esc(outcomeLabel(c.lastOutcome)) + '</span>' : '') +
             '</div>' +
           '</div>';
         }).join("") + '</div>';
@@ -2581,7 +2751,9 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   function focusSelector(sel) {
     if (!sel) return;
     var el = document.querySelector(sel);
-    if (el && el.focus) el.focus();
+    if (el && el.focus && !el.disabled) { el.focus(); return; }
+    var fallback = document.getElementById("tab-" + activeTab) || document.getElementById("btn-refresh");
+    if (fallback && fallback.focus && !fallback.disabled) fallback.focus();
   }
 
   function extractToolResult(payload) {
@@ -2594,18 +2766,25 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
 
   function applyHostContext(hostContext) {
     if (!hostContext || typeof hostContext !== "object") return;
+    if (hostContext.containerDimensions) containerDimensions = hostContext.containerDimensions;
     if (hostContext.theme === "dark" || hostContext.theme === "light") {
       document.documentElement.setAttribute("data-theme", hostContext.theme);
     }
     var vars = hostContext.styles && hostContext.styles.variables;
+    var root = document.documentElement;
+    var nextKeys = [];
     if (vars && typeof vars === "object") {
-      var root = document.documentElement;
       Object.keys(vars).forEach(function (k) {
         if (/^--[a-zA-Z0-9_-]+$/.test(k) && vars[k] !== null && vars[k] !== undefined) {
           root.style.setProperty(k, String(vars[k]));
+          nextKeys.push(k);
         }
       });
     }
+    appliedHostVars.forEach(function (k) {
+      if (nextKeys.indexOf(k) === -1) root.style.removeProperty(k);
+    });
+    appliedHostVars = nextKeys;
     if (typeof hostContext.locale === "string" && hostContext.locale) {
       hostLocale = hostContext.locale;
       if (state && !userLangChosen) { resolveLang(); renderAll(); }
@@ -2647,6 +2826,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     }).finally(function () {
       busy = null;
       updateFooter();
+      if (state && draft && !opts.silent) focusSelector("#btn-refresh");
     });
   }
 
@@ -2684,6 +2864,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     }).finally(function () {
       busy = null;
       updateFooter();
+      if (state && draft) focusSelector("#btn-save");
     });
   }
 
@@ -2717,6 +2898,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     }).finally(function () {
       busy = null;
       updateFooter();
+      if (state && draft) focusSelector("#btn-reset");
     });
   }
 
@@ -2726,6 +2908,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     busy = "toast";
     renderAll();
     var args = { language: previewLang() };
+    var localeHint = hostLocale || (typeof navigator !== "undefined" ? navigator.language : "");
+    if (localeHint) args.locale = String(localeHint);
     if (state.cwd) args.cwd = state.cwd;
     callServerTool("test_toast", args).then(function (res) {
       var sc = extractToolResult(res);
@@ -2836,7 +3020,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     }
     if (action === "preview-tier") {
       var tier = target.getAttribute("data-tier");
-      if ((tier === "skip" || tier === "account_switch") && draft) {
+      if ((tier === "skip" || tier === "account_switch" || tier === "handoff") && draft) {
         previewTier = tier;
         renderAll();
         focusSelector('[data-action="preview-tier"][data-tier="' + tier + '"]');
@@ -2932,7 +3116,14 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     }
     if (action === "reset-defaults") { resetToDefaults(); return; }
     if (action === "discard") {
-      if (baseline) { draft = JSON.parse(JSON.stringify(baseline)); touched = {}; submitAttempted = false; setStatus("", ""); renderAll(); }
+      if (baseline) {
+        draft = JSON.parse(JSON.stringify(baseline));
+        touched = {};
+        submitAttempted = false;
+        setStatus("", "");
+        renderAll();
+        focusSelector("#btn-discard");
+      }
       return;
     }
     if (action === "save") { saveSettings(); return; }
@@ -3058,7 +3249,22 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       if (inArgs && typeof inArgs.cwd === "string" && inArgs.cwd.trim()) pendingCwd = inArgs.cwd.trim();
       return;
     }
+    if (msg.method === "ui/notifications/tool-cancelled") {
+      if (bootFallbackTimer) {
+        clearTimeout(bootFallbackTimer);
+        bootFallbackTimer = null;
+      }
+      if (busy) {
+        busy = null;
+        updateFooter();
+      }
+      return;
+    }
     if (msg.method === "ui/notifications/tool-result") {
+      if (bootFallbackTimer) {
+        clearTimeout(bootFallbackTimer);
+        bootFallbackTimer = null;
+      }
       var sc = extractToolResult(msg.params);
       if (sc && sc.effectiveConfig) {
         gotToolResult = true;
@@ -3068,13 +3274,15 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       }
       return;
     }
-    if (msg.result && msg.result.structuredContent && msg.result.structuredContent.effectiveConfig) {
-      gotToolResult = true;
-      var keepDraft2 = !!(draft && countDirty() > 0);
-      applyState(msg.result.structuredContent, { preserveDraft: keepDraft2, keepLang: keepDraft2 });
-      if (keepDraft2) setStatus(t("draftKept"), "info");
-    }
   });
+
+  function scheduleBootFallback() {
+    if (bootFallbackTimer) clearTimeout(bootFallbackTimer);
+    bootFallbackTimer = setTimeout(function () {
+      bootFallbackTimer = null;
+      if (!gotToolResult) refreshSettings({ silent: true });
+    }, 250);
+  }
 
   function startHostBridge() {
     if (bridgeStarted) return;
@@ -3089,11 +3297,15 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       appInfo: { name: "Auto-Compact Settings", version: UI_VERSION },
       appCapabilities: {}
     }, 5000).then(function (result) {
-      if (result && result.hostContext) applyHostContext(result.hostContext);
+      if (result && result.hostCapabilities) hostCapabilities = result.hostCapabilities;
+      if (result && result.hostContext) {
+        if (result.hostContext.containerDimensions) containerDimensions = result.hostContext.containerDimensions;
+        applyHostContext(result.hostContext);
+      }
       notifyHost("ui/notifications/initialized", {});
-      if (!gotToolResult) refreshSettings({ silent: true });
+      if (!gotToolResult) scheduleBootFallback();
     }).catch(function () {
-      if (!gotToolResult) refreshSettings({ silent: true });
+      if (!gotToolResult) scheduleBootFallback();
     });
   }
 

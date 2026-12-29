@@ -68,7 +68,7 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual(resp["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual(
             resp["result"]["serverInfo"],
-            {"name": "auto-compact-settings", "version": "1.5.0"},
+            {"name": "auto-compact-settings", "version": "1.5.1"},
         )
         self.assertEqual(resp["result"]["capabilities"], {"tools": {}, "resources": {}})
 
@@ -167,7 +167,7 @@ class SettingsMcpTests(unittest.TestCase):
             self.assertEqual(res["content"][0]["type"], "text")
             self.assertTrue(res["content"][0]["text"].strip())
             snap = res["structuredContent"]
-            self.assertEqual(snap["version"], "1.5.0")
+            self.assertEqual(snap["version"], "1.5.1")
             self.assertEqual(snap["effectiveConfig"]["trigger"], "55%")
             self.assertEqual(snap["defaults"]["trigger"], "55%")
             self.assertEqual(snap["defaults"]["noticeStyle"], "card")
@@ -341,6 +341,117 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertTrue(res_drop["structuredContent"]["ok"])
         self.assertEqual(res_drop["structuredContent"]["state"]["effectiveConfig"]["thresholdsByModel"], {})
 
+    def test_save_settings_strips_legacy_aliases(self) -> None:
+        self.user_cfg.write_text(
+            json.dumps(
+                {
+                    "trigger": "60%",
+                    "triggerPct": "70%",
+                    "resetBelow": "25%",
+                    "resetBelowPct": "30%",
+                }
+            ),
+            encoding="utf-8",
+        )
+        res = _tool("save_settings", {"updates": {"trigger": "50%"}})
+        self.assertFalse(res.get("isError", False))
+        persisted = json.loads(self.user_cfg.read_text(encoding="utf-8"))
+        self.assertNotIn("triggerPct", persisted)
+        self.assertEqual(persisted["trigger"], "50%")
+        self.assertIn("resetBelowPct", persisted)
+        self.assertEqual(res["structuredContent"]["state"]["effectiveConfig"]["trigger"], "50%")
+
+        res_legacy = _tool("save_settings", {"updates": {"triggerPct": "52%"}})
+        self.assertFalse(res_legacy.get("isError", False))
+        persisted_legacy = json.loads(self.user_cfg.read_text(encoding="utf-8"))
+        self.assertNotIn("triggerPct", persisted_legacy)
+        self.assertEqual(persisted_legacy["trigger"], "52%")
+
+        res_remove = _tool("save_settings", {"removeKeys": ["resetBelow"]})
+        self.assertFalse(res_remove.get("isError", False))
+        persisted_remove = json.loads(self.user_cfg.read_text(encoding="utf-8"))
+        self.assertNotIn("resetBelowPct", persisted_remove)
+        self.assertNotIn("resetBelow", persisted_remove)
+        self.assertEqual(
+            res_remove["structuredContent"]["state"]["effectiveConfig"]["resetBelow"],
+            ac.DEFAULT_CONFIG["resetBelow"],
+        )
+
+    def test_save_settings_model_override_tombstone_suppresses_inherited(self) -> None:
+        ws = self.tmp / "workspace"
+        agents = ws / ".agents"
+        agents.mkdir(parents=True)
+        pattern = "Claude-Opus"
+        (agents / "auto-compact.json").write_text(
+            json.dumps({"thresholdsByModel": {pattern: {"trigger": "50%"}}}),
+            encoding="utf-8",
+        )
+        before = _tool("get_settings", {"cwd": str(ws)})["structuredContent"]
+        self.assertIn(pattern, before["effectiveConfig"]["thresholdsByModel"])
+
+        res = _tool(
+            "save_settings",
+            {"thresholdsByModel": {pattern: None}, "cwd": str(ws)},
+        )
+        self.assertFalse(res.get("isError", False))
+        sc = res["structuredContent"]
+        self.assertTrue(sc["ok"])
+        self.assertNotIn(pattern, sc["state"]["effectiveConfig"]["thresholdsByModel"])
+        self.assertIsNone(sc["state"]["userConfig"]["thresholdsByModel"][pattern])
+
+        persisted = json.loads(self.user_cfg.read_text(encoding="utf-8"))
+        self.assertIsNone(persisted["thresholdsByModel"][pattern])
+
+        reloaded = _tool("get_settings", {"cwd": str(ws)})["structuredContent"]
+        self.assertNotIn(pattern, reloaded["effectiveConfig"]["thresholdsByModel"])
+
+    def test_ui_rows_to_map_emits_original_case_tombstone(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        html = (ROOT / "assets" / "settings-ui.html").read_text(encoding="utf-8")
+        is_off = re.search(r"function isOffToken\(.*?\n  \}", html, re.S)
+        rows_to_map = re.search(r"function rowsToMap\(.*?\n  \}", html, re.S)
+        self.assertIsNotNone(is_off)
+        self.assertIsNotNone(rows_to_map)
+        harness = (
+            "var MODEL_KEYS = " + json.dumps(list(sm.ac._MODEL_OVERRIDE_KEYS)) + ";\n"
+            "var inheritedModels = { 'claude-opus': 'Claude-Opus' };\n"
+            "var tombstonedModels = {};\n"
+            + is_off.group(0)
+            + "\n"
+            + rows_to_map.group(0)
+            + "\nconsole.log(JSON.stringify(rowsToMap([])));\n"
+        )
+        harness_path = self.tmp / "rows-to-map.js"
+        harness_path.write_text(harness, encoding="utf-8")
+        proc = subprocess.run(
+            [node_bin, str(harness_path)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        mapped = json.loads(proc.stdout.strip())
+        self.assertIn("Claude-Opus", mapped)
+        self.assertIsNone(mapped["Claude-Opus"])
+        self.assertNotIn("claude-opus", mapped)
+
+    def test_dispatch_tool_wraps_non_value_errors(self) -> None:
+        for err in (OSError("disk full"), PermissionError("access denied")):
+            with self.subTest(err=type(err).__name__):
+                with mock.patch.object(sm, "build_state_snapshot", side_effect=err):
+                    resp = _call(
+                        "tools/call",
+                        {"name": "get_settings", "arguments": {}},
+                    )
+                self.assertNotIn("error", resp)
+                result = resp["result"]
+                self.assertTrue(result.get("isError"))
+                self.assertFalse(result["structuredContent"]["ok"])
+                self.assertIn(str(err), result["structuredContent"]["error"])
+                self.assertEqual(result["content"][0]["type"], "text")
+
     def test_save_settings_validation_rejects_bad_values(self) -> None:
         _tool("save_settings", {"updates": {"cooldownSeconds": 300}})
         before = self.user_cfg.read_text(encoding="utf-8")
@@ -447,6 +558,52 @@ class SettingsMcpTests(unittest.TestCase):
             self.assertTrue(sc_fail["ok"])
             self.assertFalse(sc_fail["sent"])
 
+    def test_test_toast_locale_and_missing_ui_resource(self) -> None:
+        with mock.patch.object(ac, "send_desktop_toast", return_value=True) as sender:
+            res_zh = _tool("test_toast", {"locale": "zh-CN"})
+            sc_zh = res_zh["structuredContent"]
+            self.assertEqual(sc_zh["language"], "zh")
+            self.assertIn("测试通知", sc_zh["title"])
+            sender.assert_called_once_with(sc_zh["title"], sc_zh["body"], locale="zh-CN")
+
+            sender.reset_mock()
+            res_en = _tool("test_toast", {"locale": "en-US"})
+            self.assertEqual(res_en["structuredContent"]["language"], "en")
+            self.assertIn("Test Toast", res_en["structuredContent"]["title"])
+            sender.assert_called_once_with(
+                res_en["structuredContent"]["title"],
+                res_en["structuredContent"]["body"],
+                locale="en-US",
+            )
+
+            sender.reset_mock()
+            res_explicit = _tool("test_toast", {"language": "en", "locale": "zh-CN"})
+            self.assertEqual(res_explicit["structuredContent"]["language"], "en")
+
+        plugin_root = self.tmp / "plugin-root"
+        assets = plugin_root / "assets"
+        assets.mkdir(parents=True)
+        (assets / "settings-ui.html").write_text(
+            "<!doctype html><p>plugin-root-sentinel</p>", encoding="utf-8"
+        )
+        os.environ["PLUGIN_ROOT"] = str(plugin_root)
+        try:
+            text = _call("resources/read", {"uri": sm.APP_URI})["result"]["contents"][0]["text"]
+            self.assertIn("plugin-root-sentinel", text)
+        finally:
+            os.environ.pop("PLUGIN_ROOT", None)
+
+        empty_root = self.tmp / "empty-plugin-root"
+        empty_root.mkdir(parents=True)
+        os.environ["PLUGIN_ROOT"] = str(empty_root)
+        try:
+            with self.assertRaises(FileNotFoundError):
+                sm._load_ui_html()
+            missing = _call("resources/read", {"uri": sm.APP_URI})
+            self.assertEqual(missing["error"]["code"], -32002)
+        finally:
+            os.environ.pop("PLUGIN_ROOT", None)
+
     def test_manage_queue_remove_and_clear(self) -> None:
         qpath = Path(os.environ["AUTO_COMPACT_QUEUE_PATH"])
         now = time.time()
@@ -533,7 +690,7 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual(len(lines), 4)
         responses = [json.loads(ln) for ln in lines]
         self.assertEqual([r["id"] for r in responses], [1, 2, 3, 4])
-        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.5.0")
+        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.5.1")
         self.assertEqual(
             [t["name"] for t in responses[1]["result"]["tools"]],
             ["open_settings", "get_settings", "save_settings", "reset_settings", "test_toast", "manage_queue"],
@@ -542,7 +699,7 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual(contents["mimeType"], "text/html;profile=mcp-app")
         self.assertIn("ui/initialize", contents["text"])
         snap = responses[3]["result"]["structuredContent"]
-        self.assertEqual(snap["version"], "1.5.0")
+        self.assertEqual(snap["version"], "1.5.1")
         self.assertEqual(snap["effectiveConfig"]["trigger"], "55%")
 
     def test_node_launcher_stdio_when_node_available(self) -> None:
@@ -570,7 +727,7 @@ class SettingsMcpTests(unittest.TestCase):
         responses = [json.loads(ln) for ln in lines]
         self.assertEqual(len(responses), 2)
         self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "auto-compact-settings")
-        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.5.0")
+        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.5.1")
         self.assertEqual(len(responses[1]["result"]["tools"]), 6)
 
     # ------------------------------------------------------------------
@@ -606,6 +763,32 @@ class SettingsMcpTests(unittest.TestCase):
             self.assertIn(marker, html)
         for url in re.findall(r"https?://[^\"'\s<>]+", html):
             self.assertEqual(url, "http://www.w3.org/2000/svg")
+
+    def test_settings_ui_inline_script_syntax(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        html = (ROOT / "assets" / "settings-ui.html").read_text(encoding="utf-8")
+        scripts = re.findall(
+            r"<script(?![^>]*\bsrc\s*=)[^>]*>(.*?)</script>",
+            html,
+            re.S | re.I,
+        )
+        self.assertTrue(scripts)
+        for index, source in enumerate(scripts):
+            js_path = self.tmp / f"inline-{index}.js"
+            js_path.write_text(source, encoding="utf-8")
+            proc = subprocess.run(
+                [node_bin, "--check", str(js_path)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"inline script {index} failed node --check:\n{proc.stderr or proc.stdout}",
+            )
 
     def test_settings_ui_v150_polish_markers(self) -> None:
         html = (ROOT / "assets" / "settings-ui.html").read_text(encoding="utf-8")
@@ -747,7 +930,7 @@ class SettingsMcpTests(unittest.TestCase):
             },
         )
         plugin = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(plugin["version"], "1.5.0")
+        self.assertEqual(plugin["version"], "1.5.1")
         prompts = plugin.get("suggestedPrompts", [])
         self.assertEqual(len(prompts), 3)
         self.assertIn("visual settings", prompts[0].lower())

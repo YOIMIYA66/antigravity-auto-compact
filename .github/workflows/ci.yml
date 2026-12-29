@@ -31,6 +31,41 @@ jobs:
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
 
+      - name: Validate inline settings UI JavaScript syntax
+        shell: bash
+        run: |
+          python - <<'PY'
+          import pathlib
+          import re
+          import subprocess
+          import sys
+          import tempfile
+
+          html_path = pathlib.Path("assets/settings-ui.html")
+          html = html_path.read_text(encoding="utf-8")
+          scripts = re.findall(
+              r"<script(?![^>]*\bsrc\s*=)[^>]*>(.*?)</script>",
+              html,
+              re.S | re.I,
+          )
+          if not scripts:
+              print("No inline <script> blocks found in assets/settings-ui.html")
+              sys.exit(1)
+          with tempfile.TemporaryDirectory() as tmpdir:
+              for index, source in enumerate(scripts):
+                  js_path = pathlib.Path(tmpdir) / f"inline-{index}.js"
+                  js_path.write_text(source, encoding="utf-8")
+                  proc = subprocess.run(
+                      ["node", "--check", str(js_path)],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if proc.returncode != 0:
+                      sys.stderr.write(proc.stderr or proc.stdout)
+                      sys.exit(proc.returncode)
+          print(f"Inline JavaScript syntax OK ({len(scripts)} block(s))")
+          PY
+
       - name: CLI smoke test (--show and --doctor)
         run: |
           python scripts/auto_compact.py --show

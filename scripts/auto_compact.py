@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Auto-Compact v1.5.0: Low-risk, 5-gate, fully customizable automatic /compact plugin.
+"""Auto-Compact v1.5.1: Low-risk, 5-gate, fully customizable automatic /compact plugin.
 
 Architecture:
 - Uses ONLY official Antigravity lifecycle hooks (`Stop` + `PreInvocation`) and
@@ -19,24 +19,17 @@ Architecture:
 
 from __future__ import annotations
 
-import ctypes
-import datetime
 import json
 import math
 import os
-import platform
 import re
-import shutil
-import sqlite3
-import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from xml.sax.saxutils import escape as _xml_escape
 
 
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "enabled": True,
@@ -156,14 +149,23 @@ def _write_cli_json(obj: Any) -> None:
 
 def parse_threshold(value: Any, ctx_cap: int) -> Optional[int]:
     """Resolve percentage or token threshold into absolute tokens, or None if disabled."""
-    if value is None or value is False:
+    if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        if value <= 0:
+        try:
+            fval = float(value)
+        except (OverflowError, ValueError):
             return None
-        if value <= 100:
-            return max(1, int(round(ctx_cap * (float(value) / 100.0))))
-        return int(round(value))
+        if not math.isfinite(fval):
+            return None
+        if fval <= 0:
+            return None
+        if fval <= 100:
+            return max(1, int(round(ctx_cap * (fval / 100.0))))
+        try:
+            return int(round(fval))
+        except (OverflowError, ValueError):
+            return None
 
     text = str(value).strip()
     if not text or text.lower() in ("off", "none", "null", "false", "0"):
@@ -171,19 +173,27 @@ def parse_threshold(value: Any, ctx_cap: int) -> Optional[int]:
     m = _THRESH_RE.match(text)
     if not m:
         return None
-    num = float(m.group(1))
+    try:
+        num = float(m.group(1))
+    except (OverflowError, ValueError):
+        return None
+    if not math.isfinite(num):
+        return None
     unit = (m.group(2) or "").lower()
     if num <= 0:
         return None
-    if unit == "%":
-        return max(1, int(round(ctx_cap * (min(num, 100.0) / 100.0))))
-    if unit == "k":
-        return int(round(num * 1_000))
-    if unit == "m":
-        return int(round(num * 1_000_000))
-    if num <= 100:
-        return max(1, int(round(ctx_cap * (num / 100.0))))
-    return int(round(num))
+    try:
+        if unit == "%":
+            return max(1, int(round(ctx_cap * (min(num, 100.0) / 100.0))))
+        if unit == "k":
+            return int(round(num * 1_000))
+        if unit == "m":
+            return int(round(num * 1_000_000))
+        if num <= 100:
+            return max(1, int(round(ctx_cap * (num / 100.0))))
+        return int(round(num))
+    except (OverflowError, ValueError):
+        return None
 
 
 def format_threshold_label(raw_value: Any, resolved_tokens: Optional[int], ctx_cap: int) -> str:
@@ -327,8 +337,8 @@ def _parse_bool(val: str) -> bool:
 
 def user_config_path() -> Path:
     custom = os.environ.get("AUTO_COMPACT_CONFIG")
-    if custom:
-        return Path(custom).expanduser()
+    if custom and custom.strip():
+        return Path(custom.strip()).expanduser()
     return Path.home() / ".gemini" / "config" / "auto-compact.json"
 
 
@@ -346,14 +356,32 @@ def resolve_workspace_dir(payload: Dict[str, Any]) -> Optional[Path]:
     return None
 
 
+def _deep_merge_model_overrides(base: Any, incoming: Dict[str, Any]) -> Dict[str, Any]:
+    merged: Dict[str, Any] = {}
+    if isinstance(base, dict):
+        for k, v in base.items():
+            merged[k] = dict(v) if isinstance(v, dict) else v
+    for k, mv in incoming.items():
+        if mv is None:
+            merged.pop(k, None)
+        elif isinstance(mv, dict):
+            prev = merged.get(k)
+            row = dict(prev) if isinstance(prev, dict) else {}
+            row.update(mv)
+            merged[k] = row
+        else:
+            merged[k] = mv
+    return merged
+
+
 def _merge_dict_with_legacy(cfg: Dict[str, Any], loaded: Dict[str, Any]) -> None:
     for k, v in loaded.items():
         canonical = _LEGACY_KEY_MAP.get(k, k)
         if canonical == "thresholdsByModel":
             if isinstance(v, dict):
-                merged = dict(cfg.get("thresholdsByModel") or {})
-                merged.update(v)
-                cfg["thresholdsByModel"] = merged
+                cfg["thresholdsByModel"] = _deep_merge_model_overrides(
+                    cfg.get("thresholdsByModel"), v
+                )
         elif canonical in DEFAULT_CONFIG:
             cfg[canonical] = v
 
@@ -368,18 +396,27 @@ def _load_config_with_sources(
 
     # Layer 1: Plugin bundled config.json
     roots: List[Path] = []
+    default_root = Path(__file__).resolve().parent.parent
     if plugin_root is not None:
         roots.append(plugin_root)
     else:
         env_root = os.environ.get("PLUGIN_ROOT")
-        if env_root:
-            roots.append(Path(env_root))
-        roots.append(Path(__file__).resolve().parent.parent)
+        if env_root and env_root.strip():
+            roots.append(Path(env_root.strip()))
+        default_key = default_root.resolve()
+        if all(r.resolve() != default_key for r in roots):
+            roots.append(default_root)
 
     bundled_files: List[Path] = []
+    seen_bundled: set = set()
     for root in roots:
         f = root / "config.json"
-        if f.is_file() and f not in bundled_files:
+        try:
+            f_key = f.resolve()
+        except OSError:
+            f_key = f
+        if f.is_file() and f_key not in seen_bundled:
+            seen_bundled.add(f_key)
             bundled_files.append(f)
 
     # Layer 2: Workspace <workspace_dir>/.agents/auto-compact.json
@@ -390,8 +427,8 @@ def _load_config_with_sources(
     # Layer 3: Persistent user config (PLUGIN_DATA/config.json + ~/.gemini/config/auto-compact.json)
     plugin_data_file: Optional[Path] = None
     env_data = os.environ.get("PLUGIN_DATA")
-    if env_data:
-        plugin_data_file = Path(env_data) / "config.json"
+    if env_data and env_data.strip():
+        plugin_data_file = Path(env_data.strip()) / "config.json"
 
     ufile = user_cfg_file if user_cfg_file is not None else user_config_path()
 
@@ -414,14 +451,15 @@ def _load_config_with_sources(
     # Layer 4: Environment variable overrides
     active_env_keys: List[str] = []
 
-    thresh_envs = {
-        "AUTO_COMPACT_TRIGGER": "trigger",
-        "AUTO_COMPACT_TRIGGER_PCT": "trigger",
-        "AUTO_COMPACT_RESET_BELOW": "resetBelow",
-        "AUTO_COMPACT_RESET_BELOW_PCT": "resetBelow",
-        "AUTO_COMPACT_ACCOUNT_SWITCH_THRESHOLD": "accountSwitchThreshold",
-    }
-    for ek, ck in thresh_envs.items():
+    # Legacy *_PCT keys are applied first so canonical keys always win
+    thresh_envs = (
+        ("AUTO_COMPACT_TRIGGER_PCT", "trigger"),
+        ("AUTO_COMPACT_RESET_BELOW_PCT", "resetBelow"),
+        ("AUTO_COMPACT_TRIGGER", "trigger"),
+        ("AUTO_COMPACT_RESET_BELOW", "resetBelow"),
+        ("AUTO_COMPACT_ACCOUNT_SWITCH_THRESHOLD", "accountSwitchThreshold"),
+    )
+    for ek, ck in thresh_envs:
         raw = os.environ.get(ek)
         if raw is not None and raw.strip() != "":
             cfg[ck] = raw.strip()
@@ -436,9 +474,10 @@ def _load_config_with_sources(
         "AUTO_COMPACT_BACKGROUND_WAIT_SEC": "backgroundWaitSeconds",
     }
     for ek, ck in int_envs.items():
-        if os.environ.get(ek):
+        raw = os.environ.get(ek)
+        if raw is not None and raw.strip() != "":
             try:
-                cfg[ck] = int(float(os.environ[ek]))
+                cfg[ck] = int(float(raw.strip()))
                 active_env_keys.append(ek)
             except ValueError:
                 pass
@@ -449,9 +488,10 @@ def _load_config_with_sources(
         "AUTO_COMPACT_IDLE_SEC": "idleSeconds",
     }
     for ek, ck in float_envs.items():
-        if os.environ.get(ek):
+        raw = os.environ.get(ek)
+        if raw is not None and raw.strip() != "":
             try:
-                cfg[ck] = float(os.environ[ek])
+                cfg[ck] = float(raw.strip())
                 active_env_keys.append(ek)
             except ValueError:
                 pass
@@ -469,29 +509,35 @@ def _load_config_with_sources(
         "AUTO_COMPACT_DESKTOP_TOAST": "desktopToast",
     }
     for ek, ck in bool_envs.items():
-        if os.environ.get(ek):
-            cfg[ck] = _parse_bool(os.environ[ek])
+        raw = os.environ.get(ek)
+        if raw is not None and raw.strip() != "":
+            cfg[ck] = _parse_bool(raw)
             active_env_keys.append(ek)
 
-    if os.environ.get("AUTO_COMPACT_COMMAND_TEXT"):
-        cfg["commandText"] = os.environ["AUTO_COMPACT_COMMAND_TEXT"]
+    raw_cmd = os.environ.get("AUTO_COMPACT_COMMAND_TEXT")
+    if raw_cmd is not None and raw_cmd.strip() != "":
+        cfg["commandText"] = raw_cmd
         active_env_keys.append("AUTO_COMPACT_COMMAND_TEXT")
-    if os.environ.get("AUTO_COMPACT_LANG"):
-        cfg["language"] = os.environ["AUTO_COMPACT_LANG"].strip().lower()
+    raw_lang = os.environ.get("AUTO_COMPACT_LANG")
+    if raw_lang is not None and raw_lang.strip() != "":
+        cfg["language"] = raw_lang.strip().lower()
         active_env_keys.append("AUTO_COMPACT_LANG")
-    if os.environ.get("AUTO_COMPACT_NOTICE_STYLE"):
-        cfg["noticeStyle"] = os.environ["AUTO_COMPACT_NOTICE_STYLE"].strip().lower()
+    raw_style = os.environ.get("AUTO_COMPACT_NOTICE_STYLE")
+    if raw_style is not None and raw_style.strip() != "":
+        cfg["noticeStyle"] = raw_style.strip().lower()
         active_env_keys.append("AUTO_COMPACT_NOTICE_STYLE")
-    if os.environ.get("AUTO_COMPACT_ACCOUNT_SWITCH_GUARD"):
-        cfg["accountSwitchGuard"] = os.environ["AUTO_COMPACT_ACCOUNT_SWITCH_GUARD"].strip().lower()
+    raw_sw_guard = os.environ.get("AUTO_COMPACT_ACCOUNT_SWITCH_GUARD")
+    if raw_sw_guard is not None and raw_sw_guard.strip() != "":
+        cfg["accountSwitchGuard"] = raw_sw_guard.strip().lower()
         active_env_keys.append("AUTO_COMPACT_ACCOUNT_SWITCH_GUARD")
-    if os.environ.get("AUTO_COMPACT_THRESHOLDS_BY_MODEL"):
+    raw_tbm = os.environ.get("AUTO_COMPACT_THRESHOLDS_BY_MODEL")
+    if raw_tbm is not None and raw_tbm.strip() != "":
         try:
-            parsed_tbm = json.loads(os.environ["AUTO_COMPACT_THRESHOLDS_BY_MODEL"])
+            parsed_tbm = json.loads(raw_tbm)
             if isinstance(parsed_tbm, dict):
-                merged = dict(cfg.get("thresholdsByModel") or {})
-                merged.update(parsed_tbm)
-                cfg["thresholdsByModel"] = merged
+                cfg["thresholdsByModel"] = _deep_merge_model_overrides(
+                    cfg.get("thresholdsByModel"), parsed_tbm
+                )
                 active_env_keys.append("AUTO_COMPACT_THRESHOLDS_BY_MODEL")
         except Exception:
             pass
@@ -629,6 +675,116 @@ def _safe_lock_prefix(conversation_id: str) -> str:
     return _SAFE_LOCK_PREFIX_RE.sub("_", str(conversation_id)[:12])
 
 
+_RMW_LOCK_MAX_AGE = 10.0
+_RMW_LOCK_TIMEOUT = 2.0
+
+
+class _FileLock:
+    """Lightweight cross-platform O_EXCL lockfile with stale-lock cleanup."""
+
+    def __init__(
+        self,
+        target_path: Path,
+        *,
+        max_age: float = _RMW_LOCK_MAX_AGE,
+        timeout: float = _RMW_LOCK_TIMEOUT,
+    ) -> None:
+        self.target_path = Path(target_path)
+        self.lock_path = self.target_path.with_name(f"{self.target_path.name}.lock")
+        self.max_age = float(max_age)
+        self.timeout = float(timeout)
+        self._acquired = False
+
+    def _lock_age(self) -> float:
+        try:
+            text = self.lock_path.read_text(encoding="utf-8")
+            data = json.loads(text)
+            if isinstance(data, dict):
+                started = data.get("startedAt")
+                if isinstance(started, (int, float)) and math.isfinite(float(started)):
+                    return time.time() - float(started)
+        except Exception:
+            pass
+        try:
+            return time.time() - self.lock_path.stat().st_mtime
+        except OSError:
+            return self.max_age
+
+    def _try_once(self) -> bool:
+        try:
+            self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return False
+        token = f"{os.getpid()}-{time.time_ns()}"
+        payload = json.dumps({"pid": os.getpid(), "startedAt": time.time(), "token": token}).encode("utf-8")
+        for _attempt in range(2):
+            try:
+                fd = os.open(str(self.lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                if self._lock_age() < self.max_age:
+                    return False
+                try:
+                    self.lock_path.unlink(missing_ok=True)
+                except OSError:
+                    return False
+                continue
+            except OSError:
+                return False
+            try:
+                os.write(fd, payload)
+            except OSError:
+                pass
+            finally:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            self._token = token
+            return True
+        return False
+
+    def acquire(self) -> bool:
+        deadline = time.monotonic() + self.timeout
+        while True:
+            if self._try_once():
+                self._acquired = True
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.01)
+
+    def release(self) -> None:
+        if not self._acquired:
+            return
+        self._acquired = False
+        token = getattr(self, "_token", None)
+        try:
+            if token is not None:
+                try:
+                    data = json.loads(self.lock_path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict) and data.get("token") != token:
+                        return
+                except OSError:
+                    return
+                except Exception:
+                    pass
+            self.lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def __enter__(self) -> "_FileLock":
+        self.acquire()
+        return self
+
+    def __exit__(self, _exc_type: Any, _exc: Any, _tb: Any) -> bool:
+        self.release()
+        return False
+
+
+def _locked_file(target_path: Path) -> _FileLock:
+    return _FileLock(target_path)
+
+
 def worker_lock_path(state_path: Path, conversation_id: str) -> Path:
     prefix = _safe_lock_prefix(conversation_id)
     return state_path.parent / f".auto_compact_worker_{prefix}.lock"
@@ -667,13 +823,13 @@ def _try_claim_account_switch(
     except FileExistsError:
         claimed = False
     except OSError:
-        claimed = False
+        claimed = True
     else:
         try:
             os.write(fd, payload)
             claimed = True
         except OSError:
-            claimed = False
+            claimed = True
             try:
                 path.unlink(missing_ok=True)
             except OSError:
@@ -709,6 +865,7 @@ def is_pid_alive(pid: int) -> bool:
         return False
     if sys.platform == "win32":
         try:
+            import ctypes
             from ctypes import wintypes
 
             k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -820,8 +977,8 @@ def load_state(path: Path) -> Dict[str, Any]:
         return {}
 
 
-def save_state(path: Path, state: Dict[str, Any]) -> None:
-    _atomic_write_json(path, state)
+def save_state(path: Path, state: Dict[str, Any], *, raise_on_error: bool = False) -> None:
+    _atomic_write_json(path, state, raise_on_error=raise_on_error)
 
 
 def load_queue(path: Path) -> Dict[str, Any]:
@@ -845,35 +1002,41 @@ def enqueue_background_job(
     *,
     now: Optional[float] = None,
 ) -> Dict[str, Any]:
-    q = load_queue(queue_path)
     cid = str(job["conversationId"])
     now_ts = float(now if now is not None else time.time())
     entry = dict(job)
     entry["enqueuedAt"] = now_ts
     entry["expiresAt"] = float(expires_at)
-    q[cid] = entry
-    save_queue(queue_path, q)
+    with _locked_file(queue_path):
+        q = load_queue(queue_path)
+        q[cid] = entry
+        save_queue(queue_path, q)
     return entry
 
 
 def remove_from_queue(queue_path: Path, cid: str) -> bool:
-    if not cid or not queue_path.is_file():
+    if not cid:
         return False
-    q = load_queue(queue_path)
-    if cid not in q:
-        return False
-    del q[cid]
-    save_queue(queue_path, q)
-    return True
+    with _locked_file(queue_path):
+        if not queue_path.is_file():
+            return False
+        q = load_queue(queue_path)
+        if cid not in q:
+            return False
+        del q[cid]
+        save_queue(queue_path, q)
+        return True
 
 
 # ---------------------------------------------------------------------------
 # Read-only SQLite queries
 # ---------------------------------------------------------------------------
 
-def _open_readonly_sqlite(db_path: Path) -> Optional[sqlite3.Connection]:
+def _open_readonly_sqlite(db_path: Path) -> Optional["sqlite3.Connection"]:
     if not db_path.is_file():
         return None
+    import sqlite3
+
     posix = db_path.as_posix()
     for suffix in ("?mode=ro", "?mode=ro&immutable=1"):
         try:
@@ -1023,6 +1186,7 @@ def detect_latest_account_switch(
     *,
     now: Optional[float] = None,
     cache_path: Optional[Path] = None,
+    write_cache: bool = True,
 ) -> Optional[Dict[str, Any]]:
     """Tail-read language_server.log for the most recent `[auth-login] ... done` event.
 
@@ -1040,6 +1204,8 @@ def detect_latest_account_switch(
     if not target or not target.is_file():
         return _read_cached_account_switch(effective_cache, now_ts)
     try:
+        import datetime
+
         st = target.stat()
         file_size = st.st_size
         if file_size <= 0:
@@ -1084,22 +1250,38 @@ def detect_latest_account_switch(
                 dt = cand_dt
                 break
         if dt is None:
-            return None
+            return _read_cached_account_switch(effective_cache, now_ts)
 
         matched_ts = dt.timestamp()
-        if effective_cache is not None:
+        if write_cache and effective_cache is not None:
+            skip_write = False
             try:
-                _atomic_write_json(
-                    effective_cache,
-                    {
-                        "timestamp": matched_ts,
-                        "attempt": attempt,
-                        "logPath": str(target),
-                        "recordedAt": ref_ts,
-                    },
-                )
+                if effective_cache.is_file():
+                    existing = json.loads(effective_cache.read_text(encoding="utf-8"))
+                    if isinstance(existing, dict):
+                        existing_ts = float(existing.get("timestamp"))
+                        existing_attempt = int(existing.get("attempt", -1) or 0)
+                        if (
+                            math.isfinite(existing_ts)
+                            and abs(existing_ts - matched_ts) < 1e-6
+                            and existing_attempt == attempt
+                        ):
+                            skip_write = True
             except Exception:
-                pass
+                skip_write = False
+            if not skip_write:
+                try:
+                    _atomic_write_json(
+                        effective_cache,
+                        {
+                            "timestamp": matched_ts,
+                            "attempt": attempt,
+                            "logPath": str(target),
+                            "recordedAt": ref_ts,
+                        },
+                    )
+                except Exception:
+                    pass
 
         return {
             "timestamp": matched_ts,
@@ -1107,16 +1289,23 @@ def detect_latest_account_switch(
             "logPath": str(target),
         }
     except Exception:
-        return None
+        return _read_cached_account_switch(effective_cache, now_ts)
 
 
-def read_conversation_metrics(app_data_dir: Path, conversation_id: str) -> Optional[Dict[str, Any]]:
+def read_conversation_metrics(
+    app_data_dir: Path,
+    conversation_id: str,
+    *,
+    include_calls_since_compact: bool = True,
+    include_last_call_ts: bool = True,
+) -> Optional[Dict[str, Any]]:
     conn = _open_readonly_sqlite(app_data_dir / "conversations" / f"{conversation_id}.db")
     if conn is None:
         return None
     try:
+        row_limit = 40 if include_calls_since_compact else 1
         rows = conn.execute(
-            "SELECT idx, data FROM gen_metadata ORDER BY idx DESC LIMIT 40"
+            f"SELECT idx, data FROM gen_metadata ORDER BY idx DESC LIMIT {row_limit}"
         ).fetchall()
         parsed_series: List[Tuple[int, Dict[str, Any]]] = []
         for idx, data in rows:
@@ -1141,33 +1330,60 @@ def read_conversation_metrics(app_data_dir: Path, conversation_id: str) -> Optio
         except Exception:
             compactions = 0
 
-        # Estimate calls since the most recent compaction drop (for anti-bounce protection)
+        # Count LLM calls after the most recent compaction step index
         calls_since_compact = len(parsed_series)
-        if compactions > 0 and len(parsed_series) >= 2:
-            # parsed_series is newest -> oldest
-            for i in range(len(parsed_series) - 1):
-                newer_tot = parsed_series[i][1]["totalInput"]
-                older_tot = parsed_series[i + 1][1]["totalInput"]
-                if older_tot >= 100_000 and newer_tot <= older_tot * 0.55 and newer_tot <= 110_000:
-                    calls_since_compact = i + 1
-                    break
+        if include_calls_since_compact and compactions > 0:
+            last_comp_idx: Optional[int] = None
+            try:
+                mrow = conn.execute(
+                    "SELECT MAX(idx) FROM steps WHERE step_type = ?",
+                    (COMPACTION_STEP_TYPE,),
+                ).fetchone()
+                if mrow and mrow[0] is not None:
+                    last_comp_idx = int(mrow[0])
+            except Exception:
+                last_comp_idx = None
+
+            counted = False
+            if last_comp_idx is not None:
+                try:
+                    crow = conn.execute(
+                        "SELECT COUNT(*) FROM gen_metadata WHERE idx > ?",
+                        (last_comp_idx,),
+                    ).fetchone()
+                    if crow is not None and crow[0] is not None:
+                        calls_since_compact = int(crow[0])
+                        counted = True
+                except Exception:
+                    counted = False
+
+            if not counted and len(parsed_series) >= 2:
+                ctx_cap = max(1, int(latest.get("ctxCap", DEFAULT_CTX_CAP)))
+                older_floor = ctx_cap * 0.20
+                for i in range(len(parsed_series) - 1):
+                    newer_tot = parsed_series[i][1]["totalInput"]
+                    older_tot = parsed_series[i + 1][1]["totalInput"]
+                    if older_tot >= older_floor and newer_tot <= older_tot * 0.60:
+                        calls_since_compact = i + 1
+                        break
 
         last_llm_call_ts: Optional[float] = None
-        try:
-            meta_rows = conn.execute(
-                "SELECT metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx DESC LIMIT 40"
-            ).fetchall()
-            for (meta_blob,) in meta_rows:
-                if isinstance(meta_blob, memoryview):
-                    meta_blob = meta_blob.tobytes()
-                if not isinstance(meta_blob, (bytes, bytearray)):
-                    continue
-                ts = _extract_step_llm_call_ts(meta_blob)
-                if ts is not None:
-                    last_llm_call_ts = ts
-                    break
-        except Exception:
-            last_llm_call_ts = None
+        if include_last_call_ts:
+            try:
+                meta_rows = conn.execute(
+                    "SELECT metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx DESC LIMIT 40"
+                ).fetchall()
+                for (meta_blob,) in meta_rows:
+                    if isinstance(meta_blob, memoryview):
+                        meta_blob = meta_blob.tobytes()
+                    if not isinstance(meta_blob, (bytes, bytearray)):
+                        continue
+                    ts = _extract_step_llm_call_ts(meta_blob)
+                    if ts is not None:
+                        last_llm_call_ts = ts
+                        break
+            except Exception:
+                last_llm_call_ts = None
 
         latest["compactionCount"] = compactions
         latest["lastGenIdx"] = last_gen_idx
@@ -1249,7 +1465,15 @@ _SKIP_REASONS_SHORT_EN = {
 
 def render_progress_bar(pct: float, width: int = 10) -> str:
     """Render a compact 10-segment visual context progress bar."""
-    clamped = max(0.0, min(100.0, float(pct)))
+    try:
+        val = float(pct)
+    except (TypeError, ValueError, OverflowError):
+        val = 0.0
+    if math.isnan(val):
+        val = 0.0
+    elif math.isinf(val):
+        val = 100.0 if val > 0 else 0.0
+    clamped = max(0.0, min(100.0, val))
     filled = max(0, min(width, int(round((clamped / 100.0) * width))))
     return ("▰" * filled) + ("▱" * (width - filled))
 
@@ -1590,12 +1814,29 @@ def _build_toast_message(notice_type: str, info: Dict[str, Any], lang: str) -> T
     )
 
 
-def send_desktop_toast(title: str, body: str) -> bool:
-    """Fire a non-blocking, zero-dependency native OS toast notification (fail-open)."""
-    safe_title = str(title or "Auto-Compact").strip()[:120]
-    safe_body = str(body or "").strip()[:240]
+def _sanitize_single_line(text: Any, max_len: int) -> str:
     try:
+        raw = str(text or "")
+    except Exception:
+        raw = ""
+    cleaned = re.sub(r"[\r\n\t]+", " ", raw)
+    cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:max_len]
+
+
+def send_desktop_toast(title: str, body: str, locale: Optional[str] = None) -> bool:
+    """Fire a non-blocking, zero-dependency native OS toast notification (fail-open)."""
+    safe_title = _sanitize_single_line(title or "Auto-Compact", 120) or "Auto-Compact"
+    safe_body = _sanitize_single_line(body, 240)
+    locale_hint = _sanitize_single_line(locale or "", 32)
+    try:
+        import shutil
+        import subprocess
+
         if sys.platform == "win32":
+            from xml.sax.saxutils import escape as _xml_escape
+
             ps_exe = shutil.which("powershell.exe") or shutil.which("powershell") or "powershell.exe"
             ps_script = (
                 "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; "
@@ -1609,6 +1850,8 @@ def send_desktop_toast(title: str, body: str) -> bool:
             env = dict(os.environ)
             env["AGY_TOAST_TITLE"] = _xml_escape(safe_title)
             env["AGY_TOAST_BODY"] = _xml_escape(safe_body)
+            if locale_hint:
+                env["AGY_TOAST_LOCALE"] = locale_hint
             CREATE_NO_WINDOW = 0x08000000
             DETACHED_PROCESS = 0x00000008
             CREATE_NEW_PROCESS_GROUP = 0x00000200
@@ -1624,9 +1867,12 @@ def send_desktop_toast(title: str, body: str) -> bool:
             return True
 
         if sys.platform == "darwin":
+            osascript_bin = shutil.which("osascript")
+            if not osascript_bin:
+                return False
             subprocess.Popen(
                 [
-                    "osascript",
+                    osascript_bin,
                     "-e",
                     "on run argv",
                     "-e",
@@ -1666,6 +1912,8 @@ def send_desktop_toast(title: str, body: str) -> bool:
 # ---------------------------------------------------------------------------
 
 def _detached_popen_kwargs() -> Dict[str, Any]:
+    import subprocess
+
     kwargs: Dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
@@ -1683,6 +1931,8 @@ def _detached_popen_kwargs() -> Dict[str, Any]:
 
 
 def spawn_trigger_worker(job: Dict[str, Any], worker_script: Optional[Path] = None) -> bool:
+    import subprocess
+
     script = worker_script or (Path(__file__).resolve().parent / "trigger_worker.py")
     if not script.is_file():
         return False
@@ -1700,6 +1950,8 @@ def spawn_queue_watcher(
     lock_path: Path,
     worker_script: Optional[Path] = None,
 ) -> bool:
+    import subprocess
+
     script = worker_script or (Path(__file__).resolve().parent / "trigger_worker.py")
     if not script.is_file():
         return False
@@ -1759,11 +2011,11 @@ def evaluate_stop_hook(
         return allow
 
     app_dir = app_data_dir if app_data_dir is not None else resolve_app_data_dir(payload)
-    summary = read_summary_info(app_dir, conversation_id)
-    if base_cfg.get("skipSubagents", True) and summary.get("nestingDepth", 0) > 0:
-        return allow
-
-    metrics = read_conversation_metrics(app_dir, conversation_id)
+    metrics = read_conversation_metrics(
+        app_dir,
+        conversation_id,
+        include_last_call_ts=False,
+    )
     if metrics is None:
         return allow
 
@@ -1781,140 +2033,175 @@ def evaluate_stop_hook(
         return allow
 
     st_path = state_file_path(payload, app_dir)
-    all_state = load_state(st_path)
-    conv_state = all_state.get(conversation_id)
-    if not isinstance(conv_state, dict):
-        conv_state = {}
+    with _locked_file(st_path):
+        all_state = load_state(st_path)
+        conv_state = all_state.get(conversation_id)
+        if not isinstance(conv_state, dict):
+            conv_state = {}
+        state_dirty = False
 
-    last_comp = int(conv_state.get("compactionCount", -1))
-    if (last_comp >= 0 and compactions != last_comp) or (
-        reset_tok is not None and total_input < reset_tok
-    ):
-        conv_state["triggeredInCycle"] = False
-        conv_state["pendingSkipNotice"] = None
-        conv_state["lastOutcome"] = ""
-        conv_state["lastOutcomeAt"] = 0
-        conv_state["queuedAt"] = 0
-        remove_from_queue(queue_file_path(app_dir), conversation_id)
+        def _set(key: str, value: Any) -> None:
+            nonlocal state_dirty
+            if conv_state.get(key) != value:
+                conv_state[key] = value
+                state_dirty = True
 
-    max_auto = int(eff_cfg.get("maxAutoCompactions", 4))
-    if max_auto > 0 and compactions >= max_auto:
-        conv_state["compactionCount"] = compactions
-        conv_state["handoffLimitReached"] = True
-        all_state[conversation_id] = conv_state
-        save_state(st_path, all_state)
-        return allow
+        def _flush() -> None:
+            nonlocal state_dirty
+            if state_dirty:
+                all_state[conversation_id] = conv_state
+                save_state(st_path, all_state)
+                state_dirty = False
 
-    if total_input < trigger_tok:
-        conv_state["compactionCount"] = compactions
-        all_state[conversation_id] = conv_state
-        save_state(st_path, all_state)
-        return allow
+        last_comp = int(conv_state.get("compactionCount", -1))
+        if (last_comp >= 0 and compactions != last_comp) or (
+            reset_tok is not None and total_input < reset_tok
+        ):
+            if conv_state:
+                _set("triggeredInCycle", False)
+                _set("pendingSkipNotice", None)
+                _set("lastOutcome", "")
+                _set("lastOutcomeAt", 0)
+                _set("queuedAt", 0)
+            if last_comp >= 0 and compactions != last_comp:
+                _set("compactionCount", compactions)
+            remove_from_queue(queue_file_path(app_dir), conversation_id)
 
-    # Anti-bounce guard: require minimum calls after prior compaction before auto-compacting again
-    min_calls = int(eff_cfg.get("minCallsSinceCompact", 12))
-    if compactions > 0 and min_calls > 0 and int(metrics.get("callsSinceCompact", min_calls)) < min_calls:
-        return allow
+        max_auto = int(eff_cfg.get("maxAutoCompactions", 4))
+        reached_limit = max_auto > 0 and compactions >= max_auto
+        if reached_limit:
+            _set("handoffLimitReached", True)
+            _set("compactionCount", compactions)
+        elif conv_state.get("handoffLimitReached"):
+            _set("handoffLimitReached", False)
+            if conv_state.get("handoffNotified"):
+                _set("handoffNotified", False)
 
-    # Anti-loop guards: once per compaction cycle + active lock + configurable cooldown
-    if conv_state.get("triggeredInCycle", False):
-        return allow
-
-    wait_sec = max(0, int(float(eff_cfg.get("waitForFocusSeconds", 180))))
-    bg_queue_enabled = bool(eff_cfg.get("backgroundQueue", True))
-    bg_wait_sec = max(0, min(86400, int(float(eff_cfg.get("backgroundWaitSeconds", 1800)))))
-    poll_sec = max(0.2, float(eff_cfg.get("focusPollSeconds", 2.0)))
-    last_attempt = max(
-        float(conv_state.get("lastAttemptAt", 0.0)),
-        float(conv_state.get("lastTriggerAttemptAt", 0.0)),
-    )
-    last_outcome = str(conv_state.get("lastOutcome", ""))
-    last_outcome_at = float(conv_state.get("lastOutcomeAt", 0.0))
-
-    # Prevent spawning duplicate workers while a single-job wait-for-focus worker holds a fresh active lock
-    if not bg_queue_enabled and (last_outcome in SOFT_SKIP_OUTCOMES or wait_sec > 0):
-        max_lock_age = max(60.0, float(wait_sec) + 30.0)
-        if is_worker_lock_active(st_path, conversation_id, max_lock_age, now=now_ts):
+        if reached_limit:
+            _flush()
             return allow
 
-    soft_retry = float(eff_cfg.get("softSkipRetrySeconds", 90))
-    if last_outcome in SOFT_SKIP_OUTCOMES:
-        effective_cooldown = min(float(eff_cfg["cooldownSeconds"]), soft_retry)
-        ref_ts = max(last_attempt, last_outcome_at) if last_outcome_at <= now_ts else last_attempt
-    else:
-        effective_cooldown = float(eff_cfg["cooldownSeconds"])
-        ref_ts = last_attempt
+        if total_input < trigger_tok:
+            if last_comp >= 0 and last_comp != compactions:
+                _set("compactionCount", compactions)
+            _flush()
+            return allow
 
-    if now_ts - ref_ts < effective_cooldown:
-        return allow
+        # Anti-bounce guard: require minimum calls after prior compaction before auto-compacting again
+        min_calls = int(eff_cfg.get("minCallsSinceCompact", 12))
+        if compactions > 0 and min_calls > 0 and int(metrics.get("callsSinceCompact", min_calls)) < min_calls:
+            _flush()
+            return allow
 
-    lang_hint = detect_language(str(eff_cfg.get("language", "auto")), last_input)
-    job = {
-        "conversationId": conversation_id,
-        "appDataDir": str(app_dir),
-        "statePath": str(st_path),
-        "expectedTitle": summary.get("title", ""),
-        "expectedGenIdx": metrics.get("lastGenIdx", -1),
-        "expectedCompactions": compactions,
-        "totalInput": total_input,
-        "ctxCap": ctx_cap,
-        "pct": round(pct, 1),
-        "cfg": {
-            "settleDelaySeconds": eff_cfg["settleDelaySeconds"],
-            "waitForFocusSeconds": wait_sec,
-            "backgroundWaitSeconds": bg_wait_sec,
-            "focusPollSeconds": poll_sec,
-            "idleSeconds": eff_cfg["idleSeconds"],
-            "requireForeground": eff_cfg["requireForeground"],
-            "requireTitleMatch": eff_cfg["requireTitleMatch"],
-            "strictDraftCheck": eff_cfg["strictDraftCheck"],
-            "commandText": eff_cfg["commandText"],
-            "desktopToast": bool(eff_cfg.get("desktopToast", False)),
-            "language": lang_hint,
-            "dryRun": eff_cfg["dryRun"],
-        },
-    }
+        # Anti-loop guards: once per compaction cycle + active lock + configurable cooldown
+        if conv_state.get("triggeredInCycle", False):
+            _flush()
+            return allow
 
-    if bg_queue_enabled:
-        qpath = queue_file_path(app_dir)
-        bg_lock = bg_watcher_lock_path(qpath)
-        expires_at = now_ts + float(max(wait_sec, bg_wait_sec))
-        enqueue_background_job(qpath, job, expires_at, now=now_ts)
+        wait_sec = max(0, int(float(eff_cfg.get("waitForFocusSeconds", 180))))
+        bg_queue_enabled = bool(eff_cfg.get("backgroundQueue", True))
+        bg_wait_sec = max(0, min(86400, int(float(eff_cfg.get("backgroundWaitSeconds", 1800)))))
+        poll_sec = max(0.2, float(eff_cfg.get("focusPollSeconds", 2.0)))
+        last_attempt = max(
+            float(conv_state.get("lastAttemptAt", 0.0)),
+            float(conv_state.get("lastTriggerAttemptAt", 0.0)),
+        )
+        last_outcome = str(conv_state.get("lastOutcome", ""))
+        last_outcome_at = float(conv_state.get("lastOutcomeAt", 0.0))
+
+        # Prevent spawning duplicate workers while a single-job wait-for-focus worker holds a fresh active lock
+        if not bg_queue_enabled and (last_outcome in SOFT_SKIP_OUTCOMES or wait_sec > 0):
+            max_lock_age = max(60.0, float(wait_sec) + 30.0)
+            if is_worker_lock_active(st_path, conversation_id, max_lock_age, now=now_ts):
+                _flush()
+                return allow
+
+        soft_retry = float(eff_cfg.get("softSkipRetrySeconds", 90))
+        if last_outcome in SOFT_SKIP_OUTCOMES:
+            effective_cooldown = min(float(eff_cfg["cooldownSeconds"]), soft_retry)
+            ref_ts = max(last_attempt, last_outcome_at) if last_outcome_at <= now_ts else last_attempt
+        else:
+            effective_cooldown = float(eff_cfg["cooldownSeconds"])
+            ref_ts = last_attempt
+
+        if now_ts - ref_ts < effective_cooldown:
+            _flush()
+            return allow
+
+        summary = read_summary_info(app_dir, conversation_id)
+        if base_cfg.get("skipSubagents", True) and summary.get("nestingDepth", 0) > 0:
+            _flush()
+            return allow
+
+        lang_hint = detect_language(str(eff_cfg.get("language", "auto")), last_input)
+        job = {
+            "conversationId": conversation_id,
+            "appDataDir": str(app_dir),
+            "statePath": str(st_path),
+            "expectedTitle": summary.get("title", ""),
+            "expectedGenIdx": metrics.get("lastGenIdx", -1),
+            "expectedCompactions": compactions,
+            "totalInput": total_input,
+            "ctxCap": ctx_cap,
+            "pct": round(pct, 1),
+            "cfg": {
+                "settleDelaySeconds": eff_cfg["settleDelaySeconds"],
+                "waitForFocusSeconds": wait_sec,
+                "backgroundWaitSeconds": bg_wait_sec,
+                "focusPollSeconds": poll_sec,
+                "idleSeconds": eff_cfg["idleSeconds"],
+                "requireForeground": eff_cfg["requireForeground"],
+                "requireTitleMatch": eff_cfg["requireTitleMatch"],
+                "strictDraftCheck": eff_cfg["strictDraftCheck"],
+                "commandText": eff_cfg["commandText"],
+                "desktopToast": bool(eff_cfg.get("desktopToast", False)),
+                "language": lang_hint,
+                "dryRun": eff_cfg["dryRun"],
+            },
+        }
+
+        if bg_queue_enabled:
+            qpath = queue_file_path(app_dir)
+            bg_lock = bg_watcher_lock_path(qpath)
+            expires_at = now_ts + float(max(wait_sec, bg_wait_sec))
+            enqueue_background_job(qpath, job, expires_at, now=now_ts)
+
+            conv_state["compactionCount"] = compactions
+            conv_state["lastAttemptAt"] = now_ts
+            conv_state["lastTriggerAttemptAt"] = now_ts
+            conv_state["queuedAt"] = now_ts
+            conv_state["lastPct"] = round(pct, 1)
+            all_state[conversation_id] = conv_state
+            save_state(st_path, all_state)
+            state_dirty = False
+
+            watcher_active = is_lock_file_active(bg_lock, BG_WATCHER_LOCK_MAX_AGE, now=now_ts)
+            if not watcher_active:
+                if launcher is not None:
+                    launch_payload = dict(
+                        job,
+                        mode="watch_queue",
+                        queuePath=str(qpath),
+                        lockPath=str(bg_lock),
+                        enqueuedAt=now_ts,
+                        expiresAt=expires_at,
+                    )
+                    launcher(launch_payload)
+                else:
+                    spawn_queue_watcher(qpath, bg_lock)
+            return allow
 
         conv_state["compactionCount"] = compactions
         conv_state["lastAttemptAt"] = now_ts
         conv_state["lastTriggerAttemptAt"] = now_ts
-        conv_state["queuedAt"] = now_ts
         conv_state["lastPct"] = round(pct, 1)
         all_state[conversation_id] = conv_state
         save_state(st_path, all_state)
+        state_dirty = False
 
-        watcher_active = is_lock_file_active(bg_lock, BG_WATCHER_LOCK_MAX_AGE, now=now_ts)
-        if not watcher_active:
-            if launcher is not None:
-                launch_payload = dict(
-                    job,
-                    mode="watch_queue",
-                    queuePath=str(qpath),
-                    lockPath=str(bg_lock),
-                    enqueuedAt=now_ts,
-                    expiresAt=expires_at,
-                )
-                launcher(launch_payload)
-            else:
-                spawn_queue_watcher(qpath, bg_lock)
+        launch_fn = launcher if launcher is not None else spawn_trigger_worker
+        launch_fn(job)
         return allow
-
-    conv_state["compactionCount"] = compactions
-    conv_state["lastAttemptAt"] = now_ts
-    conv_state["lastTriggerAttemptAt"] = now_ts
-    conv_state["lastPct"] = round(pct, 1)
-    all_state[conversation_id] = conv_state
-    save_state(st_path, all_state)
-
-    launch_fn = launcher if launcher is not None else spawn_trigger_worker
-    launch_fn(job)
-    return allow
 
 
 def _load_sibling_compact_guard_conv(state_path: Path, conversation_id: str) -> Dict[str, Any]:
@@ -1966,6 +2253,13 @@ def evaluate_pre_hook(
         if conv_state.get("pendingSkipNotice") is not None:
             conv_state["pendingSkipNotice"] = None
             dirty = True
+        if conv_state and (
+            conv_state.get("accountSwitchLastAction") != "manual_compact"
+            or conv_state.get("accountSwitchLastTier", "") != ""
+        ):
+            conv_state["accountSwitchLastAction"] = "manual_compact"
+            conv_state["accountSwitchLastTier"] = ""
+            dirty = True
         if cfg.get("enabled", True) and cfg.get("accountSwitchGuard", "guard") != "off":
             sw_compact = detect_latest_account_switch(
                 log_path=ls_log_path, now=now_ts, cache_path=sw_cache_path
@@ -1973,6 +2267,17 @@ def evaluate_pre_hook(
             if sw_compact is not None and float(conv_state.get("accountSwitchHandledTs", 0.0)) < sw_compact["timestamp"]:
                 conv_state["accountSwitchHandledTs"] = sw_compact["timestamp"]
                 conv_state["accountSwitchLastAction"] = "manual_compact"
+                conv_state["accountSwitchLastTier"] = ""
+                mc_metrics = read_conversation_metrics(
+                    app_dir,
+                    conversation_id,
+                    include_calls_since_compact=False,
+                    include_last_call_ts=False,
+                )
+                if mc_metrics is not None:
+                    mc_cap = max(1, int(mc_metrics.get("ctxCap", DEFAULT_CTX_CAP)))
+                    mc_pct = (int(mc_metrics.get("totalInput", 0)) / mc_cap) * 100.0
+                    conv_state["accountSwitchLastPct"] = round(mc_pct, 1)
                 _try_claim_account_switch(
                     st_path,
                     conversation_id,
@@ -1997,7 +2302,11 @@ def evaluate_pre_hook(
     cg_conv = _load_sibling_compact_guard_conv(st_path, conversation_id) if dedup_cg else {}
 
     # Always inspect live SQLite so state never lags behind manual /compact or context drops
-    live_metrics = read_conversation_metrics(app_dir, conversation_id)
+    live_metrics = read_conversation_metrics(
+        app_dir,
+        conversation_id,
+        include_calls_since_compact=False,
+    )
     if live_metrics is not None and has_existing_state:
         live_comp = int(live_metrics.get("compactionCount", 0))
         saved_comp = int(conv_state.get("compactionCount", -1))
@@ -2019,39 +2328,56 @@ def evaluate_pre_hook(
         and int(live_metrics.get("totalInput", 0)) > 0
         and live_metrics.get("lastLlmCallTs") is not None
     ):
-        is_subagent = False
-        if cfg.get("skipSubagents", True):
-            is_subagent = read_summary_info(app_dir, conversation_id).get("nestingDepth", 0) > 0
-        if not is_subagent:
-            sw = detect_latest_account_switch(
-                log_path=ls_log_path, now=now_ts, cache_path=sw_cache_path
-            )
-            last_call_ts = float(live_metrics["lastLlmCallTs"])
-            handled_ts = float(conv_state.get("accountSwitchHandledTs", 0.0))
-            if sw is not None and sw["timestamp"] > last_call_ts and handled_ts < sw["timestamp"]:
-                if dedup_cg and float(cg_conv.get("accountSwitchHandledTs", 0.0)) >= sw["timestamp"]:
-                    conv_state["accountSwitchHandledTs"] = sw["timestamp"]
-                    conv_state["accountSwitchLastAction"] = "deduped_by_sibling"
-                    all_state[conversation_id] = conv_state
-                    save_state(st_path, all_state)
-                    return {}
+        sw = detect_latest_account_switch(
+            log_path=ls_log_path, now=now_ts, cache_path=sw_cache_path
+        )
+        last_call_ts = float(live_metrics["lastLlmCallTs"])
+        handled_ts = float(conv_state.get("accountSwitchHandledTs", 0.0))
+        if sw is not None and sw["timestamp"] > last_call_ts and handled_ts < sw["timestamp"]:
+            is_subagent = False
+            if cfg.get("skipSubagents", True):
+                is_subagent = read_summary_info(app_dir, conversation_id).get("nestingDepth", 0) > 0
+            if not is_subagent:
                 model_name = str(live_metrics.get("modelName") or payload.get("modelName") or "")
                 eff_cfg = resolve_effective_config_for_model(cfg, model_name)
                 ctx_cap = max(1, int(live_metrics.get("ctxCap", DEFAULT_CTX_CAP)))
                 total_in = int(live_metrics["totalInput"])
                 pct_val = (total_in / ctx_cap) * 100.0
                 compactions = int(live_metrics.get("compactionCount", 0))
+
+                if dedup_cg and float(cg_conv.get("accountSwitchHandledTs", 0.0)) >= sw["timestamp"]:
+                    conv_state["accountSwitchHandledTs"] = sw["timestamp"]
+                    conv_state["accountSwitchLastAction"] = "deduped_by_sibling"
+                    conv_state["accountSwitchLastTier"] = ""
+                    conv_state["accountSwitchLastPct"] = round(pct_val, 1)
+                    all_state[conversation_id] = conv_state
+                    try:
+                        save_state(st_path, all_state, raise_on_error=True)
+                    except Exception:
+                        return {}
+                    return {}
+
                 guard_tok = parse_threshold(eff_cfg.get("accountSwitchThreshold", "40%"), ctx_cap)
                 trigger_tok = parse_threshold(eff_cfg.get("trigger", "55%"), ctx_cap)
                 max_auto = int(eff_cfg.get("maxAutoCompactions", 4))
 
                 at_handoff = max_auto > 0 and compactions >= max_auto
-                is_very_high = at_handoff or (trigger_tok is not None and total_in >= trigger_tok)
-                is_high = is_very_high or (guard_tok is not None and total_in >= guard_tok)
+                if guard_tok is not None:
+                    is_high = total_in >= guard_tok
+                    effective_very_high_floor = (
+                        max(guard_tok, trigger_tok) if trigger_tok is not None else guard_tok
+                    )
+                    is_very_high = (total_in >= effective_very_high_floor) or (
+                        at_handoff and total_in >= guard_tok
+                    )
+                else:
+                    is_very_high = trigger_tok is not None and total_in >= trigger_tok
+                    is_high = is_very_high
                 tier = "handoff" if is_very_high else ("high" if is_high else "low")
                 should_block = sw_mode == "guard" and is_high
 
-                if dedup_cg and not _try_claim_account_switch(
+                will_emit = should_block or notice_style != "off" or desktop_toast
+                if dedup_cg and will_emit and not _try_claim_account_switch(
                     st_path,
                     conversation_id,
                     sw["timestamp"],
@@ -2061,8 +2387,12 @@ def evaluate_pre_hook(
                 ):
                     conv_state["accountSwitchHandledTs"] = sw["timestamp"]
                     conv_state["accountSwitchLastAction"] = "deduped_by_sibling"
+                    conv_state["accountSwitchLastPct"] = round(pct_val, 1)
                     all_state[conversation_id] = conv_state
-                    save_state(st_path, all_state)
+                    try:
+                        save_state(st_path, all_state, raise_on_error=True)
+                    except Exception:
+                        return {}
                     return {}
 
                 info = {
@@ -2078,9 +2408,14 @@ def evaluate_pre_hook(
                 conv_state["accountSwitchHandledTs"] = sw["timestamp"]
                 conv_state["accountSwitchLastTier"] = tier
                 conv_state["accountSwitchLastAction"] = "guard_blocked" if should_block else "advised"
+                conv_state["accountSwitchLastPct"] = round(pct_val, 1)
                 conv_state["lastNotifiedAt"] = int(now_ts)
                 all_state[conversation_id] = conv_state
-                save_state(st_path, all_state)
+                try:
+                    save_state(st_path, all_state, raise_on_error=True)
+                except Exception:
+                    # Fail open rather than risk an infinite termination loop on unwritable state
+                    return {}
 
                 if desktop_toast:
                     t_kind = "account_switch_blocked" if should_block else "account_switch_advise"
@@ -2244,6 +2579,54 @@ def evaluate_pre_hook(
     return {}
 
 
+_pre_hook_impl = evaluate_pre_hook
+
+
+def evaluate_pre_hook(
+    payload: Dict[str, Any],
+    cfg: Optional[Dict[str, Any]] = None,
+    app_data_dir: Optional[Path] = None,
+    now: Optional[float] = None,
+    toast_sender: Optional[Callable[[str, str], bool]] = None,
+    ls_log_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    if not isinstance(payload, dict) or payload.get("invocationNum", 0) != 0:
+        return _pre_hook_impl(
+            payload,
+            cfg=cfg,
+            app_data_dir=app_data_dir,
+            now=now,
+            toast_sender=toast_sender,
+            ls_log_path=ls_log_path,
+        )
+    cid = payload.get("conversationId")
+    if not isinstance(cid, str) or not cid.strip():
+        return _pre_hook_impl(
+            payload,
+            cfg=cfg,
+            app_data_dir=app_data_dir,
+            now=now,
+            toast_sender=toast_sender,
+            ls_log_path=ls_log_path,
+        )
+    app_dir = app_data_dir if app_data_dir is not None else resolve_app_data_dir(payload)
+    st_path = state_file_path(payload, app_dir)
+    with _locked_file(st_path):
+        return _pre_hook_impl(
+            payload,
+            cfg=cfg,
+            app_data_dir=app_data_dir,
+            now=now,
+            toast_sender=toast_sender,
+            ls_log_path=ls_log_path,
+        )
+
+
+evaluate_pre_hook.__wrapped__ = _pre_hook_impl
+evaluate_pre_hook.__name__ = "evaluate_pre_hook"
+evaluate_pre_hook.__doc__ = _pre_hook_impl.__doc__
+
+
 # ---------------------------------------------------------------------------
 # Read-only desktop probe & diagnostic report (--doctor)
 # ---------------------------------------------------------------------------
@@ -2252,6 +2635,7 @@ def probe_live_desktop() -> Dict[str, Any]:
     """Strictly read-only foreground process/title probe; never sends keys or touches clipboard."""
     if sys.platform == "win32":
         try:
+            import ctypes
             from ctypes import wintypes
 
             u32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -2326,6 +2710,8 @@ def probe_live_desktop() -> Dict[str, Any]:
 
     if sys.platform == "darwin":
         try:
+            import subprocess
+
             p1 = subprocess.run(
                 [
                     "osascript",
@@ -2386,6 +2772,12 @@ def _config_disables_compact_guard(config_path: Path, plugin_name: Optional[str]
 
 
 def _detect_sibling_compact_guard(plugin_root: Path, app_data_dir: Path) -> bool:
+    cfg_check_paths = [Path.home() / ".gemini" / "config" / "config.json"]
+    if plugin_root.parent.name == "plugins":
+        cfg_check_paths.append(plugin_root.parent.parent / "config.json")
+    for cfg_path in cfg_check_paths:
+        if _config_disables_compact_guard(cfg_path):
+            return False
     candidates = [
         plugin_root.parent / "antigravity-compact-guard" / "plugin.json",
         plugin_root.parent / "compact-guard" / "plugin.json",
@@ -2393,27 +2785,8 @@ def _detect_sibling_compact_guard(plugin_root: Path, app_data_dir: Path) -> bool
         Path.home() / ".gemini" / "config" / "plugins" / "antigravity-compact-guard" / "plugin.json",
     ]
     for p in candidates:
-        if not p.is_file():
-            continue
-        if p.parent.parent.name == "plugins":
-            cfg_path = p.parent.parent.parent / "config.json"
-            if _config_disables_compact_guard(cfg_path):
-                continue
-        return True
-    cfg_check_paths = [Path.home() / ".gemini" / "config" / "config.json"]
-    if plugin_root.parent.name == "plugins":
-        cfg_check_paths.append(plugin_root.parent.parent / "config.json")
-    for cfg_path in cfg_check_paths:
-        if _config_disables_compact_guard(cfg_path):
-            return False
-    brain_dir = app_data_dir / "brain"
-    if brain_dir.is_dir():
-        try:
-            for cg_state in brain_dir.glob("*/scratch/.compact_guard_state.json"):
-                if cg_state.is_file():
-                    return True
-        except Exception:
-            pass
+        if p.is_file():
+            return True
     return False
 
 
@@ -2494,14 +2867,22 @@ def run_doctor(
     user_cfg_file: Optional[Path] = None,
     app_data_dir: Optional[Path] = None,
     live_probe: bool = True,
+    _preloaded: Optional[Tuple[Dict[str, Any], Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
+    import platform
+
     resolved_plugin_root = plugin_root if plugin_root is not None else Path(__file__).resolve().parent.parent
     resolved_app_dir = app_data_dir if app_data_dir is not None else (Path.home() / ".gemini" / "antigravity")
-    cfg, sources = _load_config_with_sources(
-        plugin_root=resolved_plugin_root,
-        workspace_dir=workspace_dir,
-        user_cfg_file=user_cfg_file,
-    )
+    if _preloaded is not None:
+        pre_cfg, pre_sources = _preloaded
+        cfg = dict(pre_cfg) if isinstance(pre_cfg, dict) else dict(DEFAULT_CONFIG)
+        sources = dict(pre_sources) if isinstance(pre_sources, dict) else {}
+    else:
+        cfg, sources = _load_config_with_sources(
+            plugin_root=resolved_plugin_root,
+            workspace_dir=workspace_dir,
+            user_cfg_file=user_cfg_file,
+        )
     resolved_512k = {
         k: format_threshold_label(cfg[k], parse_threshold(cfg[k], 512_000), 512_000)
         for k in ("trigger", "resetBelow", "accountSwitchThreshold")
@@ -2545,7 +2926,9 @@ def run_doctor(
         if os.environ.get("AUTO_COMPACT_LS_LOG_PATH", "").strip()
         else (resolved_app_dir / ".agy_last_account_switch.json")
     )
-    latest_sw = detect_latest_account_switch(log_path=ls_log, now=now_ts, cache_path=sw_cache)
+    latest_sw = detect_latest_account_switch(
+        log_path=ls_log, now=now_ts, cache_path=sw_cache, write_cache=False
+    )
     return {
         "version": VERSION,
         "pythonVersion": platform.python_version(),
@@ -2719,6 +3102,9 @@ def run_cli_config(argv: List[str], user_cfg_file: Optional[Path] = None) -> int
                 except Exception as exc:
                     print(f"Invalid value for '{k}': {exc}", file=sys.stderr)
                     return 2
+                for legacy_key, canonical_key in _LEGACY_KEY_MAP.items():
+                    if canonical_key == k:
+                        existing.pop(legacy_key, None)
                 existing[k] = coerced
                 updated[k] = coerced
                 i += 2

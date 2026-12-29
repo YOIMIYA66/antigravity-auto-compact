@@ -72,6 +72,8 @@ _TRUNC_ANTIGRAVITY_SUFFIX_RE = re.compile(
     r"\s+[-—|]\s+antig(?:r(?:a(?:v(?:i(?:t(?:y)?)?)?)?)?)?$"
 )
 
+_WIN_NON_TEXT_CLIPBOARD_FORMATS = frozenset({2, 6, 8, 12, 14, 15, 17})
+
 
 def _norm_title(s: str) -> str:
     s = (s or "").strip().lower()
@@ -107,9 +109,6 @@ def titles_match(window_title: str, expected_title: str) -> bool:
     # Handle Electron/UI title truncation (e.g. "Colab R1 Train - GridJev ...")
     short, long_s = (wt, et) if len(wt) <= len(et) else (et, wt)
     if len(short) >= 8 and long_s.startswith(short):
-        return True
-    # Also accept first-16-char prefix equality for titles truncated with differing ellipsis
-    if len(wt) >= 16 and len(et) >= 16 and wt[:16] == et[:16]:
         return True
     return False
 
@@ -400,8 +399,11 @@ if sys.platform == "win32":
 
     def _win_send_unicode_text(text: str) -> None:
         """Send exact Unicode characters via KEYEVENTF_UNICODE (immune to Chinese/CJK IMEs)."""
-        for ch in text:
-            code = ord(ch)
+        import struct
+
+        encoded = str(text).encode("utf-16-le")
+        units = struct.unpack(f"<{len(encoded) // 2}H", encoded) if encoded else ()
+        for code in units:
             down = INPUT(
                 type=INPUT_KEYBOARD,
                 union=_INPUT_UNION(ki=KEYBDINPUT(0, code, KEYEVENTF_UNICODE, 0, 0)),
@@ -414,15 +416,32 @@ if sys.platform == "win32":
             user32.SendInput(2, arr, ctypes.sizeof(INPUT))
             time.sleep(0.012)
 
+    def _win_open_clipboard(retries: int = 5, delay: float = 0.015) -> bool:
+        for attempt in range(retries):
+            if user32.OpenClipboard(0):
+                return True
+            if attempt + 1 < retries:
+                time.sleep(delay)
+        return False
+
     def _win_clipboard_snapshot() -> Tuple[str, Optional[str]]:
         """Inspect clipboard safely. Returns ('empty'|'text'|'non_text'|'busy', text_or_none)."""
-        if not user32.OpenClipboard(0):
+        if not _win_open_clipboard():
             return "busy", None
         try:
             fmt = user32.EnumClipboardFormats(0)
             if fmt == 0:
                 return "empty", None
-            if not user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
+            formats: list[int] = []
+            while fmt:
+                if fmt in _WIN_NON_TEXT_CLIPBOARD_FORMATS:
+                    return "non_text", None
+                formats.append(fmt)
+                nxt = user32.EnumClipboardFormats(fmt)
+                if not nxt or nxt in formats:
+                    break
+                fmt = nxt
+            if CF_UNICODETEXT not in formats:
                 return "non_text", None
             hdata = user32.GetClipboardData(CF_UNICODETEXT)
             if not hdata:
@@ -439,7 +458,7 @@ if sys.platform == "win32":
             user32.CloseClipboard()
 
     def _win_clipboard_set_text(text: Optional[str]) -> bool:
-        if not user32.OpenClipboard(0):
+        if not _win_open_clipboard():
             return False
         try:
             user32.EmptyClipboard()
@@ -451,6 +470,7 @@ if sys.platform == "win32":
                 return False
             ptr = kernel32.GlobalLock(hmem)
             if not ptr:
+                kernel32.GlobalFree(hmem)
                 return False
             try:
                 ctypes.memmove(ptr, encoded, len(encoded))
@@ -493,6 +513,8 @@ if sys.platform == "win32":
             time.sleep(0.14)
 
             _ck, current = _win_clipboard_snapshot()
+            if _ck == "busy":
+                return False, "user_active"
             if current is not None and current != sentinel and current.strip() != "":
                 # Deselect cleanly without deleting any draft character
                 _win_send_vk(VK_RIGHT, False)
@@ -647,6 +669,39 @@ end tell
         _mac_pbcopy(saved_text if kind == "text" else "")
 
 
+def _mac_inject_command_text(cmd_text: str, *, focus_composer: bool) -> Tuple[bool, str]:
+    """Inject commandText via pbcopy + Cmd+V while preserving the user's clipboard."""
+    rc_info, info_out = _mac_run_osascript("clipboard info")
+    if rc_info != 0:
+        return False, "user_active"
+    kind = classify_mac_clipboard_info(info_out)
+    if kind == "non_text":
+        return False, "clipboard_non_text"
+
+    saved_text = ""
+    if kind == "text":
+        rc_paste, saved_text = _mac_pbpaste()
+        if rc_paste != 0:
+            return False, "user_active"
+
+    if not _mac_pbcopy(str(cmd_text)):
+        return False, "user_active"
+
+    try:
+        lines = ['tell application "System Events"']
+        if focus_composer:
+            lines.append('  keystroke "i" using command down')
+            lines.append("  delay 0.16")
+        lines.append('  keystroke "v" using command down')
+        lines.append("  delay 0.16")
+        lines.append("  key code 36")
+        lines.append("end tell")
+        rc3, _ = _mac_run_osascript("\n".join(lines))
+        return (True, "triggered") if rc3 == 0 else (False, "not_foreground")
+    finally:
+        _mac_pbcopy(saved_text if kind == "text" else "")
+
+
 def execute_macos_gates(job: Dict[str, Any]) -> Tuple[bool, str]:
     cfg = job["cfg"]
     rc, app_name = _mac_run_osascript(
@@ -683,27 +738,9 @@ def execute_macos_gates(job: Dict[str, Any]) -> Tuple[bool, str]:
         if rc_recheck != 0 or "antigravity" not in app_now.lower():
             return False, "not_foreground"
 
-    cmd_text = str(cfg.get("commandText", "/compact ")).replace("\\", "\\\\").replace('"', '\\"')
-    if strict_draft:
-        send_script = f'''
-tell application "System Events"
-  keystroke "{cmd_text}"
-  delay 0.16
-  key code 36
-end tell
-'''
-    else:
-        send_script = f'''
-tell application "System Events"
-  keystroke "i" using command down
-  delay 0.16
-  keystroke "{cmd_text}"
-  delay 0.16
-  key code 36
-end tell
-'''
-    rc3, _ = _mac_run_osascript(send_script)
-    return (True, "triggered") if rc3 == 0 else (False, "not_foreground")
+    cmd_text = str(cfg.get("commandText", "/compact "))
+    ok3, reason3 = _mac_inject_command_text(cmd_text, focus_composer=not strict_draft)
+    return (True, "triggered") if ok3 else (False, reason3)
 
 
 # ---------------------------------------------------------------------------
@@ -725,15 +762,33 @@ def _probe_foreground() -> Tuple[str, str]:
             return "", ""
     if sys.platform == "darwin":
         try:
-            rc1, app_name = _mac_run_osascript(
-                'tell application "System Events" to get name of first application process whose frontmost is true'
+            probe_script = (
+                'tell application "System Events"\n'
+                'set frontApp to first application process whose frontmost is true\n'
+                'set appName to name of frontApp\n'
+                'if appName contains "Antigravity" or appName contains "antigravity" then\n'
+                '  try\n'
+                '    return appName & linefeed & (name of front window of frontApp)\n'
+                '  on error\n'
+                '    return appName\n'
+                '  end try\n'
+                'end if\n'
+                'return appName\n'
+                'end tell'
             )
-            if rc1 != 0:
+            rc, out = _mac_run_osascript(probe_script)
+            if rc != 0:
                 return "", ""
-            rc2, win_title = _mac_run_osascript(
-                'tell application "System Events" to tell (first application process whose frontmost is true) to get name of front window'
-            )
-            return app_name.strip().lower(), (win_title if rc2 == 0 else "")
+            normalized = out.replace("\r\n", "\n").replace("\r", "\n")
+            if "\n" in normalized:
+                app_part, win_part = normalized.split("\n", 1)
+            elif "\t" in normalized:
+                app_part, win_part = normalized.split("\t", 1)
+            elif "|||" in normalized:
+                app_part, win_part = normalized.split("|||", 1)
+            else:
+                app_part, win_part = normalized, ""
+            return app_part.strip().lower(), win_part.strip()
         except Exception:
             return "", ""
     return "", ""
@@ -766,7 +821,12 @@ def _maybe_send_trigger_toast(
 
 
 def _db_matches_expected(app_dir: Path, cid: str, job: Dict[str, Any]) -> bool:
-    metrics = ac.read_conversation_metrics(app_dir, cid)
+    metrics = ac.read_conversation_metrics(
+        app_dir,
+        cid,
+        include_calls_since_compact=False,
+        include_last_call_ts=False,
+    )
     if metrics is None:
         return False
     if int(metrics["compactionCount"]) != int(job.get("expectedCompactions", -1)):
@@ -864,14 +924,6 @@ def run_queue_watcher(
 ) -> Dict[str, str]:
     """Run singleton shared watcher over a persistent multi-conversation background queue."""
     outcomes: Dict[str, str] = {}
-    if lock_enabled:
-        if not acquire_worker_lock(
-            lock_path,
-            ac.BG_WATCHER_LOCK_MAX_AGE,
-            now_wall=now_wall,
-            pid_checker=pid_checker,
-        ):
-            return outcomes
 
     if gate_runner is not None:
         runner: Optional[Callable[[Dict[str, Any]], Tuple[bool, str]]] = gate_runner
@@ -884,130 +936,182 @@ def run_queue_watcher(
 
     probe_fn = foreground_probe if foreground_probe is not None else _probe_foreground
     last_reasons: Dict[str, str] = {}
-    last_heartbeat = float(now_wall())
-    _ = clock  # retained for deterministic caller symmetry
+    last_db_check: Dict[str, float] = {}
+    last_heartbeat_mono = float(clock())
+    db_recheck_interval = 10.0
 
-    try:
-        while True:
-            now_ts = float(now_wall())
-            if lock_enabled and (now_ts - last_heartbeat) >= 20.0:
-                refresh_worker_lock(lock_path, now_wall=now_wall)
-                last_heartbeat = now_ts
-
-            # 1. Reload queue; if empty -> release lock and exit cleanly
-            queue = ac.load_queue(queue_path)
-            if not queue:
-                break
-
-            active_jobs: Dict[str, Dict[str, Any]] = {}
-
-            # 2. Prune expired items + 3. Re-check live SQLite DB for every queued item
-            for cid, job in list(queue.items()):
-                if not isinstance(job, dict):
-                    ac.remove_from_queue(queue_path, cid)
-                    continue
-
-                expires_at = float(job.get("expiresAt", 0.0))
-                if expires_at > 0 and now_ts >= expires_at:
-                    ac.remove_from_queue(queue_path, cid)
-                    final_reason = last_reasons.pop(cid, None) or str(
-                        job.get("lastSoftReason") or "not_foreground"
-                    )
-                    record_outcome(job, False, final_reason)
-                    outcomes[cid] = final_reason
-                    continue
-
-                app_dir_str = job.get("appDataDir")
-                if not app_dir_str or not _db_matches_expected(Path(app_dir_str), cid, job):
-                    ac.remove_from_queue(queue_path, cid)
-                    last_reasons.pop(cid, None)
-                    record_outcome(job, False, "db_changed")
-                    outcomes[cid] = "db_changed"
-                    continue
-
-                active_jobs[cid] = job
-
-            if not active_jobs:
-                # Re-check queue immediately (exits cleanly if empty, or picks up newly enqueued work)
-                continue
-
-            # 4. Probe foreground (proc_name, window_title) ONCE per tick
-            try:
-                proc_name, win_title = probe_fn()
-            except Exception:
-                proc_name, win_title = "", ""
-
-            # 5. Match foreground & title against queued items and execute 5 gates on match
-            triggered_or_removed = False
-            for cid, job in list(active_jobs.items()):
-                job_cfg = job.get("cfg", {})
-                require_fg = bool(job_cfg.get("requireForeground", True))
-                require_title = bool(job_cfg.get("requireTitleMatch", True))
-
-                if require_fg and not _is_antigravity_proc(proc_name):
-                    last_reasons[cid] = "not_foreground"
-                    continue
-
-                if require_title and not titles_match(win_title, str(job.get("expectedTitle", ""))):
-                    last_reasons[cid] = "different_tab"
-                    continue
-
-                # Honor per-job settleDelaySeconds before firing gates
-                enqueued_at = float(job.get("enqueuedAt", 0.0))
-                settle = float(job_cfg.get("settleDelaySeconds", 1.5))
-                if enqueued_at > 0 and settle > 0 and (now_ts - enqueued_at) < settle:
-                    continue
-
-                # Re-verify live DB right before triggering
-                if not _db_matches_expected(Path(job["appDataDir"]), cid, job):
-                    ac.remove_from_queue(queue_path, cid)
-                    last_reasons.pop(cid, None)
-                    record_outcome(job, False, "db_changed")
-                    outcomes[cid] = "db_changed"
-                    active_jobs.pop(cid, None)
-                    triggered_or_removed = True
-                    continue
-
-                if runner is None:
-                    ok, reason = False, "unsupported_os"
-                else:
-                    ok, reason = runner(job)
-
-                if ok:
-                    ac.remove_from_queue(queue_path, cid)
-                    last_reasons.pop(cid, None)
-                    record_outcome(job, True, "triggered")
-                    outcomes[cid] = "triggered"
-                    active_jobs.pop(cid, None)
-                    _maybe_send_trigger_toast(job, toast_sender=toast_sender)
-                    triggered_or_removed = True
-                    # Only trigger one conversation per tick; remaining queued tabs continue next tick
-                    break
-                if reason not in SOFT_GATE_REASONS:
-                    ac.remove_from_queue(queue_path, cid)
-                    last_reasons.pop(cid, None)
-                    record_outcome(job, False, reason)
-                    outcomes[cid] = reason
-                    active_jobs.pop(cid, None)
-                    triggered_or_removed = True
-                    continue
-
-                # Soft gate failure (user_active, draft_present, etc.): stay queued & retry next tick
-                last_reasons[cid] = reason
-
-            if triggered_or_removed and not active_jobs:
-                # Re-check queue immediately without unnecessary extra sleep
-                continue
-
-            poll_candidates = [
-                max(0.2, float(j.get("cfg", {}).get("focusPollSeconds", 2.0)))
-                for j in active_jobs.values()
-            ]
-            poll_sec = min(poll_candidates) if poll_candidates else 2.0
-            sleeper(poll_sec)
-    finally:
+    while True:
         if lock_enabled:
-            release_worker_lock(lock_path)
+            if not acquire_worker_lock(
+                lock_path,
+                ac.BG_WATCHER_LOCK_MAX_AGE,
+                now_wall=now_wall,
+                pid_checker=pid_checker,
+            ):
+                return outcomes
+
+        try:
+            while True:
+                now_mono = float(clock())
+                now_ts = float(now_wall())
+                if lock_enabled and (now_mono - last_heartbeat_mono) >= 20.0:
+                    refresh_worker_lock(lock_path, now_wall=now_wall)
+                    last_heartbeat_mono = now_mono
+
+                # 1. Reload queue; if empty -> release lock and exit cleanly
+                queue = ac.load_queue(queue_path)
+                if not queue:
+                    break
+
+                pending_jobs: Dict[str, Dict[str, Any]] = {}
+                for cid, job in list(queue.items()):
+                    if not isinstance(job, dict):
+                        ac.remove_from_queue(queue_path, cid)
+                        continue
+                    expires_at = float(job.get("expiresAt", 0.0))
+                    if expires_at > 0 and now_ts >= expires_at:
+                        ac.remove_from_queue(queue_path, cid)
+                        last_db_check.pop(cid, None)
+                        final_reason = last_reasons.pop(cid, None) or str(
+                            job.get("lastSoftReason") or "not_foreground"
+                        )
+                        record_outcome(job, False, final_reason)
+                        outcomes[cid] = final_reason
+                        continue
+                    pending_jobs[cid] = job
+
+                if not pending_jobs:
+                    continue
+
+                # 2. Probe foreground ONCE per tick before touching SQLite
+                try:
+                    proc_name, win_title = probe_fn()
+                except Exception:
+                    proc_name, win_title = "", ""
+
+                active_jobs: Dict[str, Dict[str, Any]] = {}
+                for cid, job in list(pending_jobs.items()):
+                    job_cfg = job.get("cfg", {})
+                    require_fg = bool(job_cfg.get("requireForeground", True))
+                    require_title = bool(job_cfg.get("requireTitleMatch", True))
+                    fg_ok = (not require_fg) or _is_antigravity_proc(proc_name)
+                    title_ok = (not require_title) or titles_match(
+                        win_title, str(job.get("expectedTitle", ""))
+                    )
+                    if not (fg_ok and title_ok):
+                        if require_fg and not fg_ok:
+                            last_reasons[cid] = "not_foreground"
+                        elif require_title and not title_ok:
+                            last_reasons[cid] = "different_tab"
+                        prev_check = last_db_check.get(cid)
+                        if prev_check is None or (now_mono - prev_check) >= db_recheck_interval:
+                            last_db_check[cid] = now_mono
+                            app_dir_str = job.get("appDataDir")
+                            if not app_dir_str or not _db_matches_expected(
+                                Path(app_dir_str), cid, job
+                            ):
+                                ac.remove_from_queue(queue_path, cid)
+                                last_reasons.pop(cid, None)
+                                last_db_check.pop(cid, None)
+                                record_outcome(job, False, "db_changed")
+                                outcomes[cid] = "db_changed"
+                                continue
+                        active_jobs[cid] = job
+                        continue
+
+                    app_dir_str = job.get("appDataDir")
+                    last_db_check[cid] = now_mono
+                    if not app_dir_str or not _db_matches_expected(Path(app_dir_str), cid, job):
+                        ac.remove_from_queue(queue_path, cid)
+                        last_reasons.pop(cid, None)
+                        last_db_check.pop(cid, None)
+                        record_outcome(job, False, "db_changed")
+                        outcomes[cid] = "db_changed"
+                        continue
+                    active_jobs[cid] = job
+
+                if not active_jobs:
+                    continue
+
+                # 3. Execute 5 gates only for foreground-matched active jobs
+                triggered_or_removed = False
+                for cid, job in list(active_jobs.items()):
+                    job_cfg = job.get("cfg", {})
+                    require_fg = bool(job_cfg.get("requireForeground", True))
+                    require_title = bool(job_cfg.get("requireTitleMatch", True))
+
+                    if require_fg and not _is_antigravity_proc(proc_name):
+                        last_reasons[cid] = "not_foreground"
+                        continue
+
+                    if require_title and not titles_match(win_title, str(job.get("expectedTitle", ""))):
+                        last_reasons[cid] = "different_tab"
+                        continue
+
+                    # Honor per-job settleDelaySeconds before firing gates
+                    enqueued_at = float(job.get("enqueuedAt", 0.0))
+                    settle = float(job_cfg.get("settleDelaySeconds", 1.5))
+                    if enqueued_at > 0 and settle > 0 and (now_ts - enqueued_at) < settle:
+                        continue
+
+                    # Always re-verify live DB right before triggering
+                    if not _db_matches_expected(Path(job["appDataDir"]), cid, job):
+                        ac.remove_from_queue(queue_path, cid)
+                        last_reasons.pop(cid, None)
+                        last_db_check.pop(cid, None)
+                        record_outcome(job, False, "db_changed")
+                        outcomes[cid] = "db_changed"
+                        active_jobs.pop(cid, None)
+                        triggered_or_removed = True
+                        continue
+
+                    if runner is None:
+                        ok, reason = False, "unsupported_os"
+                    else:
+                        ok, reason = runner(job)
+
+                    if ok:
+                        ac.remove_from_queue(queue_path, cid)
+                        last_reasons.pop(cid, None)
+                        last_db_check.pop(cid, None)
+                        record_outcome(job, True, "triggered")
+                        outcomes[cid] = "triggered"
+                        active_jobs.pop(cid, None)
+                        _maybe_send_trigger_toast(job, toast_sender=toast_sender)
+                        triggered_or_removed = True
+                        # Only trigger one conversation per tick; remaining queued tabs continue next tick
+                        break
+                    if reason not in SOFT_GATE_REASONS:
+                        ac.remove_from_queue(queue_path, cid)
+                        last_reasons.pop(cid, None)
+                        last_db_check.pop(cid, None)
+                        record_outcome(job, False, reason)
+                        outcomes[cid] = reason
+                        active_jobs.pop(cid, None)
+                        triggered_or_removed = True
+                        continue
+
+                    # Soft gate failure (user_active, draft_present, etc.): stay queued & retry next tick
+                    last_reasons[cid] = reason
+
+                if triggered_or_removed and not active_jobs:
+                    # Re-check queue immediately without unnecessary extra sleep
+                    continue
+
+                poll_candidates = [
+                    max(0.2, float(j.get("cfg", {}).get("focusPollSeconds", 2.0)))
+                    for j in active_jobs.values()
+                ]
+                poll_sec = min(poll_candidates) if poll_candidates else 2.0
+                sleeper(poll_sec)
+        finally:
+            if lock_enabled:
+                release_worker_lock(lock_path)
+
+        # Exit-vs-enqueue race: re-check after releasing lock to avoid stranding a concurrent job
+        if ac.load_queue(queue_path):
+            continue
+        break
 
     return outcomes
 
@@ -1018,30 +1122,31 @@ def record_outcome(job: Dict[str, Any], ok: bool, reason: str) -> None:
 
     st_path = Path(job["statePath"])
     cid = job["conversationId"]
-    all_state = ac.load_state(st_path)
-    conv_state = all_state.get(cid)
-    if not isinstance(conv_state, dict):
-        conv_state = {}
+    with ac._locked_file(st_path):
+        all_state = ac.load_state(st_path)
+        conv_state = all_state.get(cid)
+        if not isinstance(conv_state, dict):
+            conv_state = {}
 
-    now_i = int(time.time())
-    conv_state["lastOutcome"] = reason
-    conv_state["lastOutcomeAt"] = now_i
-    if ok or reason == "db_changed":
-        conv_state["triggeredInCycle"] = bool(ok)
-        conv_state["pendingSkipNotice"] = None
-    else:
-        conv_state["triggeredInCycle"] = False
-        conv_state["pendingSkipNotice"] = {
-            "skipReason": reason,
-            "totalInput": job.get("totalInput", 0),
-            "ctxCap": job.get("ctxCap", ac.DEFAULT_CTX_CAP),
-            "pct": job.get("pct", 0.0),
-            "compactionCount": job.get("expectedCompactions", 0),
-            "recordedAt": now_i,
-        }
+        now_i = int(time.time())
+        conv_state["lastOutcome"] = reason
+        conv_state["lastOutcomeAt"] = now_i
+        if ok or reason == "db_changed":
+            conv_state["triggeredInCycle"] = bool(ok)
+            conv_state["pendingSkipNotice"] = None
+        else:
+            conv_state["triggeredInCycle"] = False
+            conv_state["pendingSkipNotice"] = {
+                "skipReason": reason,
+                "totalInput": job.get("totalInput", 0),
+                "ctxCap": job.get("ctxCap", ac.DEFAULT_CTX_CAP),
+                "pct": job.get("pct", 0.0),
+                "compactionCount": job.get("expectedCompactions", 0),
+                "recordedAt": now_i,
+            }
 
-    all_state[cid] = conv_state
-    ac.save_state(st_path, all_state)
+        all_state[cid] = conv_state
+        ac.save_state(st_path, all_state)
 
 
 def main() -> int:

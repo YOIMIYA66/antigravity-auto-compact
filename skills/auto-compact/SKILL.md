@@ -7,7 +7,7 @@ description: Configure, diagnose, and troubleshoot the Antigravity Auto-Compact 
 
 Manage the **Auto-Compact** plugin via the visual settings panel or `scripts/auto_compact.py` (resolved relative to the plugin directory).
 
-## Visual Settings Panel (MCP App, v1.5.0)
+## Visual Settings Panel (MCP App, v1.5.1)
 Open the interactive settings panel from:
 - Left Sidebar **Plugins** full-page view (`global` entrypoint),
 - Side Panel **`+` menu** / **Overview > Plugins** (`aux_pane` entrypoint), or

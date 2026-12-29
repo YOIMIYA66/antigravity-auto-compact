@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Auto-Compact v1.5.0 visual settings panel MCP App server (stdlib only).
+"""Auto-Compact v1.5.1 visual settings panel MCP App server (stdlib only).
 
 Implements:
 - MCP 2025-03-26 stdio JSON-RPC (newline-delimited UTF-8)
@@ -27,7 +27,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import auto_compact as ac  # noqa: E402
 
 SERVER_NAME = "auto-compact-settings"
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 PROTOCOL_VERSION = "2025-03-26"
 UI_PROTOCOL_VERSION = "2026-01-26"
 APP_URI = "ui://auto-compact/settings.html"
@@ -130,16 +130,14 @@ def _validate_threshold(key: str, value: Any) -> Any:
     raise ValueError(f"{key} must be a percentage, token count, or 'off'")
 
 
-def _validate_model_overrides(value: Any) -> Dict[str, Dict[str, Any]]:
+def _validate_model_overrides(value: Any) -> Dict[str, Optional[Dict[str, Any]]]:
     if not isinstance(value, dict):
         raise ValueError("thresholdsByModel must be an object")
-    cleaned: Dict[str, Dict[str, Any]] = {}
+    cleaned: Dict[str, Optional[Dict[str, Any]]] = {}
     seen_lower: Dict[str, str] = {}
     for pattern, override in value.items():
         if not isinstance(pattern, str) or not pattern.strip():
             raise ValueError("thresholdsByModel keys must be non-empty model patterns")
-        if not isinstance(override, dict):
-            raise ValueError(f"thresholdsByModel['{pattern}'] must be an object")
         norm = pattern.strip()
         low = norm.lower()
         if low in seen_lower:
@@ -147,6 +145,11 @@ def _validate_model_overrides(value: Any) -> Dict[str, Dict[str, Any]]:
                 f"Duplicate model pattern '{norm}' conflicts with '{seen_lower[low]}' (matching is case-insensitive)"
             )
         seen_lower[low] = norm
+        if override is None:
+            cleaned[norm] = None
+            continue
+        if not isinstance(override, dict):
+            raise ValueError(f"thresholdsByModel['{pattern}'] must be an object")
         clean_override: Dict[str, Any] = {}
         for raw_key, raw_val in override.items():
             key = ac._LEGACY_KEY_MAP.get(str(raw_key), str(raw_key))
@@ -252,26 +255,10 @@ def _read_user_config(ufile: Path, strict: bool = False) -> Dict[str, Any]:
         return {}
 
 
-def _write_user_config_atomic(ufile: Path, data: Dict[str, Any]) -> None:
-    ufile.parent.mkdir(parents=True, exist_ok=True)
-    tmp = ufile.with_name(f"{ufile.name}.{os.getpid()}.tmp")
-    payload = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-    try:
-        tmp.write_text(payload, encoding="utf-8")
-        os.replace(str(tmp), str(ufile))
-    except Exception:
-        try:
-            if tmp.exists():
-                tmp.unlink()
-        except Exception:
-            pass
-        raise
-
-
 def _workspace_from_args(args: Dict[str, Any]) -> Optional[Path]:
     cwd = args.get("cwd")
     if isinstance(cwd, str) and cwd.strip():
-        return Path(cwd.strip())
+        return Path(cwd.strip()).expanduser()
     return None
 
 
@@ -318,6 +305,7 @@ def build_state_snapshot(cwd: Optional[Any] = None) -> Dict[str, Any]:
         plugin_root=plugin_root,
         user_cfg_file=ufile,
         live_probe=True,
+        _preloaded=(cfg, sources),
     )
     if "liveProbe" not in doctor:
         doctor["liveProbe"] = doctor.get("liveDesktopProbe")
@@ -527,6 +515,10 @@ TEST_TOAST_TOOL = _tool_def(
                 "enum": list(_VALID_LANGUAGES),
                 "description": "Optional language override for the preview toast.",
             },
+            "locale": {
+                "type": "string",
+                "description": "Optional UI locale hint (e.g. zh-CN) used when language resolves to auto.",
+            },
             "cwd": _CWD_PROP,
         },
         "additionalProperties": False,
@@ -596,11 +588,15 @@ def _handle_save_settings(args: Dict[str, Any]) -> Dict[str, Any]:
 
     ufile = ac.user_config_path()
     existing = _read_user_config(ufile, strict=True)
+    affected_keys = set(remove_keys) | set(updates.keys())
+    for legacy_key, canonical_key in ac._LEGACY_KEY_MAP.items():
+        if canonical_key in affected_keys:
+            existing.pop(legacy_key, None)
     for key in remove_keys:
         existing.pop(key, None)
     for key, value in updates.items():
         existing[key] = value
-    _write_user_config_atomic(ufile, existing)
+    ac._atomic_write_json(ufile, existing, raise_on_error=True)
 
     updated_keys = list(updates.keys())
     snapshot = build_state_snapshot(workspace_dir)
@@ -653,6 +649,13 @@ def _resolve_toast_language(cfg: Dict[str, Any], args: Dict[str, Any]) -> str:
         return "zh"
     if lang_cfg == "en":
         return "en"
+    explicit_locale = args.get("locale")
+    if isinstance(explicit_locale, str) and explicit_locale.strip():
+        locale_low = explicit_locale.strip().lower()
+        if "zh" in locale_low:
+            return "zh"
+        if "en" in locale_low:
+            return "en"
     locale_hint = " ".join(
         filter(
             None,
@@ -680,7 +683,11 @@ def _handle_test_toast(args: Dict[str, Any]) -> Dict[str, Any]:
     else:
         title = "Auto-Compact · Test Toast"
         body = f"Desktop notifications are working · trigger {trigger_label}"
-    sent = bool(ac.send_desktop_toast(title, body))
+    locale_arg = args.get("locale")
+    if isinstance(locale_arg, str) and locale_arg.strip():
+        sent = bool(ac.send_desktop_toast(title, body, locale=locale_arg.strip()))
+    else:
+        sent = bool(ac.send_desktop_toast(title, body))
     return _tool_result(
         f"Desktop toast {'sent' if sent else 'not sent'} ({lang}): {title} — {body}",
         {"ok": True, "sent": sent, "title": title, "body": body, "language": lang},
@@ -728,7 +735,7 @@ def _dispatch_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         if name == "manage_queue":
             return _handle_manage_queue(args)
         return _tool_error(f"Unknown tool: {name}")
-    except ValueError as exc:
+    except Exception as exc:
         return _tool_error(str(exc))
 
 
@@ -740,19 +747,19 @@ def _load_ui_html() -> str:
     candidates: List[Path] = []
     env_html = os.environ.get("AUTO_COMPACT_UI_HTML")
     if env_html and env_html.strip():
-        candidates.append(Path(env_html.strip()))
-    candidates.append(SCRIPT_DIR.parent / "assets" / "settings-ui.html")
+        candidates.append(Path(env_html.strip()).expanduser())
+    env_root = os.environ.get("PLUGIN_ROOT")
+    if env_root and env_root.strip():
+        candidates.append(Path(env_root.strip()).expanduser() / "assets" / "settings-ui.html")
+    else:
+        candidates.append(SCRIPT_DIR.parent / "assets" / "settings-ui.html")
     for path in candidates:
         try:
             if path.is_file():
                 return path.read_text(encoding="utf-8")
         except Exception:
             continue
-    return (
-        "<!doctype html><html><body>"
-        "<p>Auto-Compact Settings UI asset not found.</p>"
-        "</body></html>"
-    )
+    raise FileNotFoundError("Auto-Compact Settings UI asset not found")
 
 
 def _ok_response(req_id: Any, result: Dict[str, Any]) -> Dict[str, Any]:
@@ -816,6 +823,10 @@ def handle_request(msg: Any) -> Optional[Dict[str, Any]]:
             uri = params.get("uri")
             if uri != APP_URI:
                 return _error_response(req_id, -32002, f"Unknown resource: {uri}")
+            try:
+                html = _load_ui_html()
+            except FileNotFoundError as exc:
+                return _error_response(req_id, -32002, str(exc))
             return _ok_response(
                 req_id,
                 {
@@ -823,7 +834,7 @@ def handle_request(msg: Any) -> Optional[Dict[str, Any]]:
                         {
                             "uri": APP_URI,
                             "mimeType": APP_MIME,
-                            "text": _load_ui_html(),
+                            "text": html,
                             "_meta": {"ui": {"prefersBorder": False}},
                         }
                     ]

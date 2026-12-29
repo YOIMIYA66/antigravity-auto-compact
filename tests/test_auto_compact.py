@@ -121,6 +121,54 @@ def create_mock_env(
     return app_dir, art_dir
 
 
+def create_switch_env(
+    tmpdir: Path,
+    cid: str,
+    total_in: int,
+    last_llm_sec: int,
+    compactions: int = 0,
+    nesting_depth: int = 0,
+    model_name: str = "",
+) -> tuple[Path, Path]:
+    app_dir, art_dir = create_mock_env(
+        tmpdir,
+        cid,
+        uncached=total_in,
+        cached=0,
+        compactions=0,
+        nesting_depth=nesting_depth,
+        model_name=model_name,
+    )
+    cdb = app_dir / "conversations" / f"{cid}.db"
+    con = sqlite3.connect(cdb)
+    con.execute("DROP TABLE steps")
+    con.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB)")
+    ts_blob = _pb_varint(1, last_llm_sec) + _pb_varint(2, 0)
+    meta = (
+        _pb_bytes(1, ts_blob)
+        + _pb_bytes(7, ts_blob)
+        + _pb_bytes(9, _pb_varint(2, 2000) + _pb_varint(5, 0))
+    )
+    idx = 0
+    for _ in range(compactions):
+        con.execute("INSERT INTO steps VALUES (?, ?, ?)", (idx, ac.COMPACTION_STEP_TYPE, None))
+        idx += 1
+    con.execute("INSERT INTO steps VALUES (?, ?, ?)", (idx, 15, meta))
+    con.commit()
+    con.close()
+    return app_dir, art_dir
+
+
+def write_switch_log(tmpdir: Path, sw_dt) -> Path:
+    log_path = tmpdir / "language_server.log"
+    stamp = sw_dt.strftime("%m%d %H:%M:%S.%f")
+    log_path.write_text(
+        f"I{stamp} 3810559 login_session.go:431] [auth-login] attempt=26 done\n",
+        encoding="utf-8",
+    )
+    return log_path
+
+
 class AutoCompactTests(unittest.TestCase):
     def test_flexible_threshold_parser(self) -> None:
         self.assertEqual(ac.parse_threshold("55%", 512_000), 281_600)
@@ -944,13 +992,14 @@ class AutoCompactTests(unittest.TestCase):
                 expires_at=time.time() + 600.0,
             )
 
-            report = ac.run_doctor(
-                workspace_dir=ws_dir,
-                plugin_root=ROOT,
-                user_cfg_file=tmp / "missing-user.json",
-                app_data_dir=app_dir,
-                live_probe=False,
-            )
+            with mock.patch.object(Path, "home", return_value=tmp / "empty-home"):
+                report = ac.run_doctor(
+                    workspace_dir=ws_dir,
+                    plugin_root=tmp / "plugin",
+                    user_cfg_file=tmp / "missing-user.json",
+                    app_data_dir=app_dir,
+                    live_probe=False,
+                )
             self.assertEqual(report["version"], ac.VERSION)
             self.assertEqual(report["noticeStyle"], "card")
             self.assertFalse(report["desktopToast"])
@@ -966,7 +1015,7 @@ class AutoCompactTests(unittest.TestCase):
             self.assertEqual(report["effectiveConfig"]["trigger"], "50%")
             self.assertIn("trigger", report["resolvedOn512k"])
             self.assertIn("trigger", report["resolvedOn200k"])
-            self.assertTrue(report["siblingCompactGuardDetected"])
+            self.assertFalse(report["siblingCompactGuardDetected"])
             self.assertEqual(len(report["recentConversations"]), 1)
             self.assertEqual(report["recentConversations"][0]["cidPrefix"], "conv-1111111")
             self.assertEqual(report["recentConversations"][0]["lastOutcome"], "triggered")
@@ -1003,7 +1052,7 @@ class AutoCompactTests(unittest.TestCase):
                 "recentConversations",
             ):
                 self.assertIn(key, cli_report)
-            self.assertEqual(cli_report["version"], "1.5.0")
+            self.assertEqual(cli_report["version"], "1.5.1")
 
     def test_multi_conversation_background_queue_end_to_end(self) -> None:
         """Conversations A & B share one singleton watcher; switching B -> A compacts both and exits."""
@@ -1615,7 +1664,7 @@ class AutoCompactTests(unittest.TestCase):
             )
             self.assertEqual(res_retry, {})
 
-            # 3. Handoff limit (>= 4 compactions) even at 90k -> soft-blocks with handoff warning
+            # 3. Handoff limit at low context (90k < 40% guard) -> non-blocking low-tier advice
             _, art_ho = _setup_conv(tmp, "cid-handoff", 90_000, before_sw, compactions=4)
             res_ho = ac.evaluate_pre_hook(
                 {
@@ -1630,8 +1679,29 @@ class AutoCompactTests(unittest.TestCase):
                 toast_sender=noop_toast,
                 ls_log_path=log_path,
             )
-            self.assertEqual(res_ho.get("terminationBehavior"), "terminate")
-            self.assertIn("Blocked High-Cost Cold Read", res_ho["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
+            self.assertNotIn("terminationBehavior", res_ho)
+            self.assertIn("Proceeding", res_ho["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
+
+            # 3b. Handoff limit at high context (>= guard) -> soft-blocks with handoff warning
+            _, art_ho_hi = _setup_conv(tmp, "cid-handoff-hi", 250_000, before_sw, compactions=4)
+            res_ho_hi = ac.evaluate_pre_hook(
+                {
+                    "invocationNum": 0,
+                    "conversationId": "cid-handoff-hi",
+                    "artifactDirectoryPath": str(art_ho_hi),
+                    "lastUserInput": "continue please",
+                },
+                cfg=cfg_guard,
+                app_data_dir=app_dir,
+                now=now_ts,
+                toast_sender=noop_toast,
+                ls_log_path=log_path,
+            )
+            self.assertEqual(res_ho_hi.get("terminationBehavior"), "terminate")
+            self.assertIn(
+                "Blocked High-Cost Cold Read",
+                res_ho_hi["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"],
+            )
 
             # 4. noticeStyle == 'off' still emits errorMessage when blocking (never silent terminate)
             _, art_silent = _setup_conv(tmp, "cid-silent", 250_000, before_sw)
@@ -1886,7 +1956,7 @@ class AutoCompactTests(unittest.TestCase):
                     live_probe=False,
                 )
             self.assertEqual(report["accountSwitchStatus"]["lastSwitchAttempt"], 9)
-            self.assertTrue((app_dir / ".agy_last_account_switch.json").is_file())
+            self.assertFalse((app_dir / ".agy_last_account_switch.json").exists())
 
     def test_cli_set_validation_threshold_off_and_atomic_write(self) -> None:
         for key in ("trigger", "resetBelow", "accountSwitchThreshold"):
@@ -2325,7 +2395,8 @@ class AutoCompactTests(unittest.TestCase):
                 )
                 self.assertFalse(ac._detect_sibling_compact_guard(plugin_root, app_dir))
                 cfg_file.unlink()
-                self.assertTrue(ac._detect_sibling_compact_guard(plugin_root, app_dir))
+                # Historical scratch state alone must not count as an installed sibling
+                self.assertFalse(ac._detect_sibling_compact_guard(plugin_root, app_dir))
 
                 ag_dir = plugins_dir / "antigravity-compact-guard"
                 ag_dir.mkdir()
@@ -2335,6 +2406,694 @@ class AutoCompactTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 self.assertFalse(ac._detect_sibling_compact_guard(plugin_root, app_dir))
+
+    def test_account_switch_low_context_handoff_limit_no_hard_block(self) -> None:
+        import datetime
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            sw_dt = datetime.datetime(2026, 12, 29, 13, 0, 0, 500000)
+            sw_ts = sw_dt.timestamp()
+            log_path = write_switch_log(tmp, sw_dt)
+            app_dir, art_dir = create_switch_env(
+                tmp, "cid-low-handoff", 57_000, int(sw_ts - 30), compactions=4
+            )
+            cfg = dict(ac.DEFAULT_CONFIG, maxAutoCompactions=4, accountSwitchThreshold="40%")
+            res = ac.evaluate_pre_hook(
+                {
+                    "invocationNum": 0,
+                    "conversationId": "cid-low-handoff",
+                    "artifactDirectoryPath": str(art_dir),
+                    "lastUserInput": "continue",
+                },
+                cfg=cfg,
+                app_data_dir=app_dir,
+                now=sw_ts + 10.0,
+                ls_log_path=log_path,
+            )
+            self.assertNotIn("terminationBehavior", res)
+            md = res["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertIn("Proceeding", md)
+            st = ac.load_state(art_dir / "scratch" / ".auto_compact_state.json")["cid-low-handoff"]
+            self.assertEqual(st["accountSwitchLastTier"], "low")
+            self.assertEqual(st["accountSwitchLastAction"], "advised")
+            self.assertAlmostEqual(st["accountSwitchLastPct"], 11.1, places=1)
+
+    def test_account_switch_threshold_off_and_above_trigger_tiers(self) -> None:
+        import datetime
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            sw_dt = datetime.datetime(2026, 12, 29, 13, 5, 0, 500000)
+            sw_ts = sw_dt.timestamp()
+            log_path = write_switch_log(tmp, sw_dt)
+            before = int(sw_ts - 30)
+            now_ts = sw_ts + 10.0
+
+            # threshold off, below trigger -> low tier, no broken "below off" wording
+            app_dir, art_dir = create_switch_env(tmp, "cid-aw-off", 220_000, before)
+            res = ac.evaluate_pre_hook(
+                {
+                    "invocationNum": 0,
+                    "conversationId": "cid-aw-off",
+                    "artifactDirectoryPath": str(art_dir),
+                    "lastUserInput": "continue",
+                },
+                cfg=dict(ac.DEFAULT_CONFIG, accountSwitchThreshold="off"),
+                app_data_dir=app_dir,
+                now=now_ts,
+                ls_log_path=log_path,
+            )
+            self.assertNotIn("terminationBehavior", res)
+            md = res["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertNotIn("below off", md.lower())
+            self.assertNotIn("低于 off", md)
+            st = ac.load_state(art_dir / "scratch" / ".auto_compact_state.json")["cid-aw-off"]
+            self.assertEqual(st["accountSwitchLastTier"], "low")
+            self.assertEqual(st["accountSwitchLastAction"], "advised")
+
+            # threshold off, above trigger -> high tier and blocks in guard mode
+            _, art_off_hi = create_switch_env(tmp, "cid-aw-off-hi", 300_000, before)
+            res_hi = ac.evaluate_pre_hook(
+                {
+                    "invocationNum": 0,
+                    "conversationId": "cid-aw-off-hi",
+                    "artifactDirectoryPath": str(art_off_hi),
+                    "lastUserInput": "continue",
+                },
+                cfg=dict(ac.DEFAULT_CONFIG, accountSwitchThreshold="off"),
+                app_data_dir=app_dir,
+                now=now_ts,
+                ls_log_path=log_path,
+            )
+            self.assertEqual(res_hi.get("terminationBehavior"), "terminate")
+            self.assertIn(
+                "Blocked High-Cost Cold Read",
+                res_hi["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"],
+            )
+
+            # accountSwitchThreshold above trigger: 60% context stays below 80% guard -> low, non-blocking
+            _, art_above = create_switch_env(tmp, "cid-aw-above", 307_200, before)
+            res_above = ac.evaluate_pre_hook(
+                {
+                    "invocationNum": 0,
+                    "conversationId": "cid-aw-above",
+                    "artifactDirectoryPath": str(art_above),
+                    "lastUserInput": "continue",
+                },
+                cfg=dict(ac.DEFAULT_CONFIG, accountSwitchThreshold="80%"),
+                app_data_dir=app_dir,
+                now=now_ts,
+                ls_log_path=log_path,
+            )
+            self.assertNotIn("terminationBehavior", res_above)
+            st_above = ac.load_state(art_above / "scratch" / ".auto_compact_state.json")[
+                "cid-aw-above"
+            ]
+            self.assertEqual(st_above["accountSwitchLastTier"], "low")
+
+    def test_manual_compact_clears_stale_account_switch_tier(self) -> None:
+        import datetime
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            app_dir, art_dir = create_mock_env(tmp, "cid-mc-stale", 10_000, 300_000, compactions=1)
+            st_path = art_dir / "scratch" / ".auto_compact_state.json"
+            ac.save_state(
+                st_path,
+                {
+                    "cid-mc-stale": {
+                        "compactionCount": 1,
+                        "accountSwitchLastTier": "high",
+                        "accountSwitchLastAction": "guard_blocked",
+                    }
+                },
+            )
+            res = ac.evaluate_pre_hook(
+                {
+                    "invocationNum": 0,
+                    "conversationId": "cid-mc-stale",
+                    "artifactDirectoryPath": str(art_dir),
+                    "lastUserInput": "/compact next",
+                },
+                cfg=dict(ac.DEFAULT_CONFIG),
+                app_data_dir=app_dir,
+                now=1000.0,
+                ls_log_path=tmp / "missing.log",
+            )
+            self.assertEqual(res, {})
+            st = ac.load_state(st_path)["cid-mc-stale"]
+            self.assertEqual(st["accountSwitchLastTier"], "")
+            self.assertEqual(st["accountSwitchLastAction"], "manual_compact")
+
+            sw_dt = datetime.datetime(2026, 12, 29, 13, 10, 0, 500000)
+            sw_ts = sw_dt.timestamp()
+            log_path = write_switch_log(tmp, sw_dt)
+            _, art_live = create_switch_env(tmp, "cid-mc-live", 300_000, int(sw_ts - 30))
+            self.assertEqual(
+                ac.evaluate_pre_hook(
+                    {
+                        "invocationNum": 0,
+                        "conversationId": "cid-mc-live",
+                        "artifactDirectoryPath": str(art_live),
+                        "lastUserInput": "/compact next",
+                    },
+                    cfg=dict(ac.DEFAULT_CONFIG),
+                    app_data_dir=app_dir,
+                    now=sw_ts + 10.0,
+                    ls_log_path=log_path,
+                ),
+                {},
+            )
+            st_live = ac.load_state(art_live / "scratch" / ".auto_compact_state.json")["cid-mc-live"]
+            self.assertEqual(st_live["accountSwitchHandledTs"], sw_ts)
+            self.assertEqual(st_live["accountSwitchLastAction"], "manual_compact")
+            self.assertEqual(st_live["accountSwitchLastTier"], "")
+            self.assertAlmostEqual(st_live["accountSwitchLastPct"], 58.6, places=1)
+
+    def test_titles_match_rejects_shared_16_char_prefix(self) -> None:
+        self.assertFalse(
+            tw.titles_match("Antigravity MCP Settings UI Handoff", "Antigravity MCP Server Refactor")
+        )
+        self.assertFalse(
+            tw.titles_match("Antigravity MCP Server Refactor", "Antigravity MCP Settings UI Handoff")
+        )
+        self.assertTrue(
+            tw.titles_match(
+                "Antigravity MCP Settings UI Handoff...", "Antigravity MCP Settings UI Handoff"
+            )
+        )
+        self.assertTrue(
+            tw.titles_match("Colab R1 Train - GridJev ...", "Colab R1 Train - GridJev Full Benchmark")
+        )
+        self.assertTrue(tw.titles_match("Long truncated title…", "Long truncated title continued"))
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only clipboard test")
+    def test_windows_clipboard_snapshot_non_text_and_open_retry(self) -> None:
+        fake_user = mock.MagicMock()
+        fake_kernel = mock.MagicMock()
+        with mock.patch.object(tw, "user32", fake_user), mock.patch.object(tw, "kernel32", fake_kernel):
+            # CF_HDROP (15) coexists with CF_UNICODETEXT (13)
+            fake_user.OpenClipboard.return_value = 1
+            fake_user.EnumClipboardFormats.side_effect = [13, 15, 0]
+            self.assertEqual(tw._win_clipboard_snapshot(), ("non_text", None))
+
+            # CF_DIB (8) coexists with CF_UNICODETEXT (13)
+            fake_user.EnumClipboardFormats.reset_mock()
+            fake_user.EnumClipboardFormats.side_effect = [13, 8, 0]
+            self.assertEqual(tw._win_clipboard_snapshot(), ("non_text", None))
+
+            # transient OpenClipboard failure retries cleanly
+            fake_user.OpenClipboard.reset_mock()
+            fake_user.OpenClipboard.side_effect = [0, 0, 1]
+            fake_user.EnumClipboardFormats.reset_mock()
+            fake_user.EnumClipboardFormats.side_effect = [13, 15, 0]
+            with mock.patch.object(tw.time, "sleep") as sleep_mock:
+                self.assertEqual(tw._win_clipboard_snapshot(), ("non_text", None))
+                self.assertEqual(fake_user.OpenClipboard.call_count, 3)
+                self.assertEqual(sleep_mock.call_count, 2)
+
+            # persistent failure -> busy after 5 attempts
+            fake_user.OpenClipboard.reset_mock()
+            fake_user.OpenClipboard.side_effect = [0, 0, 0, 0, 0]
+            with mock.patch.object(tw.time, "sleep"):
+                self.assertEqual(tw._win_clipboard_snapshot(), ("busy", None))
+                self.assertEqual(fake_user.OpenClipboard.call_count, 5)
+
+            # GlobalFree called when GlobalLock fails
+            fake_user.OpenClipboard.side_effect = None
+            fake_user.OpenClipboard.return_value = 1
+            fake_kernel.GlobalAlloc.return_value = 123
+            fake_kernel.GlobalLock.return_value = 0
+            self.assertFalse(tw._win_clipboard_set_text("x"))
+            fake_kernel.GlobalFree.assert_called_once_with(123)
+
+    def test_parse_threshold_and_progress_bar_numeric_safety(self) -> None:
+        self.assertIsNone(ac.parse_threshold(True, 512_000))
+        self.assertIsNone(ac.parse_threshold(False, 512_000))
+        self.assertIsNone(ac.parse_threshold(float("nan"), 512_000))
+        self.assertIsNone(ac.parse_threshold(float("inf"), 512_000))
+        self.assertIsNone(ac.parse_threshold(float("-inf"), 512_000))
+        self.assertIsNone(ac.parse_threshold("nan", 512_000))
+        self.assertIsNone(ac.parse_threshold("inf", 512_000))
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            bar = ac.render_progress_bar(bad)
+            self.assertEqual(len(bar), 10)
+            self.assertTrue(set(bar) <= {"▰", "▱"})
+        self.assertEqual(ac.render_progress_bar(float("nan")), "▱" * 10)
+        self.assertEqual(ac.render_progress_bar(float("inf")), "▰" * 10)
+
+    def test_calls_since_compact_step_index_counting(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            app_dir, _art = create_mock_env(
+                tmp, "cid-200k", uncached=10_000, cached=20_000, ctx_cap=200_000
+            )
+            cdb = app_dir / "conversations" / "cid-200k.db"
+            con = sqlite3.connect(cdb)
+            con.execute("DELETE FROM gen_metadata")
+            con.execute("DELETE FROM steps")
+            for idx, (u, c) in enumerate(
+                [
+                    (10_000, 80_000),
+                    (5_000, 85_000),
+                    (2_000, 88_000),
+                    (10_000, 30_000),
+                    (10_000, 20_000),
+                ]
+            ):
+                con.execute(
+                    "INSERT INTO gen_metadata VALUES (?, ?)",
+                    (idx, build_fake_gen_metadata(u, c, ctx_cap=200_000)),
+                )
+            con.execute("INSERT INTO steps VALUES (?, ?)", (2, ac.COMPACTION_STEP_TYPE))
+            con.commit()
+            con.close()
+            m = ac.read_conversation_metrics(app_dir, "cid-200k")
+            self.assertIsNotNone(m)
+            self.assertEqual(m["callsSinceCompact"], 2)
+            self.assertEqual(m["ctxCap"], 200_000)
+
+            _app_dir2, _ = create_mock_env(
+                tmp, "cid-300k", uncached=10_000, cached=20_000, ctx_cap=512_000
+            )
+            cdb2 = _app_dir2 / "conversations" / "cid-300k.db"
+            con = sqlite3.connect(cdb2)
+            con.execute("DELETE FROM gen_metadata")
+            con.execute("DELETE FROM steps")
+            for idx, (u, c) in [
+                (498, (50_000, 250_000)),
+                (499, (50_000, 250_000)),
+                (501, (25_000, 100_000)),
+                (502, (25_000, 100_000)),
+                (503, (100_000, 25_000)),
+            ]:
+                con.execute(
+                    "INSERT INTO gen_metadata VALUES (?, ?)",
+                    (idx, build_fake_gen_metadata(u, c, ctx_cap=512_000)),
+                )
+            con.execute("INSERT INTO steps VALUES (?, ?)", (10, ac.COMPACTION_STEP_TYPE))
+            con.execute("INSERT INTO steps VALUES (?, ?)", (500, ac.COMPACTION_STEP_TYPE))
+            con.commit()
+            con.close()
+            m2 = ac.read_conversation_metrics(_app_dir2, "cid-300k")
+            self.assertIsNotNone(m2)
+            self.assertEqual(m2["callsSinceCompact"], 3)
+            self.assertEqual(m2["totalInput"], 125_000)
+
+    def test_doctor_read_only_and_account_switch_read_fallback(self) -> None:
+        import datetime
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            now_dt = datetime.datetime.now()
+            sw_dt = now_dt - datetime.timedelta(seconds=60)
+            log_path = write_switch_log(tmp, sw_dt)
+            now_ts = now_dt.timestamp()
+            app_dir = tmp / "diag_app"
+            (app_dir / "brain").mkdir(parents=True)
+            with mock.patch.dict(os.environ, {"AUTO_COMPACT_LS_LOG_PATH": ""}), mock.patch.object(
+                ac, "language_server_log_path", return_value=log_path
+            ), mock.patch.object(Path, "home", return_value=tmp / "empty-home"):
+                report = ac.run_doctor(
+                    workspace_dir=tmp,
+                    plugin_root=ROOT,
+                    user_cfg_file=tmp / "missing-user.json",
+                    app_data_dir=app_dir,
+                    live_probe=False,
+                )
+            self.assertEqual(report["accountSwitchStatus"]["lastSwitchAttempt"], 26)
+            self.assertFalse((app_dir / ".agy_last_account_switch.json").exists())
+
+            # Read error falls back to existing cache
+            cache = tmp / "cache.json"
+            cache.write_text(
+                json.dumps(
+                    {
+                        "timestamp": sw_dt.timestamp(),
+                        "attempt": 11,
+                        "logPath": str(log_path),
+                        "recordedAt": now_ts,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            orig_open = Path.open
+
+            def flaky_open(self, *args, **kwargs):
+                if self == log_path:
+                    raise OSError("read failure")
+                return orig_open(self, *args, **kwargs)
+
+            with mock.patch.object(Path, "open", flaky_open):
+                got = ac.detect_latest_account_switch(
+                    log_path=log_path, now=now_ts + 5.0, cache_path=cache
+                )
+            self.assertIsNotNone(got)
+            self.assertTrue(got.get("fromCache"))
+            self.assertEqual(got["attempt"], 11)
+
+            # Unparseable timestamp (dt is None) also falls back to cache
+            bad_log = tmp / "bad.log"
+            bad_log.write_text(
+                "I9999 99:99:99.000000 1 login_session.go:431] [auth-login] attempt=3 done\n",
+                encoding="utf-8",
+            )
+            got_dt_none = ac.detect_latest_account_switch(
+                log_path=bad_log, now=now_ts + 5.0, cache_path=cache
+            )
+            self.assertIsNotNone(got_dt_none)
+            self.assertTrue(got_dt_none.get("fromCache"))
+            self.assertEqual(got_dt_none["attempt"], 11)
+
+            # write_cache skips redundant write when timestamp+attempt already match
+            cache2 = tmp / "cache2.json"
+            first = ac.detect_latest_account_switch(
+                log_path=log_path, now=now_ts, cache_path=cache2
+            )
+            self.assertEqual(first["attempt"], 26)
+            raw = json.loads(cache2.read_text(encoding="utf-8"))
+            raw["recordedAt"] = 111.0
+            cache2.write_text(json.dumps(raw), encoding="utf-8")
+            second = ac.detect_latest_account_switch(
+                log_path=log_path, now=now_ts + 30.0, cache_path=cache2
+            )
+            self.assertEqual(second["attempt"], 26)
+            raw_after = json.loads(cache2.read_text(encoding="utf-8"))
+            self.assertEqual(raw_after["recordedAt"], 111.0)
+
+    def test_account_switch_state_failure_fails_open_and_claim_oserror_fails_open(self) -> None:
+        import datetime
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            sw_dt = datetime.datetime(2026, 12, 29, 13, 20, 0, 500000)
+            sw_ts = sw_dt.timestamp()
+            log_path = write_switch_log(tmp, sw_dt)
+            app_dir, art_dir = create_switch_env(tmp, "cid-failopen", 300_000, int(sw_ts - 30))
+            with mock.patch.object(ac, "save_state", side_effect=OSError("disk full")):
+                res = ac.evaluate_pre_hook(
+                    {
+                        "invocationNum": 0,
+                        "conversationId": "cid-failopen",
+                        "artifactDirectoryPath": str(art_dir),
+                        "lastUserInput": "continue",
+                    },
+                    cfg=dict(ac.DEFAULT_CONFIG),
+                    app_data_dir=app_dir,
+                    now=sw_ts + 10.0,
+                    ls_log_path=log_path,
+                )
+            self.assertEqual(res, {})
+            self.assertNotIn("terminationBehavior", res)
+
+            st_path = art_dir / "scratch" / ".auto_compact_state.json"
+            with mock.patch.object(ac.os, "open", side_effect=PermissionError("denied")):
+                self.assertTrue(
+                    ac._try_claim_account_switch(
+                        st_path, "cid-failopen", sw_ts, "auto-compact", {}, sw_ts + 10.0
+                    )
+                )
+
+            # Advise mode with noticeStyle off + no toast emits nothing -> must not claim sibling lock
+            _, art_silent = create_switch_env(tmp, "cid-adv-silent", 300_000, int(sw_ts - 30))
+            res_silent = ac.evaluate_pre_hook(
+                {
+                    "invocationNum": 0,
+                    "conversationId": "cid-adv-silent",
+                    "artifactDirectoryPath": str(art_silent),
+                    "lastUserInput": "continue",
+                },
+                cfg=dict(
+                    ac.DEFAULT_CONFIG,
+                    accountSwitchGuard="advise",
+                    noticeStyle="off",
+                    desktopToast=False,
+                ),
+                app_data_dir=app_dir,
+                now=sw_ts + 10.0,
+                ls_log_path=log_path,
+            )
+            self.assertEqual(res_silent, {})
+            st_silent = art_silent / "scratch" / ".auto_compact_state.json"
+            self.assertFalse(ac._account_switch_claim_path(st_silent, "cid-adv-silent", sw_ts).exists())
+
+    def test_thresholds_by_model_deep_merge_tombstones_and_env_precedence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            plugin_root = tmp / "plugin"
+            plugin_root.mkdir()
+            (plugin_root / "config.json").write_text(
+                json.dumps(
+                    {
+                        "thresholdsByModel": {
+                            "gemini": {"trigger": "30%", "cooldownSeconds": 300},
+                            "claude": {"trigger": "40%", "cooldownSeconds": 600},
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ws = tmp / "ws"
+            (ws / ".agents").mkdir(parents=True)
+            (ws / ".agents" / "auto-compact.json").write_text(
+                json.dumps({"thresholdsByModel": {"claude": {"trigger": "45%"}, "gemini": None}}),
+                encoding="utf-8",
+            )
+            ufile = tmp / "user.json"
+            ufile.write_text(
+                json.dumps({"thresholdsByModel": {"claude": {"waitForFocusSeconds": 60}}}),
+                encoding="utf-8",
+            )
+            cfg, _sources = ac._load_config_with_sources(
+                plugin_root=plugin_root, workspace_dir=ws, user_cfg_file=ufile
+            )
+            tbm = cfg["thresholdsByModel"]
+            self.assertNotIn("gemini", tbm)
+            self.assertEqual(tbm["claude"]["trigger"], "45%")
+            self.assertEqual(tbm["claude"]["cooldownSeconds"], 600)
+            self.assertEqual(tbm["claude"]["waitForFocusSeconds"], 60)
+
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "AUTO_COMPACT_TRIGGER_PCT": "33%",
+                    "AUTO_COMPACT_TRIGGER": "66%",
+                    "AUTO_COMPACT_RESET_BELOW_PCT": "11%",
+                    "AUTO_COMPACT_RESET_BELOW": "22%",
+                    "AUTO_COMPACT_COOLDOWN_SEC": "   ",
+                },
+            ):
+                env_cfg = ac.load_config(
+                    plugin_root=plugin_root, workspace_dir=ws, user_cfg_file=ufile
+                )
+            self.assertEqual(env_cfg["trigger"], "66%")
+            self.assertEqual(env_cfg["resetBelow"], "22%")
+            self.assertEqual(env_cfg["cooldownSeconds"], 900)
+
+    def test_stop_hook_handoff_limit_clears_and_early_return_persists_reset(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "7777aaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+            app_dir, art_dir = create_mock_env(tmp, cid, 10_000, 280_000, compactions=4, gen_idx=5)
+            st_path = art_dir / "scratch" / ".auto_compact_state.json"
+            stop_payload = {
+                "conversationId": cid,
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "continuationActive": False,
+                "artifactDirectoryPath": str(art_dir),
+                "lastUserInput": "Continue work",
+            }
+            launched: list[dict] = []
+            ac.save_state(
+                st_path,
+                {cid: {"compactionCount": 4, "handoffLimitReached": True, "handoffNotified": True}},
+            )
+            ac.evaluate_stop_hook(
+                stop_payload,
+                cfg=dict(ac.DEFAULT_CONFIG, maxAutoCompactions=5, minCallsSinceCompact=0),
+                app_data_dir=app_dir,
+                now=1000.0,
+                launcher=launched.append,
+            )
+            st = ac.load_state(st_path)[cid]
+            self.assertFalse(st["handoffLimitReached"])
+            self.assertFalse(st.get("handoffNotified", False))
+
+            ac.save_state(
+                st_path,
+                {cid: {"compactionCount": 4, "handoffLimitReached": True, "handoffNotified": True}},
+            )
+            ac.evaluate_stop_hook(
+                stop_payload,
+                cfg=dict(ac.DEFAULT_CONFIG, maxAutoCompactions=0, minCallsSinceCompact=0),
+                app_data_dir=app_dir,
+                now=1100.0,
+                launcher=launched.append,
+            )
+            st0 = ac.load_state(st_path)[cid]
+            self.assertFalse(st0["handoffLimitReached"])
+
+            cid2 = "8888aaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+            app_dir2, art_dir2 = create_mock_env(tmp, cid2, 10_000, 280_000, compactions=1)
+            st2 = art_dir2 / "scratch" / ".auto_compact_state.json"
+            ac.save_state(
+                st2,
+                {
+                    cid2: {
+                        "compactionCount": 0,
+                        "triggeredInCycle": True,
+                        "pendingSkipNotice": {"skipReason": "different_tab", "recordedAt": 900},
+                        "lastOutcome": "different_tab",
+                        "lastOutcomeAt": 950,
+                        "queuedAt": 900,
+                    }
+                },
+            )
+            payload2 = {
+                "conversationId": cid2,
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "continuationActive": False,
+                "artifactDirectoryPath": str(art_dir2),
+                "lastUserInput": "Continue work",
+            }
+            cfg2 = dict(ac.DEFAULT_CONFIG, minCallsSinceCompact=10, cooldownSeconds=0)
+            ac.evaluate_stop_hook(
+                payload2,
+                cfg=cfg2,
+                app_data_dir=app_dir2,
+                now=5000.0,
+                launcher=launched.append,
+            )
+            st_after = ac.load_state(st2)[cid2]
+            self.assertEqual(st_after["compactionCount"], 1)
+            self.assertFalse(st_after["triggeredInCycle"])
+            self.assertIsNone(st_after["pendingSkipNotice"])
+            self.assertEqual(st_after["lastOutcome"], "")
+            self.assertEqual(st_after["queuedAt"], 0)
+
+            with mock.patch.object(ac, "save_state", wraps=ac.save_state) as save_mock:
+                ac.evaluate_stop_hook(
+                    payload2,
+                    cfg=dict(cfg2, trigger="90%"),
+                    app_data_dir=app_dir2,
+                    now=6000.0,
+                    launcher=launched.append,
+                )
+            self.assertEqual(save_mock.call_count, 0)
+
+    def test_queue_watcher_rechecks_queue_after_release_race(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid_a = "aaaa3333-3333-3333-3333-333333333333"
+            cid_b = "bbbb4444-4444-4444-4444-444444444444"
+            app_dir, art_a = create_mock_env(
+                tmp, cid_a, 10_000, 290_000, title="Tab A", gen_idx=5
+            )
+            _, art_b = create_mock_env(
+                tmp, cid_b, 10_000, 290_000, title="Tab A", gen_idx=5
+            )
+            qpath = ac.queue_file_path(app_dir)
+            bg_lock = ac.bg_watcher_lock_path(qpath)
+            job_a = {
+                "conversationId": cid_a,
+                "appDataDir": str(app_dir),
+                "statePath": str(art_a / "scratch" / ".auto_compact_state.json"),
+                "expectedTitle": "Tab A",
+                "expectedGenIdx": 5,
+                "expectedCompactions": 0,
+                "cfg": {"settleDelaySeconds": 0.0, "focusPollSeconds": 2.0},
+            }
+            job_b = dict(
+                job_a,
+                conversationId=cid_b,
+                statePath=str(art_b / "scratch" / ".auto_compact_state.json"),
+            )
+            ac.enqueue_background_job(qpath, job_a, expires_at=1e12, now=0.0)
+            orig_release = tw.release_worker_lock
+            released_once = [False]
+
+            def release_then_enqueue(lock_path: Path) -> None:
+                orig_release(lock_path)
+                if not released_once[0]:
+                    released_once[0] = True
+                    ac.enqueue_background_job(qpath, job_b, expires_at=1e12, now=0.0)
+
+            with mock.patch.object(tw, "release_worker_lock", release_then_enqueue):
+                outcomes = tw.run_queue_watcher(
+                    qpath,
+                    bg_lock,
+                    clock=lambda: 100.0,
+                    now_wall=lambda: 100.0,
+                    sleeper=lambda _dt: None,
+                    foreground_probe=lambda: ("antigravity.exe", "Tab A - Antigravity"),
+                    gate_runner=lambda _j: (True, "triggered"),
+                    lock_enabled=True,
+                    pid_checker=lambda _pid: True,
+                )
+            self.assertEqual(outcomes, {cid_a: "triggered", cid_b: "triggered"})
+            self.assertEqual(ac.load_queue(qpath), {})
+            self.assertFalse(bg_lock.exists())
+
+    def test_rmw_lock_stale_cleanup_and_queue_update(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            qpath = tmp / ".auto_compact_queue.json"
+            lock_path = qpath.with_name(qpath.name + ".lock")
+            lock_path.write_text(
+                json.dumps({"pid": 999999, "startedAt": time.time() - 20.0}),
+                encoding="utf-8",
+            )
+            ac.enqueue_background_job(
+                qpath,
+                {"conversationId": "cid-lock", "expectedTitle": "Lock test"},
+                expires_at=time.time() + 600.0,
+                now=1000.0,
+            )
+            self.assertFalse(lock_path.exists())
+            self.assertIn("cid-lock", ac.load_queue(qpath))
+            self.assertTrue(ac.remove_from_queue(qpath, "cid-lock"))
+            self.assertNotIn("cid-lock", ac.load_queue(qpath))
+            self.assertFalse(lock_path.exists())
+
+    def test_macos_probe_single_call_and_paste_injection(self) -> None:
+        with mock.patch.object(tw.sys, "platform", "darwin"), mock.patch.object(
+            tw,
+            "_mac_run_osascript",
+            return_value=(0, "Antigravity\nMy Chat - Antigravity"),
+        ) as osa:
+            self.assertEqual(tw._probe_foreground(), ("antigravity", "My Chat - Antigravity"))
+            self.assertEqual(osa.call_count, 1)
+            script = osa.call_args.args[0]
+            self.assertIn("frontmost", script)
+            self.assertIn("front window", script)
+
+        scripts: list[str] = []
+
+        def fake_osa(script: str):
+            scripts.append(script)
+            if script == "clipboard info":
+                return 0, "«class utf8», 12, Unicode text, 24"
+            return 0, ""
+
+        copied: list[str] = []
+        with mock.patch.object(tw, "_mac_run_osascript", side_effect=fake_osa), mock.patch.object(
+            tw, "_mac_pbpaste", return_value=(0, "old clipboard")
+        ), mock.patch.object(
+            tw,
+            "_mac_pbcopy",
+            side_effect=lambda text: copied.append(text) or True,
+        ):
+            ok, reason = tw._mac_inject_command_text("/compact ", focus_composer=False)
+        self.assertTrue(ok)
+        self.assertEqual(reason, "triggered")
+        self.assertEqual(copied, ["/compact ", "old clipboard"])
+        paste_scripts = [s for s in scripts if "keystroke" in s]
+        self.assertEqual(len(paste_scripts), 1)
+        self.assertIn('keystroke "v" using command down', paste_scripts[0])
+        self.assertNotIn("/compact", paste_scripts[0])
 
     def test_cli_fail_open_on_malformed_stdin(self) -> None:
         for mode, expected in (("stop", {"decision": "allow"}), ("pre", {})):

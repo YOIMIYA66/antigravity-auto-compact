@@ -53,9 +53,9 @@ Google Antigravity Desktop's built-in auto-compaction only fires near **`~495k�
 
 ---
 
-## Visual Settings Panel (MCP App) — v1.5.0
+## Visual Settings Panel (MCP App) — v1.5.1
 
-Auto-Compact v1.5.0 ships a zero-external-dependency **Antigravity MCP App** visual settings panel. Open it from:
+Auto-Compact v1.5.1 ships a zero-external-dependency **Antigravity MCP App** visual settings panel. Open it from:
 1. **Left Sidebar → Plugins** (full-page `global` entrypoint),
 2. **Side Panel `+` menu → Overview → Plugins** (`aux_pane` entrypoint), or
 3. The plugin detail page's **Suggested Prompts** chip (**Open Auto-Compact visual settings panel**).
@@ -88,8 +88,13 @@ Live `cacheHitPct` and switch telemetry (`guard_blocked`, `advised`, `deduped_by
 
 ---
 
-## What's New in v1.3.0
+## What's New in v1.5.1
 
+- **Hook Hot-Path Speedup & Reliability Hardening**:
+  - Lazy-loaded heavy stdlib modules on hook entry (`PreInvocation` non-zero steps skip unused imports), deferred `conversation_summaries.db` opens until needed, skipped no-op disk writes, and made `--doctor` strictly read-only.
+  - Hardened safety gates & concurrency: removed Gate 3 16-char prefix false-positive cross-tab matching, protected Windows multi-format clipboards (`CF_HDROP`/`CF_DIB`) with `OpenClipboard` restore retries and UTF-16-LE typing, switched macOS command injection to IME-safe clipboard paste, fixed background watcher exit-vs-enqueue race with ownership-checked file locks, gated low-context account-switch `handoff` blocks, and improved `callsSinceCompact` accuracy on 200K models and multi-compaction baselines.
+- **Settings Panel & MCP Server Polish**:
+  - Eliminated duplicate boot probes (`250ms` `tool-result` grace timer), fixed dark-mode contrast & host theme token tracking, added ruler pin collision staggering & `Handoff Limit` preview tier, persisted deletion of inherited `thresholdsByModel` rules via `null` tombstones, cleaned legacy config keys on save, and added CI inline JS syntax checks.
 - **Persistent Multi-Conversation Background Queue (`backgroundQueue: true`, `backgroundWaitSeconds: 1800`)**: Instead of timing out after 180s when you work across multiple tabs, a single shared background watcher (heartbeat-refreshed atomic lockfile) monitors all queued conversations for up to 30 minutes (configurable up to `86400s`, per-model overridable). Switching to Tab B compacts B while keeping A queued; switching back to Tab A later compacts A; once empty, the watcher exits cleanly. Any manual `/compact` or new prompt immediately prunes that conversation from the queue. Set `backgroundQueue: false` anytime for v1.2 single-job mode.
 - **Customizable Notice Styles (`noticeStyle`: `card` | `compact` | `detailed` | `off`)**:
   - `card` *(default)*: 2-line native GitHub Alert Callout (`> [!NOTE]` / `> [!IMPORTANT]`) with a 10-segment progress bar (`▰▰▰▰▰▰▱▱▱▱`) that renders natively with colored borders and badges in Antigravity chat.

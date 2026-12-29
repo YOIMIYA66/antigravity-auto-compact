@@ -24,10 +24,14 @@ function works(candidate) {
   try {
     const res = spawnSync(
       candidate.cmd,
-      [...candidate.prefix, "-c", "import sys; print(sys.version_info[0])"],
+      [
+        ...candidate.prefix,
+        "-c",
+        "import sys; print(1 if sys.version_info >= (3, 9) else 0)",
+      ],
       { encoding: "utf8", timeout: 4000, windowsHide: true }
     );
-    return !res.error && res.status === 0 && String(res.stdout || "").trim() === "3";
+    return !res.error && res.status === 0 && String(res.stdout || "").trim() === "1";
   } catch {
     return false;
   }
@@ -35,15 +39,23 @@ function works(candidate) {
 
 const chosen = candidates.find(works);
 if (!chosen) {
+  const tried = candidates.map((c) => [c.cmd, ...c.prefix].join(" ")).join(", ");
   process.stderr.write(
-    "[auto-compact] No working Python 3 interpreter found. Install Python 3 or set AUTO_COMPACT_PYTHON.\n"
+    `[auto-compact] No working Python >= 3.9 interpreter found. Tried: ${tried}. Install Python 3.9+ or set AUTO_COMPACT_PYTHON.\n`
   );
   process.exit(1);
 }
 
+const childEnv = {
+  ...process.env,
+  PYTHONUTF8: "1",
+  PYTHONIOENCODING: "utf-8",
+};
+
 const child = spawn(chosen.cmd, [...chosen.prefix, "-u", scriptPath], {
   stdio: "inherit",
   windowsHide: true,
+  env: childEnv,
 });
 
 for (const sig of ["SIGINT", "SIGTERM"]) {
@@ -61,6 +73,6 @@ child.on("error", (err) => {
   process.exit(1);
 });
 
-child.on("exit", (code) => {
-  process.exit(code ?? 1);
+child.on("exit", (code, signal) => {
+  process.exit(code ?? (signal ? 0 : 1));
 });
