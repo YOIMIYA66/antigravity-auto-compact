@@ -1,263 +1,820 @@
 <!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en">
 <head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Auto-Compact Settings</title>
 <style>
-:root{
+:root {
+  color-scheme: light dark;
+  --fb-bg: #f7f8fa;
+  --fb-surface: #ffffff;
+  --fb-surface-2: #eff2f6;
+  --fb-text: #151c24;
+  --fb-muted: #5a6675;
+  --fb-subtle: #7c8796;
+  --fb-border: #dce2ea;
+  --fb-border-soft: #e8edf3;
+
+  --bg: var(--color-background-primary, var(--fb-bg));
+  --surface: var(--color-background-secondary, var(--fb-surface));
+  --surface-2: var(--color-background-tertiary, var(--fb-surface-2));
+  --text: var(--color-text-primary, var(--fb-text));
+  --muted: var(--color-text-secondary, var(--fb-muted));
+  --subtle: var(--color-text-tertiary, var(--fb-subtle));
+  --border: var(--color-border-primary, var(--fb-border));
+  --border-soft: var(--color-border-secondary, var(--fb-border-soft));
+
+  --brand: #4f46e5;
+  --brand-2: #0284c7;
+  --brand-fg: #ffffff;
+  --brand-soft: color-mix(in srgb, var(--brand) 12%, transparent);
+  --brand-border: color-mix(in srgb, var(--brand) 32%, transparent);
+
+  --ok: var(--color-text-success, #059669);
+  --ok-soft: color-mix(in srgb, var(--ok) 13%, transparent);
+  --warn: var(--color-text-warning, #b45309);
+  --warn-soft: color-mix(in srgb, var(--warn) 13%, transparent);
+  --danger: var(--color-text-danger, #dc2626);
+  --danger-soft: color-mix(in srgb, var(--danger) 12%, transparent);
+  --info: var(--color-text-info, #2563eb);
+  --info-soft: color-mix(in srgb, var(--info) 12%, transparent);
+
+  --radius: 10px;
+  --radius-sm: 7px;
+  --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", Roboto, sans-serif);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+
+  accent-color: var(--brand);
+  scrollbar-color: color-mix(in srgb, var(--muted) 45%, transparent) transparent;
+}
+html[data-theme="light"] {
   color-scheme: light;
-  --ac-bg: var(--color-background-primary, #ffffff);
-  --ac-panel: var(--color-background-secondary, #f7f8fa);
-  --ac-panel-2: var(--color-background-tertiary, #eef0f4);
-  --ac-text: var(--color-text-primary, #111827);
-  --ac-muted: var(--color-text-secondary, #5b6472);
-  --ac-border: var(--color-border-secondary, var(--color-border-tertiary, #e3e6ec));
-  --ac-accent: var(--color-ring-primary, #6366f1);
-  --ac-accent-soft: rgba(99,102,241,.12);
-  --ac-ok: #059669;
-  --ac-ok-soft: rgba(5,150,105,.12);
-  --ac-warn: #b45309;
-  --ac-warn-soft: rgba(180,83,9,.12);
-  --ac-danger: #dc2626;
-  --ac-danger-soft: rgba(220,38,38,.1);
-  --ac-radius: 12px;
-  --ac-font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif);
-  --ac-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
-[data-theme="dark"]{
+html[data-theme="dark"] {
   color-scheme: dark;
-  --ac-bg: var(--color-background-primary, #0f1115);
-  --ac-panel: var(--color-background-secondary, #161920);
-  --ac-panel-2: var(--color-background-tertiary, #1e222b);
-  --ac-text: var(--color-text-primary, #e8ebf0);
-  --ac-muted: var(--color-text-secondary, #9aa3b2);
-  --ac-border: var(--color-border-secondary, var(--color-border-tertiary, #2a2f3a));
-  --ac-accent: var(--color-ring-primary, #818cf8);
-  --ac-accent-soft: rgba(129,140,248,.16);
-  --ac-ok: #34d399;
-  --ac-ok-soft: rgba(52,211,153,.14);
-  --ac-warn: #fbbf24;
-  --ac-warn-soft: rgba(251,191,36,.14);
-  --ac-danger: #f87171;
-  --ac-danger-soft: rgba(248,113,113,.14);
+  --fb-bg: #0f1318;
+  --fb-surface: #161b22;
+  --fb-surface-2: #1e252f;
+  --fb-text: #e7edf5;
+  --fb-muted: #98a6b8;
+  --fb-subtle: #6f7e91;
+  --fb-border: #2b3442;
+  --fb-border-soft: #212935;
+  --brand: #818cf8;
+  --brand-2: #38bdf8;
+  --brand-fg: #0f102b;
+  --ok: var(--color-text-success, #34d399);
+  --warn: var(--color-text-warning, #fbbf24);
+  --danger: var(--color-text-danger, #f87171);
+  --info: var(--color-text-info, #60a5fa);
 }
-*{box-sizing:border-box}
-html,body{margin:0;padding:0;background:var(--ac-bg);color:var(--ac-text);font-family:var(--ac-font);font-size:13.5px;line-height:1.45}
-body{overflow-x:hidden}
-.app{max-width:980px;margin:0 auto;padding:10px 14px 104px}
-.hidden{display:none !important}
-code{font-family:var(--ac-mono);font-size:12px}
-.topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 4px 12px;margin-bottom:10px;background:var(--ac-bg);border-bottom:1px solid var(--ac-border)}
-.brand{display:flex;align-items:center;gap:10px;min-width:0}
-.brand-mark{width:34px;height:34px;flex:0 0 auto;display:block}
-.brand-text{min-width:0}
-.brand-title-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.brand-title-row h1{margin:0;font-size:17px;font-weight:650;letter-spacing:-0.01em}
-.brand-sub{font-size:11.5px;color:var(--ac-muted);margin-top:1px}
-.badge{display:inline-flex;align-items:center;font-family:var(--ac-mono);font-size:11px;font-weight:600;padding:2px 7px;border-radius:999px;background:var(--ac-accent-soft);color:var(--ac-accent);border:1px solid color-mix(in srgb, var(--ac-accent) 26%, transparent)}
-.topbar-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.lang-toggle{display:inline-flex;border:1px solid var(--ac-border);border-radius:8px;overflow:hidden;background:var(--ac-panel)}
-.lang-btn{border:0;background:transparent;color:var(--ac-muted);font:inherit;font-size:11.5px;font-weight:600;padding:4px 9px;cursor:pointer}
-.lang-btn.active{background:var(--ac-accent);color:#fff}
-.banner{margin:0 0 12px;padding:9px 12px;border-radius:10px;border:1px solid color-mix(in srgb, var(--ac-warn) 40%, transparent);background:var(--ac-warn-soft);color:var(--ac-warn);font-size:12.5px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-.banner code{background:var(--ac-panel);color:var(--ac-text);padding:1px 5px;border-radius:5px}
-.card{background:var(--ac-panel);border:1px solid var(--ac-border);border-radius:var(--ac-radius);margin-bottom:12px;overflow:hidden}
-.card-head{padding:13px 15px 0}
-.card-head h2{margin:0;font-size:14.5px;font-weight:650;letter-spacing:-0.005em}
-.card-head p{margin:3px 0 0;font-size:12px;color:var(--ac-muted)}
-.card-body{padding:11px 15px 14px}
-.row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px solid var(--ac-border)}
-.row:first-child{border-top:0;padding-top:2px}
-.row-text{min-width:0;flex:1 1 auto}
-.row-label{font-weight:600;font-size:13px}
-.row-hint{font-size:11.5px;color:var(--ac-muted);margin-top:2px}
-.row-controls{display:flex;align-items:center;gap:8px;flex:0 0 auto}
-.switch{position:relative;width:40px;height:23px;border-radius:999px;border:1px solid var(--ac-border);background:var(--ac-panel-2);cursor:pointer;padding:0;flex:0 0 auto;transition:background .15s ease,border-color .15s ease}
-.switch .knob{position:absolute;top:2px;left:2px;width:17px;height:17px;border-radius:50%;background:var(--ac-bg);border:1px solid var(--ac-border);box-shadow:0 1px 2px rgba(0,0,0,.18);transition:transform .15s ease,background .15s ease}
-.switch.on{background:var(--ac-accent);border-color:var(--ac-accent)}
-.switch.on .knob{transform:translateX(17px);background:#fff;border-color:#fff}
-.switch:focus-visible,.btn:focus-visible,input:focus-visible,select:focus-visible,.style-card:focus-visible{outline:2px solid var(--ac-accent);outline-offset:2px}
-.group-label{font-weight:600;font-size:13px;margin:12px 0 7px;display:flex;flex-wrap:wrap;align-items:baseline;gap:6px}
-.group-hint{font-weight:400;font-size:11.5px;color:var(--ac-muted);display:block}
-.style-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
-.style-card{display:flex;flex-direction:column;align-items:flex-start;gap:3px;text-align:left;padding:9px 10px;border-radius:10px;border:1px solid var(--ac-border);background:var(--ac-bg);color:var(--ac-text);font:inherit;cursor:pointer;transition:border-color .12s ease,box-shadow .12s ease}
-.style-card:hover{border-color:color-mix(in srgb, var(--ac-accent) 55%, var(--ac-border))}
-.style-card.selected{border-color:var(--ac-accent);box-shadow:0 0 0 2px var(--ac-accent-soft);background:var(--ac-accent-soft)}
-.style-name{font-weight:650;font-size:12.5px}
-.style-desc{font-size:10.5px;color:var(--ac-muted);line-height:1.35}
-.preview-wrap{margin:10px 0 4px;border:1px solid var(--ac-border);border-radius:10px;background:var(--ac-bg);overflow:hidden}
-.preview-head{display:flex;align-items:center;justify-content:space-between;padding:6px 10px;font-size:11.5px;font-weight:600;color:var(--ac-muted);border-bottom:1px solid var(--ac-border);background:var(--ac-panel-2)}
-.preview-tag{font-family:var(--ac-mono);font-size:10.5px}
-.preview-box{padding:11px 12px;min-height:46px;display:flex;align-items:center}
-.preview-card{border-left:4px solid var(--ac-accent)}
-.preview-compact{border-left:4px solid var(--ac-accent)}
-.preview-detailed{border-left:4px solid var(--ac-ok)}
-.preview-rendered{width:100%;display:flex;flex-direction:column;gap:4px;font-size:12.5px;line-height:1.5;color:var(--ac-text)}
-.preview-badge{display:inline-flex;align-items:center;font-size:10.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--ac-accent)}
-.preview-line{margin:0;word-break:break-word}
-.preview-line strong{font-weight:650}
-.preview-line code{font-family:var(--ac-mono);font-size:11.5px;background:var(--ac-panel-2);padding:1px 5px;border-radius:4px}
-.preview-empty{font-size:12px;color:var(--ac-muted);font-style:italic}
-.grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px;margin-top:10px}
-.grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 12px;margin-top:10px}
-.field{display:flex;flex-direction:column;gap:4px;min-width:0}
-.field-label{font-size:12px;font-weight:600;color:var(--ac-text)}
-.field-hint{font-size:11px;color:var(--ac-muted);line-height:1.35}
-.input-wrap{display:flex;align-items:center;gap:6px}
-input[type="number"],input[type="text"],select{width:100%;min-width:0;padding:6px 8px;border-radius:8px;border:1px solid var(--ac-border);background:var(--ac-bg);color:var(--ac-text);font:inherit;font-size:12.5px}
-input[type="number"]{font-variant-numeric:tabular-nums}
-.suffix{font-size:11px;color:var(--ac-muted);flex:0 0 auto}
-.token-badge{font-family:var(--ac-mono);font-size:11px;color:var(--ac-accent);background:var(--ac-accent-soft);border-radius:6px;padding:2px 6px;align-self:flex-start}
-.token-badge.badge-off{color:var(--ac-muted);background:var(--ac-panel-2)}
-.preset-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px}
-.preset{border:1px solid var(--ac-border);background:var(--ac-bg);color:var(--ac-text);border-radius:8px;font:inherit;font-size:12px;font-weight:600;padding:5px 10px;cursor:pointer}
-.preset.selected{border-color:var(--ac-accent);background:var(--ac-accent-soft);color:var(--ac-accent)}
-.custom-wait{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--ac-muted);margin-left:4px}
-.custom-wait input{width:96px}
-.queue-panel{margin-top:12px;border:1px solid var(--ac-border);border-radius:10px;background:var(--ac-bg);overflow:hidden}
-.queue-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;border-bottom:1px solid var(--ac-border);background:var(--ac-panel-2)}
-.panel-title{font-size:12px;font-weight:650}
-.queue-count{font-size:11.5px;color:var(--ac-muted);margin-right:auto}
-.queue-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 10px;border-top:1px solid var(--ac-border)}
-.queue-item:first-of-type{border-top:0}
-.queue-main{min-width:0}
-.queue-title{font-weight:600;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:520px}
-.queue-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--ac-muted);margin-top:3px}
-.empty{padding:12px 10px;font-size:12px;color:var(--ac-muted)}
-.pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid transparent;white-space:nowrap}
-.pill-ok{background:var(--ac-ok-soft);color:var(--ac-ok);border-color:color-mix(in srgb, var(--ac-ok) 30%, transparent)}
-.pill-muted{background:var(--ac-panel-2);color:var(--ac-muted);border-color:var(--ac-border)}
-.pill-info{background:var(--ac-accent-soft);color:var(--ac-accent);border-color:color-mix(in srgb, var(--ac-accent) 26%, transparent)}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:8px;border:1px solid var(--ac-border);font:inherit;font-size:12.5px;font-weight:600;padding:6px 11px;cursor:pointer;background:var(--ac-bg);color:var(--ac-text);white-space:nowrap}
-.btn:disabled{opacity:.42;cursor:not-allowed}
-.btn-small{padding:4px 9px;font-size:11.5px}
-.btn-primary{background:var(--ac-accent);border-color:var(--ac-accent);color:#fff}
-.btn-secondary{background:var(--ac-panel-2)}
-.btn-ghost{background:transparent}
-.btn-danger-text{color:var(--ac-danger)}
-.btn-danger-ghost{background:transparent;color:var(--ac-danger);border-color:color-mix(in srgb, var(--ac-danger) 32%, var(--ac-border))}
-.btn-danger-text.armed{background:var(--ac-danger);color:#fff;border-color:var(--ac-danger)}
-.models-list{display:flex;flex-direction:column;gap:10px;margin-bottom:10px}
-.model-row{border:1px solid var(--ac-border);border-radius:10px;background:var(--ac-bg);padding:10px}
-.model-head{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;margin-bottom:8px}
-.model-pattern-wrap{display:flex;flex-direction:column;gap:3px;flex:1 1 auto;max-width:320px}
-.model-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 10px}
-.model-field{display:flex;flex-direction:column;gap:3px;min-width:0}
-.mono-input{font-family:var(--ac-mono)}
-.diag-block{padding:9px 0;border-top:1px solid var(--ac-border)}
-.diag-block:first-child{border-top:0;padding-top:2px}
-.block-title{font-size:12px;font-weight:650;margin-bottom:6px}
-.diag-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:3px 0;font-size:12px}
-.diag-row>span:first-child{color:var(--ac-muted);flex:0 0 auto}
-.diag-row code,.layer-val{min-width:0;overflow-wrap:anywhere;text-align:right}
-.layer-val{font-size:11.5px;color:var(--ac-text);display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
-.recent-item{padding:6px 0}
-.recent-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;margin-bottom:4px}
-.recent-meta{color:var(--ac-muted);font-size:11px}
-.mini-bar{height:6px;border-radius:999px;background:var(--ac-panel-2);overflow:hidden}
-.mini-fill{height:100%;border-radius:999px;background:var(--ac-accent)}
-.footer{position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(--ac-bg);border-top:1px solid var(--ac-border)}
-.footer-inner{max-width:980px;margin:0 auto;padding:9px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-.footer-status{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:12px;min-width:0}
-.dirty-dot{width:8px;height:8px;border-radius:50%;background:var(--ac-ok);flex:0 0 auto}
-.dirty-dot.dirty{background:var(--ac-warn)}
-.footer-actions{display:flex;align-items:center;gap:7px}
-.save-status{font-size:11.5px;color:var(--ac-muted);overflow-wrap:anywhere}
-.save-status.status-ok{color:var(--ac-ok)}
-.save-status.status-err{color:var(--ac-danger)}
-.save-status.status-warn{color:var(--ac-warn)}
-.save-status.status-info{color:var(--ac-muted)}
-.loading{padding:26px 12px;text-align:center;color:var(--ac-muted);font-size:12.5px}
-@media (max-width:720px){
-  .style-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .grid-3{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .model-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) {
+    --fb-bg: #0f1318;
+    --fb-surface: #161b22;
+    --fb-surface-2: #1e252f;
+    --fb-text: #e7edf5;
+    --fb-muted: #98a6b8;
+    --fb-subtle: #6f7e91;
+    --fb-border: #2b3442;
+    --fb-border-soft: #212935;
+    --brand: #818cf8;
+    --brand-2: #38bdf8;
+    --brand-fg: #0f102b;
+    --ok: var(--color-text-success, #34d399);
+    --warn: var(--color-text-warning, #fbbf24);
+    --danger: var(--color-text-danger, #f87171);
+    --info: var(--color-text-info, #60a5fa);
+  }
 }
-@media (max-width:460px){
-  .app{padding:8px 10px 112px}
-  .card-head,.card-body{padding-left:11px;padding-right:11px}
-  .grid-2,.grid-3,.model-grid{grid-template-columns:minmax(0,1fr)}
-  .style-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .topbar-actions{gap:5px}
-  .footer-inner{padding:8px 10px}
-  .queue-title{max-width:200px}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; min-height: 100%; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 13.5px;
+  line-height: 1.5;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+code, .mono { font-family: var(--mono); font-size: 0.9em; }
+.num { font-variant-numeric: tabular-nums; }
+.hidden { display: none !important; }
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+.app-shell {
+  container-type: inline-size;
+  width: 100%;
+  min-width: 0;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 0 14px 88px;
+}
+
+/* Sticky top chrome: compact brand row + single-row underline tabs */
+.chrome {
+  position: sticky;
+  top: 0;
+  z-index: 25;
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border);
+  margin: 0 -14px 14px;
+  padding: 10px 14px 0;
+}
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-bottom: 9px;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.brand-logo { width: 26px; height: 26px; flex: 0 0 auto; display: block; }
+.brand-name {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  white-space: nowrap;
+}
+.ver-chip {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  border: 1px solid var(--brand-border);
+}
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--surface);
+}
+.seg button {
+  border: 0;
+  background: transparent;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.seg button.active {
+  background: var(--brand);
+  color: var(--brand-fg);
+}
+
+/* Accessible single-row tablist */
+.tablist {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  scroll-snap-type: inline proximity;
+  margin: 0 -2px;
+}
+.tablist::-webkit-scrollbar { display: none; }
+.tab-btn {
+  flex: 0 0 auto;
+  scroll-snap-align: start;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 8px 11px 9px;
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
+  border-radius: 6px 6px 0 0;
+}
+.tab-btn:hover { color: var(--text); background: color-mix(in srgb, var(--surface-2) 65%, transparent); }
+.tab-btn[aria-selected="true"] { color: var(--brand); font-weight: 650; }
+.tab-btn[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 8px 0 8px;
+  border-block-end: 2.5px solid var(--brand);
+  border-radius: 2px 2px 0 0;
+}
+.tab-count {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 650;
+  padding: 0 5px;
+  min-width: 18px;
+  height: 17px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.tab-btn[aria-selected="true"] .tab-count { background: var(--brand-soft); color: var(--brand); }
+.tab-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
+
+.tab-panels { display: grid; grid-template-columns: minmax(0, 1fr); }
+.tab-panel { grid-area: 1 / 1; min-width: 0; }
+.tab-panel-inner { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+
+/* Buttons */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.btn:hover:not(:disabled) { border-color: var(--brand); }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn-sm { padding: 4px 8px; font-size: 12px; }
+.btn-primary {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: var(--brand-fg);
+}
+.btn-primary:hover:not(:disabled) { filter: brightness(1.06); border-color: var(--brand); }
+.btn-ghost { background: transparent; border-color: transparent; color: var(--muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--surface-2); color: var(--text); border-color: transparent; }
+.btn-danger-ghost { background: transparent; border-color: transparent; color: var(--danger); }
+.btn-danger-ghost:hover:not(:disabled) { background: var(--danger-soft); border-color: transparent; }
+.btn-danger-ghost.armed { background: var(--danger); color: #fff; border-color: var(--danger); }
+
+.btn:focus-visible, .tab-btn:focus-visible, .style-tile:focus-visible,
+.chip:focus-visible, input:focus-visible, select:focus-visible, .switch:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--color-ring-primary, var(--brand));
+  outline-offset: 2px;
+}
+
+/* Banners */
+.banner {
+  border-radius: var(--radius-sm);
+  padding: 8px 11px;
+  margin-bottom: 12px;
+  font-size: 12.5px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.banner.warn { background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 35%, transparent); color: var(--warn); }
+.banner.info { background: var(--brand-soft); border-color: var(--brand-border); color: var(--brand); }
+.banner code { background: var(--surface); color: var(--text); padding: 1px 5px; border-radius: 4px; }
+
+/* Native flat grouped sections */
+.panel-group {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.group-head {
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.group-title { margin: 0; font-size: 13.5px; font-weight: 650; letter-spacing: -0.005em; }
+.group-desc { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+.group-body { padding: 12px 14px; }
+
+/* Master Hero control strip */
+.hero-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.hero-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.hero-card.active-ok { border-color: color-mix(in srgb, var(--ok) 40%, var(--border)); background: color-mix(in srgb, var(--ok) 5%, var(--surface)); }
+.hero-card.active-warn { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); background: color-mix(in srgb, var(--warn) 6%, var(--surface)); }
+.hero-title { font-size: 13px; font-weight: 650; }
+.hero-hint { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+
+/* Notice style visual tiles */
+.style-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.style-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  text-align: left;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.style-tile:hover { border-color: color-mix(in srgb, var(--brand) 60%, var(--border)); }
+.style-tile.selected { border-color: var(--brand); background: var(--brand-soft); }
+.style-wire { width: 100%; height: 28px; display: block; color: var(--muted); }
+.style-tile.selected .style-wire { color: var(--brand); }
+.style-name { font-size: 12.5px; font-weight: 650; color: var(--text); }
+.style-desc { font-size: 11px; color: var(--muted); line-height: 1.35; }
+
+/* Live preview */
+.preview-stage {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  overflow: hidden;
+}
+.preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 11px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.preview-bar strong { color: var(--text); font-weight: 600; }
+.preview-canvas { padding: 11px 12px; min-height: 48px; display: flex; align-items: center; }
+.preview-box { width: 100%; border-radius: 6px; padding: 9px 12px; background: var(--surface); }
+.preview-card { border-left: 3.5px solid var(--brand); }
+.preview-compact { border-left: 3.5px solid var(--brand); border-radius: 999px; padding: 6px 12px; }
+.preview-detailed { border-left: 3.5px solid var(--ok); }
+.preview-off { border-left: 0; color: var(--muted); font-size: 12px; }
+.preview-rendered { display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; line-height: 1.5; }
+.preview-badge { font-size: 10.5px; font-weight: 700; color: var(--brand); letter-spacing: 0.04em; }
+.preview-line { margin: 0; word-break: break-word; }
+.preview-line code { font-family: var(--mono); font-size: 11.5px; background: var(--surface-2); padding: 1px 5px; border-radius: 4px; }
+
+/* 512K Window Scale Bar */
+.ruler-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px;
+  margin-bottom: 12px;
+}
+.ruler-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ruler-title { font-size: 12.5px; font-weight: 650; }
+.preset-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.chip {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.chip:hover { border-color: var(--brand); color: var(--text); }
+.chip.active { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); }
+.ruler-track {
+  position: relative;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+  border: 1px solid var(--border-soft);
+}
+.ruler-seg { position: absolute; top: 0; bottom: 0; transition: left 0.16s ease, width 0.16s ease; }
+.ruler-seg.reset { background: color-mix(in srgb, var(--ok) 30%, transparent); }
+.ruler-seg.ready { background: color-mix(in srgb, var(--brand) 28%, transparent); }
+.ruler-seg.fire { background: color-mix(in srgb, var(--brand) 68%, transparent); }
+.ruler-pins { position: relative; height: 18px; margin-top: 2px; }
+.ruler-pin {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.ruler-pin::before {
+  content: "";
+  display: block;
+  width: 1px;
+  height: 5px;
+  background: currentColor;
+  margin: 0 auto 1px;
+}
+.ruler-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
+.dot.reset { background: var(--ok); }
+.dot.trigger { background: var(--brand); }
+.order-warn {
+  margin-top: 8px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 12px;
+}
+
+/* Rows, details & fields */
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border-soft);
+}
+.row:first-child { border-top: 0; padding-top: 2px; }
+.row:last-child { padding-bottom: 2px; }
+.row-text { min-width: 0; flex: 1 1 auto; }
+.row-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.row-desc { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+.row-right { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+
+.gate-tag {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 650;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px 12px; }
+.field-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 12px; margin-top: 10px; }
+.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.field-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 6px; }
+.field-label { font-size: 12px; font-weight: 600; color: var(--text); }
+.field-hint { font-size: 11px; color: var(--muted); line-height: 1.35; }
+.input-wrap { display: flex; align-items: center; gap: 6px; }
+.suffix { font-size: 11.5px; color: var(--muted); flex: 0 0 auto; }
+.token-pill {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  white-space: nowrap;
+}
+.token-pill.off { background: var(--surface-2); color: var(--muted); }
+
+.input, .select {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 13px;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.input:focus, .select:focus { border-color: var(--brand); outline: none; }
+.input.mono { font-family: var(--mono); font-size: 12.5px; }
+.input.invalid, .input[aria-invalid="true"], .input:user-invalid {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 5%, var(--bg));
+}
+.field-error { display: none; font-size: 11.5px; color: var(--danger); line-height: 1.35; }
+.field-error.show { display: block; }
+
+.adv-details {
+  margin-top: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  overflow: hidden;
+}
+.adv-details summary {
+  padding: 8px 11px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.adv-details summary::-webkit-details-marker { display: none; }
+.adv-details summary::after { content: "▸"; font-size: 11px; transition: transform 0.14s ease; }
+.adv-details[open] summary::after { transform: rotate(90deg); }
+.adv-details[open] summary { color: var(--text); border-bottom: 1px solid var(--border-soft); }
+.adv-body { padding: 11px; }
+
+/* Switch */
+.switch {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  padding: 0;
+  flex: 0 0 auto;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  transition: transform 0.14s ease, background 0.14s ease;
+}
+.switch[aria-checked="true"] { background: var(--brand); border-color: var(--brand); }
+.switch[aria-checked="true"]::after { transform: translateX(16px); background: #ffffff; border-color: transparent; }
+
+/* Queue panel */
+.preset-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 6px 0 10px; }
+.custom-wait { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); }
+.custom-wait .input { width: 88px; padding: 4px 7px; font-size: 12px; }
+.queue-panel {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  overflow: hidden;
+  margin-top: 10px;
+}
+.queue-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border-soft);
+}
+.queue-title-label { font-size: 12px; font-weight: 650; }
+.queue-count { font-size: 11.5px; color: var(--muted); margin-right: auto; }
+.queue-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border-soft);
+}
+.queue-item:first-of-type { border-top: 0; }
+.queue-main { min-width: 0; }
+.queue-name { font-weight: 600; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.queue-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+/* Models */
+.model-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.model-list { display: flex; flex-direction: column; gap: 10px; }
+.model-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  padding: 11px;
+}
+.model-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 9px;
+  flex-wrap: wrap;
+}
+.model-head .field { flex: 1 1 180px; max-width: 280px; }
+.model-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.model-grid .field-label { font-size: 11px; color: var(--muted); }
+.model-grid .input { padding: 5px 7px; font-size: 12px; }
+
+/* Pills & Diagnostics */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.pill-ok { background: var(--ok-soft); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 28%, transparent); }
+.pill-warn { background: var(--warn-soft); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 30%, transparent); }
+.pill-info { background: var(--brand-soft); color: var(--brand); border-color: var(--brand-border); }
+.pill-muted { background: var(--surface-2); color: var(--muted); border-color: var(--border); }
+
+.probe-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.probe-cell {
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  min-width: 0;
+}
+.probe-key { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+.probe-val { font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere; }
+
+.layer-list { display: flex; flex-direction: column; gap: 6px; }
+.layer-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+}
+.layer-main { min-width: 0; }
+.layer-name { font-size: 12.5px; font-weight: 600; }
+.layer-path { font-family: var(--mono); font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+
+.session-list { display: flex; flex-direction: column; gap: 8px; }
+.session-item {
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+}
+.session-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 5px; }
+.session-id { font-family: var(--mono); font-weight: 650; font-size: 12px; }
+.session-bar { height: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; margin-bottom: 5px; }
+.session-fill { height: 100%; border-radius: 999px; background: var(--brand); }
+.session-fill.warn { background: var(--warn); }
+.session-fill.danger { background: var(--danger); }
+.session-meta { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.empty-state {
+  padding: 13px 10px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+.empty-box {
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+.loading { padding: 48px 16px; text-align: center; color: var(--muted); font-size: 13px; }
+
+/* Fixed bottom action dock (pairs with hideFloatingComposer: true in aux_pane) */
+.footer {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 30;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter: blur(10px);
+  border-top: 1px solid var(--border);
+}
+.footer-inner {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 8px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.footer-status { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); min-width: 0; }
+.status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: 0 0 auto; }
+.status-dot.dirty { background: var(--warn); }
+.status-dot.err { background: var(--danger); }
+.footer-msg { font-weight: 600; }
+.footer-msg.ok { color: var(--ok); }
+.footer-msg.err { color: var(--danger); }
+.footer-msg.warn { color: var(--warn); }
+.footer-actions { display: flex; align-items: center; gap: 6px; }
+.kbd-hint {
+  font-family: var(--mono);
+  font-size: 10px;
+  opacity: 0.75;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid currentColor;
+}
+
+@container (max-width: 660px) {
+  .style-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .model-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .field-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 500px) {
+  .hero-controls { grid-template-columns: minmax(0, 1fr); }
+  .field-grid, .field-grid-3, .probe-grid { grid-template-columns: minmax(0, 1fr); }
+  .kbd-hint { display: none; }
+}
+@container (max-width: 420px) {
+  .row { flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+  .row-right { width: 100%; justify-content: flex-end; }
+  .topbar { gap: 8px; }
+  .style-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .model-grid { grid-template-columns: minmax(0, 1fr); }
+  .brand-name { font-size: 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
 }
 </style>
 </head>
 <body>
-<div class="app">
-  <header class="topbar">
-    <div class="brand">
-      <svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="34" height="34" role="img" aria-label="Auto-Compact Logo">
-        <defs>
-          <linearGradient id="acTop" x1="18" y1="84" x2="104" y2="24" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stop-color="#7C3AED"/>
-            <stop offset="60%" stop-color="#6366F1"/>
-            <stop offset="100%" stop-color="#38BDF8"/>
-          </linearGradient>
-          <linearGradient id="acBot" x1="110" y1="44" x2="24" y2="104" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stop-color="#10B981"/>
-            <stop offset="55%" stop-color="#06B6D4"/>
-            <stop offset="100%" stop-color="#3B82F6"/>
-          </linearGradient>
-          <linearGradient id="acBoltU" x1="48" y1="32" x2="78" y2="66" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stop-color="#38BDF8"/>
-            <stop offset="100%" stop-color="#6366F1"/>
-          </linearGradient>
-          <linearGradient id="acBoltL" x1="50" y1="62" x2="80" y2="96" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stop-color="#34D399"/>
-            <stop offset="100%" stop-color="#0EA5E9"/>
-          </linearGradient>
-        </defs>
-        <path d="M 14.01 78.33 A 52.00 52.00 0 0 1 98.79 25.36 L 101.36 20.27 L 105.16 41.45 L 85.30 38.10 L 90.10 35.02 A 39.00 39.00 0 0 0 26.51 74.75 A 6.50 6.50 0 0 1 14.01 78.33 Z" fill="url(#acTop)"/>
-        <path d="M 113.99 49.67 A 52.00 52.00 0 0 1 29.21 102.64 L 26.64 107.73 L 22.84 86.55 L 42.70 89.90 L 37.90 92.98 A 39.00 39.00 0 0 0 101.49 53.25 A 6.50 6.50 0 0 1 113.99 49.67 Z" fill="url(#acBot)"/>
-        <path d="M 71 33 L 45 67 L 63 67 L 67 61 Z" fill="url(#acBoltU)"/>
-        <path d="M 67 61 L 83 61 L 57 95 L 61 67 Z" fill="url(#acBoltL)"/>
-        <polygon points="61,67 67,61 63,67" fill="#38BDF8"/>
-      </svg>
-      <div class="brand-text">
-        <div class="brand-title-row">
-          <h1 id="hdr-title">Auto-Compact Settings</h1>
-          <span class="badge" id="hdr-version">v1.4.0</span>
-        </div>
-        <div class="brand-sub" id="hdr-sub">Antigravity MCP App · v1.4.0</div>
-      </div>
-    </div>
-    <div class="topbar-actions">
-      <span class="pill pill-ok" id="hdr-enabled">Enabled</span>
-      <div class="lang-toggle" role="group" aria-label="Language">
-        <button type="button" class="lang-btn" id="ui-lang-zh" data-action="lang-toggle" data-ui-lang="zh">中</button>
-        <button type="button" class="lang-btn" id="ui-lang-en" data-action="lang-toggle" data-ui-lang="en">EN</button>
-      </div>
-      <button type="button" class="btn btn-ghost btn-small" id="btn-refresh" data-action="refresh">Refresh</button>
-      <button type="button" class="btn btn-ghost btn-small btn-danger-text" id="btn-reset" data-action="reset-defaults">Reset to Defaults</button>
-    </div>
-  </header>
-  <div id="env-banner" class="banner hidden"></div>
-  <main id="content"><div class="loading">Loading settings...</div></main>
-</div>
-<footer class="footer" id="footer">
-  <div class="footer-inner">
-    <div class="footer-status">
-      <span class="dirty-dot" id="dirty-dot"></span>
-      <span id="dirty-text">Loading settings...</span>
-      <span id="save-status" class="save-status" role="status"></span>
-    </div>
-    <div class="footer-actions">
-      <button type="button" class="btn btn-ghost" id="btn-discard" data-action="discard">Discard</button>
-      <button type="button" class="btn btn-primary" id="btn-save" data-action="save">Save Settings</button>
-    </div>
-  </div>
-</footer>
+<div id="app" class="app-shell"><div class="loading">Loading Auto-Compact settings...</div></div>
+<div id="sr-announcer" class="visually-hidden" aria-live="polite"></div>
 <script>
 (function () {
   "use strict";
 
   var APP_URI = "ui://auto-compact/settings.html";
   var UI_VERSION = "1.4.0";
+  var SAMPLE_CAP = 512000;
+  var SMALL_CAP = 200000;
+  var TABS = ["overview", "queue", "safety", "diagnostics"];
   var NOTICE_STYLES = ["card", "compact", "detailed", "off"];
   var MODEL_KEYS = ["trigger", "resetBelow", "cooldownSeconds", "minCallsSinceCompact", "maxAutoCompactions", "waitForFocusSeconds", "backgroundWaitSeconds"];
+
   var DEFAULT_CFG = {
     enabled: true,
     trigger: "55%",
@@ -286,111 +843,131 @@ input[type="number"]{font-variant-numeric:tabular-nums}
     thresholdsByModel: {}
   };
 
+  var TRIGGER_PRESETS = [
+    { id: "early", labelKey: "presetEarly", trigger: "48%", resetBelow: "22%" },
+    { id: "balanced", labelKey: "presetBalanced", trigger: "55%", resetBelow: "25%" },
+    { id: "late", labelKey: "presetLate", trigger: "65%", resetBelow: "30%" }
+  ];
+
   var I18N = {
     en: {
-      appTitle: "Auto-Compact Settings",
-      subtitle: "Antigravity MCP App · v1.4.0",
-      statusOn: "Enabled",
+      appTitle: "Auto-Compact",
+      statusOn: "Active",
       statusOff: "Paused",
+      statusDry: "Dry-Run",
       refresh: "Refresh",
-      reset: "Reset to Defaults",
-      resetConfirm: "Click again to confirm",
-      resetDone: "Reset to bundled defaults.",
+      reset: "Reset",
+      resetConfirm: "Confirm reset",
+      resetDone: "Reset to defaults",
       resetFailed: "Reset failed",
       refreshFailed: "Refresh failed",
-      envBanner: "Environment overrides are active and take precedence over saved settings:",
-      connecting: "Loading settings...",
-      coreTitle: "Core Switches & Notices",
-      coreSub: "Master switch, dry-run simulation, inline notice style with live preview, and desktop toast.",
-      master: "Master enabled",
-      masterHint: "Turn Auto-Compact hooks on or off.",
+      envBanner: "Environment overrides active:",
+      standalone: "Preview mode: open inside Antigravity to load and save your real configuration.",
+      connecting: "Loading Auto-Compact settings...",
+      tabOverview: "Overview",
+      tabQueue: "Queue & Thresholds",
+      tabSafety: "Safety & Models",
+      tabDiagnostics: "Diagnostics",
+      master: "Auto-Compact enabled",
+      masterHint: "Automatically run /compact when all safety gates pass.",
       dryRun: "Dry-run simulation",
-      dryRunHint: "Run all 5 safety gates without sending any keystrokes.",
-      noticeStyle: "Notice style",
-      noticeStyleHint: "Inline chat notice used after a safety gate holds or at the handoff limit.",
-      styleCard: "Card",
-      styleCompact: "Compact",
+      dryRunHint: "Evaluate all 5 safety gates without sending keystrokes.",
+      styleSection: "Notice style & live preview",
+      styleSectionDesc: "Shown when a safety gate holds or the handoff limit is reached (0 tokens injected).",
+      styleCard: "Callout card",
+      styleCompact: "1-line pill",
       styleDetailed: "Detailed",
-      styleOff: "Off",
-      hintCard: "2-line native GitHub alert callout",
-      hintCompact: "Single-line blockquote pill",
-      hintDetailed: "Multi-line explanatory notice",
-      hintOff: "No inline notice",
+      styleOff: "Silent",
+      hintCard: "2-line alert with progress bar",
+      hintCompact: "Minimal blockquote pill",
+      hintDetailed: "Full multi-line breakdown",
+      hintOff: "No inline chat card",
       preview: "Live preview",
-      previewOffMsg: "Inline notice is turned off. Desktop toast still fires if enabled.",
-      toast: "Desktop toast",
-      toastHint: "Native OS notification on trigger, skip, or handoff limit.",
-      testToast: "Send Test Toast",
+      previewOffMsg: "Inline notices are off. Desktop toast still fires when enabled.",
+      notifSection: "Notifications & language",
+      toast: "Desktop toast notifications",
+      toastHint: "Native OS banner on trigger, safety-gate hold, or handoff limit.",
+      testToast: "Test toast",
+      testToastSending: "Sending...",
       toastSent: "Test toast sent",
-      toastFailed: "This system could not send a desktop toast",
+      toastFailed: "Desktop toast is unavailable on this system",
       toastFailedErr: "Toast test failed",
-      notifySkip: "Notify on safety-gate skip",
-      notifySkipHint: "Show the notice card after a gate holds.",
+      notifySkip: "Notify when safety gate holds",
+      notifySkipHint: "Display an inline reminder card if auto-compact defers safely.",
       language: "Notice language",
       languageHint: "Auto follows your conversation language.",
-      langAuto: "Auto",
+      langAuto: "Auto (match conversation)",
       langZh: "中文",
       langEn: "English",
-      queueTitle: "Multi-Conversation Background Queue",
-      queueSub: "One shared watcher tracks queued conversations across tabs without stealing focus.",
-      bgQueue: "Background queue",
-      bgQueueHint: "Enable the persistent multi-conversation queue (recommended).",
-      bgWait: "Queue wait window",
-      bgWaitHint: "How long a conversation stays queued (seconds).",
-      preset15: "15 min",
-      preset30: "30 min",
-      preset60: "60 min",
+      thresholdsTitle: "Context thresholds",
+      thresholdsSub: "Supports percentages (55%), token counts (280k), or off.",
+      rulerTitle: "512K window scale",
+      presetEarly: "Early 48%",
+      presetBalanced: "Balanced 55%",
+      presetLate: "Late 65%",
+      legendReset: "Reset below",
+      legendTrigger: "Auto-compact trigger",
+      orderWarn: "Reset below ({a}) is at or above Trigger ({b}); new cycles may not re-arm cleanly.",
+      trigger: "Trigger threshold",
+      triggerHint: "Starts compaction once context reaches this level.",
+      resetBelow: "Reset below",
+      resetBelowHint: "Re-arms the next cycle once context drops here.",
+      queueTitle: "Multi-conversation background queue",
+      queueSub: "One shared watcher tracks background tabs and compacts only after you return and pause.",
+      bgQueue: "Enable background queue",
+      bgQueueHint: "Zero focus stealing across concurrent Antigravity tabs (recommended).",
+      bgWait: "Queue hold window",
+      preset15: "15m",
+      preset30: "30m",
+      preset60: "60m",
       customWait: "Custom (s)",
-      waitFocus: "Wait for focus",
-      waitFocusHint: "Single-job fallback wait when the background queue is off (seconds).",
-      focusPoll: "Focus poll interval",
-      focusPollHint: "Polling cadence while waiting (seconds).",
-      queuePanel: "Live queue",
+      queuePanel: "Queued conversations",
       watcher: "Watcher",
       active: "Active",
       watcherIdle: "Idle",
       queuedCount: "queued",
       clearQueue: "Clear all",
-      queueEmpty: "No conversations are currently queued.",
+      queueEmpty: "No conversations are waiting in the queue.",
       expiresIn: "expires in",
       remove: "Remove",
-      thresholdsTitle: "Trigger Thresholds & Cooldowns",
-      thresholdsSub: "Percentages resolve against the live context window (preview below on 512K).",
-      trigger: "Trigger threshold",
-      triggerHint: "Compact once usage reaches this point (e.g. 55%, 280k, or off).",
-      resetBelow: "Reset threshold",
-      resetBelowHint: "Below this level a new compaction cycle can start (e.g. 25%).",
+      advTiming: "Advanced cooldowns & polling",
       cooldown: "Cooldown",
-      cooldownHint: "Minimum seconds between trigger attempts.",
+      cooldownHint: "Min seconds between trigger attempts.",
       softRetry: "Soft-skip retry",
-      softRetryHint: "Retry interval after a soft safety-gate hold (seconds).",
+      softRetryHint: "Retry delay after a soft gate hold.",
       minCalls: "Min calls since compact",
-      minCallsHint: "Anti-bounce guard: model calls required after a compaction.",
+      minCallsHint: "Anti-bounce calls required after compacting.",
       maxCompactions: "Max auto-compactions",
-      maxCompactionsHint: "Pause automatic compaction after this many compactions (0 = unlimited).",
-      safetyTitle: "5 Safety Gates & Input Hygiene",
-      safetySub: "Auto-Compact sends zero keystrokes unless every enabled gate passes.",
-      gateForeground: "Gate 2 · Foreground window",
-      gateForegroundHint: "Only act when Antigravity is the foreground app (never steals focus).",
-      gateTitle: "Gate 3 · Active tab title match",
-      gateTitleHint: "Only compact when the active tab matches the conversation title.",
-      gateDraft: "Gate 5 · Draft & clipboard guard",
-      gateDraftHint: "Preserve unsent drafts and non-text clipboards before compacting.",
-      skipSubagents: "Skip subagent conversations",
+      maxCompactionsHint: "Pause and advise handoff after N compactions (0 = unlimited).",
+      waitFocus: "Wait for focus",
+      waitFocusHint: "Single-job fallback wait when queue is off.",
+      focusPoll: "Poll interval",
+      focusPollHint: "Window check cadence while waiting.",
+      safetyTitle: "5 Safety Gates & input hygiene",
+      safetySub: "Auto-Compact never types a single key unless every active gate passes.",
+      gateForeground: "Foreground window check",
+      gateForegroundHint: "Requires Antigravity to be the active window; never steals focus.",
+      gateTitle: "Active tab title match",
+      gateTitleHint: "Confirms the active tab matches the conversation being compacted.",
+      gateDraft: "Draft & clipboard guard",
+      gateDraftHint: "Aborts if unsent draft text exists and preserves clipboard contents.",
+      skipSubagents: "Skip subagent threads",
       skipSubagentsHint: "Ignore nested subagent sessions.",
       dedup: "Deduplicate with Compact Guard",
-      dedupHint: "Suppress duplicate notices when sibling Compact Guard already notified.",
-      idle: "User idle threshold",
-      idleHint: "Required keyboard/mouse idle time (seconds).",
+      dedupHint: "Suppress duplicate cards if sibling Compact Guard already alerted.",
+      idle: "Idle threshold",
+      idleHint: "Required keyboard/mouse idle time.",
       settle: "Settle delay",
-      settleHint: "Pause after focusing before sending keystrokes (seconds).",
+      settleHint: "Brief pause before sending keystrokes.",
       commandText: "Command text",
-      commandTextHint: "Text typed into the composer (keep the trailing space if needed).",
-      modelsTitle: "Per-Model Overrides",
-      modelsSub: "Longest case-insensitive substring match wins. Leave a field empty to inherit.",
-      modelPattern: "Model pattern",
-      addModel: "Add model rule",
-      noModels: "No model-specific overrides configured.",
+      commandTextHint: "Keep trailing space if desired.",
+      modelsTitle: "Per-model overrides",
+      modelsSub: "Case-insensitive longest substring match wins. Blank fields inherit global.",
+      addClaude: "+ Claude",
+      addGemini: "+ Gemini",
+      addModel: "+ Custom rule",
+      modelPattern: "Model substring",
+      noModels: "No model-specific overrides yet. Add a Claude or Gemini preset above, or create a custom rule.",
       modelTrigger: "Trigger",
       modelReset: "Reset below",
       modelCooldown: "Cooldown (s)",
@@ -398,183 +975,203 @@ input[type="number"]{font-variant-numeric:tabular-nums}
       modelMaxComp: "Max compactions",
       modelWaitFocus: "Wait focus (s)",
       modelBgWait: "Queue wait (s)",
-      doctorTitle: "Live Diagnostics (--doctor)",
-      doctorSub: "Read-only desktop probe, config layers, and recent conversation telemetry.",
-      probe: "Desktop probe",
+      probeTitle: "Live desktop probe",
       probeProcess: "Foreground process",
-      probeWindow: "Window title",
+      probeWindow: "Active window title",
       probeForeground: "Antigravity foreground",
-      probeIdle: "Idle seconds",
-      probeUnsupported: "Not supported on this OS",
+      probeIdle: "Idle time",
+      probeUnsupported: "Desktop probe unavailable on this OS",
       yes: "Yes",
       no: "No",
       unknown: "Unknown",
-      guardLabel: "Compact Guard",
-      guardDetected: "Compact Guard detected (cross-plugin dedup available)",
-      guardNot: "No sibling Compact Guard detected",
-      layers: "Config layers",
-      layerBundled: "Bundled config",
+      guardDetected: "Compact Guard detected",
+      guardNot: "Standalone (no Compact Guard)",
+      layersTitle: "Active config layers",
+      layerBundled: "Bundled defaults",
       layerWorkspace: "Workspace override",
-      layerPluginData: "Plugin data config",
-      layerUser: "User persistent config",
-      layerEnv: "Environment overrides",
-      loaded: "loaded",
-      notLoaded: "not loaded",
-      none: "none",
-      recent: "Recent conversations",
-      noRecent: "No recent Auto-Compact state found.",
+      layerPluginData: "Plugin data",
+      layerUser: "User persistent",
+      layerEnv: "Environment variables",
+      loaded: "Loaded",
+      notLoaded: "Not set",
+      none: "None",
+      recentTitle: "Recent conversations",
+      noRecent: "No recent Auto-Compact telemetry recorded yet.",
       compactionsShort: "compactions",
-      unsaved: "Unsaved changes",
+      handoffReached: "Handoff limit",
+      unsavedOne: "1 unsaved change",
+      unsavedMany: "{n} unsaved changes",
+      invalidBanner: "Fix {n} invalid field(s) before saving",
       allSaved: "All changes saved",
       discard: "Discard",
-      save: "Save Settings",
+      save: "Save",
       saving: "Saving...",
-      saved: "Settings saved",
+      saved: "Saved",
       saveFailed: "Save failed",
       noChanges: "No changes to save",
       queueFailed: "Queue update failed",
       queueRemoved: "Queue updated",
       offShort: "off",
-      duplicateModel: "A rule with this model pattern already exists"
+      errThreshold: "Enter a percentage (e.g. 55%), token count (e.g. 280k), or off.",
+      errNonNegInt: "Enter an integer >= 0.",
+      errBgWait: "Enter an integer between 0 and 86400.",
+      errNonNegFloat: "Enter a number >= 0.",
+      errCmdEmpty: "Command text cannot be blank.",
+      errDupModel: "Duplicate model pattern.",
+      errEmptyPattern: "Enter a model substring or remove this rule."
     },
     zh: {
-      appTitle: "Auto-Compact 设置",
-      subtitle: "Antigravity MCP App · v1.4.0",
-      statusOn: "已启用",
+      appTitle: "Auto-Compact",
+      statusOn: "运行中",
       statusOff: "已暂停",
+      statusDry: "演练模式",
       refresh: "刷新",
       reset: "恢复默认",
       resetConfirm: "再次点击确认",
-      resetDone: "已恢复内置默认配置。",
+      resetDone: "已恢复默认配置",
       resetFailed: "重置失败",
       refreshFailed: "刷新失败",
-      envBanner: "当前环境变量覆盖生效中，优先级高于已保存设置：",
-      connecting: "正在加载设置...",
-      coreTitle: "核心开关与提醒",
-      coreSub: "总开关、演练模式、内联提醒样式（带实时预览）与桌面通知。",
-      master: "总开关",
-      masterHint: "开启或关闭 Auto-Compact Hook。",
+      envBanner: "环境变量覆盖生效中：",
+      standalone: "本地预览模式：请在 Antigravity 中打开以加载并保存真实配置。",
+      connecting: "正在加载 Auto-Compact 设置...",
+      tabOverview: "概览与样式",
+      tabQueue: "队列与阈值",
+      tabSafety: "安全闸门与模型",
+      tabDiagnostics: "实时诊断",
+      master: "启用自动压缩",
+      masterHint: "全部安全闸门通过后自动触发 /compact。",
       dryRun: "Dry-Run 演练模式",
-      dryRunHint: "完整跑通 5 道安全闸门但不发送真实按键。",
-      noticeStyle: "提醒样式",
-      noticeStyleHint: "安全闸门拦截或达到 handoff 上限时显示的内联卡片样式。",
-      styleCard: "卡片",
-      styleCompact: "紧凑",
-      styleDetailed: "详细",
-      styleOff: "关闭",
-      hintCard: "两行原生 GitHub 提示卡片",
-      hintCompact: "单行引用胶囊",
-      hintDetailed: "多行完整说明",
-      hintOff: "不显示内联提醒",
+      dryRunHint: "完整执行 5 道安全闸门判定，但绝不发送真实按键。",
+      styleSection: "提醒样式与实时预览",
+      styleSectionDesc: "闸门拦截或达到交接上限时显示的内联卡片（零 Token 注入）。",
+      styleCard: "卡片 + 进度条",
+      styleCompact: "单行胶囊",
+      styleDetailed: "详细多行",
+      styleOff: "聊天静默",
+      hintCard: "两行原生提示卡片",
+      hintCompact: "极简单行引用胶囊",
+      hintDetailed: "完整多行说明",
+      hintOff: "不显示聊天内卡片",
       preview: "实时预览",
-      previewOffMsg: "已关闭内联提醒；若开启桌面通知仍会照常弹出。",
-      toast: "桌面通知",
-      toastHint: "触发成功、闸门拦截或 handoff 上限时发送系统原生通知。",
+      previewOffMsg: "已关闭内联提醒；若启用桌面通知仍会照常弹出。",
+      notifSection: "桌面通知与语言",
+      toast: "系统桌面 Toast 通知",
+      toastHint: "触发成功、闸门拦截或达到交接上限时发送原生通知。",
       testToast: "发送测试通知",
+      testToastSending: "发送中...",
       toastSent: "测试通知已发送",
-      toastFailed: "当前系统无法发送桌面通知",
+      toastFailed: "当前系统不支持或无法发送桌面通知",
       toastFailedErr: "测试通知失败",
-      notifySkip: "闸门拦截时提醒",
-      notifySkipHint: "安全闸门拦截后显示提醒卡片。",
-      language: "通知语言",
-      languageHint: "自动模式会跟随对话文本语言。",
-      langAuto: "自动",
+      notifySkip: "闸门拦截时显示提醒",
+      notifySkipHint: "安全闸门延迟自动压缩时展示提示卡片。",
+      language: "提醒语言",
+      languageHint: "自动模式会跟随对话语言。",
+      langAuto: "自动（跟随对话语言）",
       langZh: "中文",
       langEn: "English",
+      thresholdsTitle: "上下文触发阈值",
+      thresholdsSub: "支持百分比（55%）、精确 Token（280k）或填 off 关闭。",
+      rulerTitle: "512K 窗口标尺",
+      presetEarly: "偏早 48%",
+      presetBalanced: "均衡 55%",
+      presetLate: "偏晚 65%",
+      legendReset: "重置线",
+      legendTrigger: "自动压缩触发线",
+      orderWarn: "重置线（{a}）不低于触发线（{b}），新一轮周期可能无法正常重置。",
+      trigger: "触发阈值",
+      triggerHint: "上下文达到该值后准备执行自动压缩。",
+      resetBelow: "回落重置线",
+      resetBelowHint: "压缩后低于该值即开启下一轮计数。",
       queueTitle: "多会话后台队列",
-      queueSub: "单个共享 Watcher 跨标签页守护排队会话，绝不抢焦点。",
-      bgQueue: "后台队列",
-      bgQueueHint: "开启多会话持久化后台队列（推荐）。",
-      bgWait: "队列等待窗口",
-      bgWaitHint: "会话在队列中的最长等待时间（秒）。",
+      queueSub: "共享 Watcher 守护后台标签页，绝不抢焦点，切回并停顿后自动压缩。",
+      bgQueue: "启用后台队列",
+      bgQueueHint: "跨多标签页平滑排队压缩（强烈推荐）。",
+      bgWait: "队列最长等待时间",
       preset15: "15 分钟",
       preset30: "30 分钟",
       preset60: "60 分钟",
       customWait: "自定义（秒）",
-      waitFocus: "聚焦等待",
-      waitFocusHint: "关闭后台队列时单任务模式的等待时长（秒）。",
-      focusPoll: "轮询间隔",
-      focusPollHint: "等待期间检查前台窗口的间隔（秒）。",
-      queuePanel: "当前队列",
+      queuePanel: "当前排队会话",
       watcher: "Watcher",
-      active: "运行中",
+      active: "守护中",
       watcherIdle: "空闲",
       queuedCount: "个排队",
       clearQueue: "全部清空",
-      queueEmpty: "当前没有排队中的会话。",
+      queueEmpty: "当前没有排队等待压缩的会话。",
       expiresIn: "剩余",
       remove: "移除",
-      thresholdsTitle: "触发阈值与冷却",
-      thresholdsSub: "百分比按当前上下文窗口换算（以下按 512K 预览）。",
-      trigger: "触发阈值",
-      triggerHint: "上下文达到该值时自动压缩（支持 55%、280k 或 off）。",
-      resetBelow: "重置阈值",
-      resetBelowHint: "低于该值后可开始新一轮自动压缩（如 25%）。",
+      advTiming: "高级冷却与轮询参数",
       cooldown: "冷却时间",
-      cooldownHint: "两次触发尝试之间的最小间隔（秒）。",
-      softRetry: "软拦截重试",
-      softRetryHint: "被软安全闸门拦截后的重试间隔（秒）。",
-      minCalls: "距上次压缩最少调用数",
-      minCallsHint: "防回弹保护：压缩后至少需完成这么多次模型调用。",
+      cooldownHint: "两次触发之间的最小间隔。",
+      softRetry: "软拦截重试间隔",
+      softRetryHint: "软闸门拦截后的重试等待。",
+      minCalls: "压缩后最少调用数",
+      minCallsHint: "防回弹保护阈值。",
       maxCompactions: "最大自动压缩次数",
-      maxCompactionsHint: "达到该次数后暂停自动压缩（0 为不限制）。",
+      maxCompactionsHint: "达到后暂停并提醒交接开新对话（0 为不限）。",
+      waitFocus: "单任务聚焦等待",
+      waitFocusHint: "关闭后台队列时的等待上限。",
+      focusPoll: "前台轮询间隔",
+      focusPollHint: "等待切回时的检测频率。",
       safetyTitle: "五重安全闸门与输入保护",
-      safetySub: "任意启用的闸门未通过时，绝不发送任何按键。",
-      gateForeground: "闸门 2 · 前台窗口核验",
-      gateForegroundHint: "仅当 Antigravity 在前台时执行（绝不抢焦点）。",
-      gateTitle: "闸门 3 · 当前标签页标题匹配",
-      gateTitleHint: "仅当当前标签页标题与会话匹配时才压缩。",
-      gateDraft: "闸门 5 · 草稿与剪贴板保护",
-      gateDraftHint: "压缩前保护未发送草稿与非文本剪贴板。",
+      safetySub: "任意一道启用的安全闸门未通过，绝不发送任何按键。",
+      gateForeground: "前台窗口核验",
+      gateForegroundHint: "仅当 Antigravity 在前台时才触发，绝不抢焦点。",
+      gateTitle: "标签页标题匹配",
+      gateTitleHint: "确认当前打开的标签页与目标会话一致。",
+      gateDraft: "草稿与剪贴板保护",
+      gateDraftHint: "存在未发送草稿时中止，并完整保护剪贴板内容。",
       skipSubagents: "跳过子代理会话",
-      skipSubagentsHint: "忽略嵌套子代理会话。",
+      skipSubagentsHint: "忽略嵌套子代理会话线程。",
       dedup: "与 Compact Guard 去重",
-      dedupHint: "若姊妹插件 Compact Guard 已提醒则不再重复弹卡片。",
+      dedupHint: "若姊妹插件 Compact Guard 已提醒则避免重复卡片。",
       idle: "键鼠空闲阈值",
-      idleHint: "要求键盘/鼠标空闲的时长（秒）。",
-      settle: "稳定延迟",
-      settleHint: "聚焦完成后等待再发送按键的时间（秒）。",
-      commandText: "命令文本",
-      commandTextHint: "输入到输入框的文本（如需要请保留末尾空格）。",
+      idleHint: "触发前需持续无键鼠操作的秒数。",
+      settle: "聚焦稳定延迟",
+      settleHint: "发送按键前的短暂缓冲时间。",
+      commandText: "发送命令文本",
+      commandTextHint: "输入到对话框的文本（按需保留末尾空格）。",
       modelsTitle: "按模型覆盖阈值",
-      modelsSub: "按模型名不区分大小写最长子串匹配；留空表示继承全局值。",
-      modelPattern: "模型匹配模式",
-      addModel: "添加模型规则",
-      noModels: "尚未配置按模型覆盖。",
+      modelsSub: "按模型名不区分大小写最长子串匹配；留空则继承全局配置。",
+      addClaude: "+ Claude 预设",
+      addGemini: "+ Gemini 预设",
+      addModel: "+ 自定义规则",
+      modelPattern: "模型匹配串",
+      noModels: "暂无模型专属覆盖规则。点击上方预设可快速添加 Claude / Gemini 规则。",
       modelTrigger: "触发阈值",
-      modelReset: "重置阈值",
+      modelReset: "重置线",
       modelCooldown: "冷却（秒）",
       modelMinCalls: "最少调用",
       modelMaxComp: "最大次数",
-      modelWaitFocus: "聚焦等待（秒）",
-      modelBgWait: "队列等待（秒）",
-      doctorTitle: "实时诊断（--doctor）",
-      doctorSub: "只读桌面探测、配置层级与近期会话遥测。",
-      probe: "桌面探测",
-      probeProcess: "前台进程",
-      probeWindow: "窗口标题",
+      modelWaitFocus: "聚焦等待",
+      modelBgWait: "队列等待",
+      probeTitle: "实时桌面环境探测",
+      probeProcess: "当前前台进程",
+      probeWindow: "前台窗口标题",
       probeForeground: "Antigravity 在前台",
-      probeIdle: "空闲秒数",
-      probeUnsupported: "当前系统不支持",
+      probeIdle: "键鼠空闲",
+      probeUnsupported: "当前系统不支持桌面探测",
       yes: "是",
       no: "否",
       unknown: "未知",
-      guardLabel: "Compact Guard",
-      guardDetected: "已检测到 Compact Guard（可跨插件去重）",
-      guardNot: "未检测到姊妹插件 Compact Guard",
-      layers: "配置层级",
-      layerBundled: "内置配置",
+      guardDetected: "已检测到 Compact Guard",
+      guardNot: "独立运行（未检测到 Compact Guard）",
+      layersTitle: "当前配置层级",
+      layerBundled: "插件内置默认",
       layerWorkspace: "工作区覆盖",
-      layerPluginData: "插件数据配置",
+      layerPluginData: "插件数据目录",
       layerUser: "个人持久配置",
       layerEnv: "环境变量覆盖",
-      loaded: "已加载",
-      notLoaded: "未加载",
+      loaded: "已生效",
+      notLoaded: "未配置",
       none: "无",
-      recent: "近期会话",
-      noRecent: "未发现近期 Auto-Compact 状态记录。",
+      recentTitle: "近期会话遥测",
+      noRecent: "暂未发现近期 Auto-Compact 会话记录。",
       compactionsShort: "次压缩",
-      unsaved: "有未保存更改",
+      handoffReached: "已达交接上限",
+      unsavedOne: "1 项未保存更改",
+      unsavedMany: "{n} 项未保存更改",
+      invalidBanner: "请先修正 {n} 处无效输入",
       allSaved: "所有更改已保存",
       discard: "放弃更改",
       save: "保存设置",
@@ -585,355 +1182,170 @@ input[type="number"]{font-variant-numeric:tabular-nums}
       queueFailed: "队列更新失败",
       queueRemoved: "队列已更新",
       offShort: "已关闭",
-      duplicateModel: "已存在同名模型规则"
+      errThreshold: "请输入百分比（如 55%）、Token 数（如 280k）或 off。",
+      errNonNegInt: "请输入大于等于 0 的整数。",
+      errBgWait: "请输入 0 到 86400 之间的整数。",
+      errNonNegFloat: "请输入大于等于 0 的数字。",
+      errCmdEmpty: "命令文本不能为空。",
+      errDupModel: "存在重复的模型匹配串。",
+      errEmptyPattern: "请输入模型匹配串，或移除此规则。"
     }
   };
 
   var state = null;
   var baseline = null;
   var draft = null;
+  var activeTab = "overview";
   var uiLang = "en";
   var hostLocale = "";
   var userLangChosen = false;
   var busy = null;
   var resetArmed = false;
+  var resetTimer = null;
+  var statusMsg = "";
+  var statusKind = "";
+  var statusTimer = null;
   var nextId = 1;
   var pending = new Map();
   var gotToolResult = false;
   var bridgeStarted = false;
+  var standalone = false;
   var sizeTimer = null;
+  var touched = {};
+  var submitAttempted = false;
+  var advOpen = false;
 
-  function t(key) {
+  function t(key, vars) {
     var table = I18N[uiLang] || I18N.en;
-    if (Object.prototype.hasOwnProperty.call(table, key)) return table[key];
-    if (Object.prototype.hasOwnProperty.call(I18N.en, key)) return I18N.en[key];
-    return key;
+    var s = Object.prototype.hasOwnProperty.call(table, key) ? table[key] : (I18N.en[key] || key);
+    if (vars) {
+      Object.keys(vars).forEach(function (k) { s = s.replace("{" + k + "}", String(vars[k])); });
+    }
+    return s;
   }
 
-  function esc(value) {
-    return String(value === null || value === undefined ? "" : value)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
+  function esc(v) {
+    return String(v === null || v === undefined ? "" : v)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  function announce(text) {
+    var el = document.getElementById("sr-announcer");
+    if (!el) return;
+    el.textContent = "";
+    setTimeout(function () { el.textContent = text; }, 30);
+  }
+
+  function logoMarkup() {
+    return (
+      '<svg class="brand-logo" viewBox="0 0 128 128" width="26" height="26" aria-hidden="true">' +
+      '<defs>' +
+      '<linearGradient id="acTop" x1="18" y1="84" x2="104" y2="24" gradientUnits="userSpaceOnUse">' +
+      '<stop offset="0%" stop-color="#7C3AED"/><stop offset="60%" stop-color="#6366F1"/><stop offset="100%" stop-color="#38BDF8"/></linearGradient>' +
+      '<linearGradient id="acBot" x1="110" y1="44" x2="24" y2="104" gradientUnits="userSpaceOnUse">' +
+      '<stop offset="0%" stop-color="#10B981"/><stop offset="55%" stop-color="#06B6D4"/><stop offset="100%" stop-color="#3B82F6"/></linearGradient>' +
+      '<linearGradient id="acBoltU" x1="48" y1="32" x2="78" y2="66" gradientUnits="userSpaceOnUse">' +
+      '<stop offset="0%" stop-color="#38BDF8"/><stop offset="100%" stop-color="#6366F1"/></linearGradient>' +
+      '<linearGradient id="acBoltL" x1="50" y1="62" x2="80" y2="96" gradientUnits="userSpaceOnUse">' +
+      '<stop offset="0%" stop-color="#34D399"/><stop offset="100%" stop-color="#0EA5E9"/></linearGradient>' +
+      '</defs>' +
+      '<path d="M 14.01 78.33 A 52.00 52.00 0 0 1 98.79 25.36 L 101.36 20.27 L 105.16 41.45 L 85.30 38.10 L 90.10 35.02 A 39.00 39.00 0 0 0 26.51 74.75 A 6.50 6.50 0 0 1 14.01 78.33 Z" fill="url(#acTop)"/>' +
+      '<path d="M 113.99 49.67 A 52.00 52.00 0 0 1 29.21 102.64 L 26.64 107.73 L 22.84 86.55 L 42.70 89.90 L 37.90 92.98 A 39.00 39.00 0 0 0 101.49 53.25 A 6.50 6.50 0 0 1 113.99 49.67 Z" fill="url(#acBot)"/>' +
+      '<path d="M 71 33 L 45 67 L 63 67 L 67 61 Z" fill="url(#acBoltU)"/>' +
+      '<path d="M 67 61 L 83 61 L 57 95 L 61 67 Z" fill="url(#acBoltL)"/>' +
+      '<polygon points="61,67 67,61 63,67" fill="#38BDF8"/>' +
+      '</svg>'
+    );
+  }
+
+  function styleWireSvg(id) {
+    if (id === "card") {
+      return '<svg class="style-wire" viewBox="0 0 120 28" aria-hidden="true">' +
+        '<rect x="1" y="2" width="3.5" height="24" rx="1.75" fill="currentColor"/>' +
+        '<rect x="10" y="4" width="54" height="5" rx="2.5" fill="currentColor" opacity="0.85"/>' +
+        '<rect x="10" y="13" width="38" height="4" rx="2" fill="currentColor" opacity="0.45"/>' +
+        '<rect x="52" y="13" width="26" height="4" rx="2" fill="currentColor" opacity="0.2"/>' +
+        '<rect x="10" y="21" width="92" height="3.5" rx="1.75" fill="currentColor" opacity="0.3"/></svg>';
+    }
+    if (id === "compact") {
+      return '<svg class="style-wire" viewBox="0 0 120 28" aria-hidden="true">' +
+        '<rect x="1" y="7" width="110" height="14" rx="7" fill="currentColor" opacity="0.14"/>' +
+        '<circle cx="11" cy="14" r="3.5" fill="currentColor"/>' +
+        '<rect x="19" y="12" width="36" height="4" rx="2" fill="currentColor" opacity="0.8"/>' +
+        '<rect x="60" y="12" width="40" height="4" rx="2" fill="currentColor" opacity="0.35"/></svg>';
+    }
+    if (id === "detailed") {
+      return '<svg class="style-wire" viewBox="0 0 120 28" aria-hidden="true">' +
+        '<rect x="1" y="3" width="76" height="4.5" rx="2" fill="currentColor" opacity="0.85"/>' +
+        '<circle cx="5" cy="14" r="2" fill="currentColor" opacity="0.55"/>' +
+        '<rect x="11" y="12.2" width="88" height="3.5" rx="1.75" fill="currentColor" opacity="0.38"/>' +
+        '<circle cx="5" cy="22" r="2" fill="currentColor" opacity="0.55"/>' +
+        '<rect x="11" y="20.2" width="70" height="3.5" rx="1.75" fill="currentColor" opacity="0.38"/></svg>';
+    }
+    return '<svg class="style-wire" viewBox="0 0 120 28" aria-hidden="true">' +
+      '<rect x="1" y="12" width="104" height="4" rx="2" fill="currentColor" opacity="0.22"/>' +
+      '<line x1="8" y1="24" x2="34" y2="4" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" opacity="0.7"/></svg>';
+  }
+
+  // ------------------------------------------------------------------
+  // Threshold & validation helpers
+  // ------------------------------------------------------------------
+
+  function isOffToken(v) {
+    if (v === null || v === undefined || v === false) return true;
+    var low = String(v).trim().toLowerCase();
+    return low === "off" || low === "none" || low === "null" || low === "false";
+  }
+
+  function validateThreshold(v) {
+    if (isOffToken(v)) return null;
+    var text = String(v).trim();
+    if (!text) return t("errThreshold");
+    var m = text.match(/^([0-9]+(?:\.[0-9]+)?)\s*(%|k|m)?$/i);
+    if (!m) return t("errThreshold");
+    var num = parseFloat(m[1]);
+    var unit = (m[2] || "").toLowerCase();
+    if (!isFinite(num) || num <= 0) return t("errThreshold");
+    if (unit === "%" && num > 100) return t("errThreshold");
+    return null;
   }
 
   function parseThresholdLocal(value, cap) {
-    cap = cap || 512000;
-    if (value === null || value === undefined || value === false) return null;
-    if (typeof value === "number") {
-      if (!isFinite(value) || value <= 0) return null;
-      if (value <= 100) return Math.max(1, Math.round(cap * (value / 100)));
-      return Math.round(value);
-    }
+    cap = cap || SAMPLE_CAP;
+    if (isOffToken(value)) return null;
     var text = String(value).trim();
-    if (!text) return null;
-    var low = text.toLowerCase();
-    if (low === "off" || low === "none" || low === "null" || low === "false" || low === "0") return null;
-    var m = text.match(/^\s*([0-9]+(?:\.[0-9]+)?)\s*(%|k|m)?\s*$/i);
+    var m = text.match(/^([0-9]+(?:\.[0-9]+)?)\s*(%|k|m)?$/i);
     if (!m) return null;
     var num = parseFloat(m[1]);
     var unit = (m[2] || "").toLowerCase();
     if (!isFinite(num) || num <= 0) return null;
-    if (unit === "%") return Math.max(1, Math.round(cap * (Math.min(num, 100) / 100)));
+    if (unit === "%") return num > 100 ? null : Math.max(1, Math.round(cap * (num / 100)));
     if (unit === "k") return Math.round(num * 1000);
     if (unit === "m") return Math.round(num * 1000000);
     if (num <= 100) return Math.max(1, Math.round(cap * (num / 100)));
     return Math.round(num);
   }
 
-  function formatThresholdLocal(raw, tokens, cap) {
-    cap = cap || 512000;
-    if (tokens === null || tokens === undefined) return "off";
-    var pct = Math.round((tokens / Math.max(1, cap)) * 100);
-    var tokK = (tokens / 1000).toFixed(0) + "k";
-    var rawStr = String(raw === null || raw === undefined ? "" : raw).trim().toLowerCase();
-    if (rawStr.slice(-1) === "k" || rawStr.slice(-1) === "m") return tokK + " (" + pct + "%)";
-    return pct + "% (~" + tokK + ")";
+  function pctOf(raw, cap) {
+    var tok = parseThresholdLocal(raw, cap);
+    if (tok === null) return null;
+    return Math.max(0, Math.min(100, (tok / cap) * 100));
   }
 
-  function localPreview(lang, style) {
-    if (style === "off") return "";
-    var bar = "▰▰▰▰▰▰▱▱▱▱";
-    var pct = 55;
-    var used = "282.0k";
-    var cap = "512k";
-    if (style === "card") {
-      return lang === "zh"
-        ? "> [!NOTE]\n> **Auto-Compact · 安全闸门已拦截** · `" + bar + "` **" + pct + "%** (`" + used + " / " + cap + "`) · Antigravity 不在前台（未抢焦点）  \n> 如需压缩请直接输入 `/compact <下一步>`（`0` Token 注入 · 零改动原内容）"
-        : "> [!NOTE]\n> **Auto-Compact · Safety Gate Held** · `" + bar + "` **" + pct + "%** (`" + used + " / " + cap + "`) · Antigravity was not the foreground window (refused to steal focus)  \n> Run `/compact <next-step>` manually when ready (`0` tokens injected · content untouched)";
-    }
-    if (style === "compact") {
-      return lang === "zh"
-        ? "> ⚡ **Auto-Compact** · `" + bar + "` **" + pct + "%** (`" + used + "/" + cap + "`) · 窗口不在前台 · 手动 `/compact`"
-        : "> ⚡ **Auto-Compact** · `" + bar + "` **" + pct + "%** (`" + used + "/" + cap + "`) · not foreground · manual `/compact`";
-    }
-    return lang === "zh"
-      ? "**[Auto-Compact] 上轮未自动压缩（安全闸门已拦截）**\n- 原因：Antigravity 不在前台（未抢焦点）\n- 当前上下文：`" + used + " / " + cap + "`（**" + pct + "%**）· 如需压缩，直接输入 `/compact <下一步>` 即可。（零 Token 注入）"
-      : "**[Auto-Compact] Skipped auto-compact on last turn (safety gate held)**\n- Reason: Antigravity was not the foreground window (refused to steal focus)\n- Current context: `" + used + " / " + cap + "` (**" + pct + "%**) — run `/compact <next-step>` manually when ready. *(0 tokens injected.)*";
+  function thresholdLabel(raw, cap) {
+    cap = cap || SAMPLE_CAP;
+    var tok = parseThresholdLocal(raw, cap);
+    if (tok === null) return t("offShort");
+    return Math.round((tok / cap) * 100) + "% (~" + Math.round(tok / 1000) + "k)";
   }
 
-  function buildFallbackState() {
-    var defaults = JSON.parse(JSON.stringify(DEFAULT_CFG));
-    var previews = { zh: {}, en: {} };
-    ["zh", "en"].forEach(function (lang) {
-      NOTICE_STYLES.forEach(function (style) {
-        previews[lang][style] = localPreview(lang, style);
-      });
-    });
-    var triggerTok = parseThresholdLocal(defaults.trigger, 512000);
-    var resetTok = parseThresholdLocal(defaults.resetBelow, 512000);
-    return {
-      version: UI_VERSION,
-      cwd: null,
-      effectiveConfig: JSON.parse(JSON.stringify(defaults)),
-      defaults: defaults,
-      userConfig: {},
-      userConfigPath: "(standalone preview)",
-      sources: {
-        pluginBundled: [],
-        workspace: { path: null, loaded: false },
-        pluginData: { path: null, loaded: false },
-        userGlobal: { path: "", loaded: false },
-        envOverrides: []
-      },
-      envOverrides: [],
-      resolvedAt512k: {
-        trigger: { raw: defaults.trigger, tokens: triggerTok, label: formatThresholdLocal(defaults.trigger, triggerTok, 512000) },
-        resetBelow: { raw: defaults.resetBelow, tokens: resetTok, label: formatThresholdLocal(defaults.resetBelow, resetTok, 512000) }
-      },
-      validNoticeStyles: NOTICE_STYLES.slice(),
-      modelOverrideKeys: MODEL_KEYS.slice(),
-      doctor: {
-        liveProbe: { supported: false, reason: "standalone-preview" },
-        liveDesktopProbe: { supported: false, reason: "standalone-preview" },
-        siblingCompactGuardDetected: false,
-        configSources: {
-          pluginBundled: [],
-          workspace: { path: null, loaded: false },
-          pluginData: { path: null, loaded: false },
-          userGlobal: { path: "", loaded: false },
-          envOverrides: []
-        },
-        backgroundQueueStatus: { watcherActive: false, queuedCount: 0, queuedConversations: [] },
-        recentConversations: []
-      },
-      noticePreviews: previews
-    };
-  }
-
-  function resolveLang() {
-    var cfgLang = state && state.effectiveConfig ? state.effectiveConfig.language : null;
-    if (userLangChosen) {
-      // keep explicit UI toggle
-    } else if (cfgLang === "zh" || cfgLang === "en") {
-      uiLang = cfgLang;
-    } else {
-      var loc = String(hostLocale || navigator.language || "en").toLowerCase();
-      uiLang = loc.indexOf("zh") === 0 ? "zh" : "en";
-    }
-    document.documentElement.setAttribute("lang", uiLang === "zh" ? "zh-CN" : "en");
-  }
-
-  function stableValue(value) {
-    if (Array.isArray(value)) return value.map(stableValue);
-    if (value && typeof value === "object") {
-      var out = {};
-      Object.keys(value).sort().forEach(function (k) { out[k] = stableValue(value[k]); });
-      return out;
-    }
-    return value;
-  }
-  function stableString(value) {
-    return JSON.stringify(stableValue(value));
-  }
-  function isDirty() {
-    return !!draft && !!baseline && stableString(draft) !== stableString(baseline);
-  }
-  function computeUpdates() {
-    var updates = {};
-    var keys = {};
-    Object.keys(draft).forEach(function (k) { keys[k] = true; });
-    Object.keys(baseline).forEach(function (k) { keys[k] = true; });
-    Object.keys(keys).forEach(function (k) {
-      if (stableString(draft[k]) !== stableString(baseline[k])) updates[k] = draft[k];
-    });
-    return updates;
-  }
-
-  function applyState(snap, opts) {
-    if (!snap || typeof snap !== "object" || !snap.effectiveConfig) return;
-    opts = opts || {};
-    state = snap;
-    if (opts.preserveDraft && draft && baseline) {
-      // keep in-progress edits while refreshing diagnostics
-    } else {
-      baseline = JSON.parse(JSON.stringify(snap.effectiveConfig));
-      draft = JSON.parse(JSON.stringify(snap.effectiveConfig));
-      if (!opts.keepLang) resolveLang();
-    }
-    renderApp();
-  }
-
-  function setStatus(text, kind) {
-    var el = document.getElementById("save-status");
-    if (!el) return;
-    el.textContent = text || "";
-    el.className = "save-status" + (kind ? " status-" + kind : "");
-  }
-
-  function toggleRow(key, label, hint, extra) {
-    var on = !!draft[key];
-    return '<div class="row">' +
-      '<div class="row-text"><div class="row-label">' + esc(label) + '</div>' +
-      (hint ? '<div class="row-hint">' + esc(hint) + '</div>' : '') + '</div>' +
-      '<div class="row-controls">' + (extra || '') +
-      '<button type="button" class="switch' + (on ? ' on' : '') + '" role="switch" aria-checked="' + (on ? 'true' : 'false') + '" aria-label="' + esc(label) + '" data-action="toggle-key" data-key="' + esc(key) + '"><span class="knob"></span></button>' +
-      '</div></div>';
-  }
-
-  function card(id, title, sub, body) {
-    return '<section class="card" id="' + id + '">' +
-      '<div class="card-head"><h2>' + esc(title) + '</h2>' + (sub ? '<p>' + esc(sub) + '</p>' : '') + '</div>' +
-      '<div class="card-body">' + body + '</div></section>';
-  }
-
-  function numField(key, label, hint, opts) {
-    opts = opts || {};
-    var step = opts.step || (opts.float ? "0.1" : "1");
-    return '<label class="field">' +
-      '<span class="field-label">' + esc(label) + '</span>' +
-      '<span class="input-wrap"><input type="number" inputmode="decimal" data-bind="' + esc(key) + '" data-kind="' + (opts.float ? 'float' : 'int') + '" value="' + esc(draft[key]) + '" min="0" step="' + step + '" />' +
-      (opts.suffix ? '<span class="suffix">' + esc(opts.suffix) + '</span>' : '') + '</span>' +
-      (hint ? '<span class="field-hint">' + esc(hint) + '</span>' : '') + '</label>';
-  }
-
-  function thresholdField(key, label, hint) {
-    var val = draft[key] === null || draft[key] === undefined ? "off" : draft[key];
-    return '<label class="field">' +
-      '<span class="field-label">' + esc(label) + '</span>' +
-      '<input type="text" data-bind="' + esc(key) + '" data-kind="threshold" value="' + esc(val) + '" placeholder="55% / 280k / off" />' +
-      '<span class="token-badge" id="badge-' + esc(key) + '"></span>' +
-      (hint ? '<span class="field-hint">' + esc(hint) + '</span>' : '') + '</label>';
-  }
-
-  function langField() {
-    var options = [["auto", t("langAuto")], ["zh", t("langZh")], ["en", t("langEn")]];
-    return '<label class="field"><span class="field-label">' + esc(t("language")) + '</span>' +
-      '<select data-bind="language" data-kind="select">' +
-      options.map(function (o) {
-        return '<option value="' + o[0] + '"' + (draft.language === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
-      }).join("") +
-      '</select><span class="field-hint">' + esc(t("languageHint")) + '</span></label>';
-  }
-
-  function renderCore() {
-    var styles = (state.validNoticeStyles && state.validNoticeStyles.length) ? state.validNoticeStyles : NOTICE_STYLES;
-    var names = { card: t("styleCard"), compact: t("styleCompact"), detailed: t("styleDetailed"), off: t("styleOff") };
-    var hints = { card: t("hintCard"), compact: t("hintCompact"), detailed: t("hintDetailed"), off: t("hintOff") };
-    var styleCards = styles.map(function (st) {
-      var active = draft.noticeStyle === st;
-      return '<button type="button" class="style-card' + (active ? ' selected' : '') + '" data-action="set-style" data-style="' + esc(st) + '" aria-pressed="' + (active ? 'true' : 'false') + '">' +
-        '<span class="style-name">' + esc(names[st] || st) + '</span>' +
-        '<span class="style-desc">' + esc(hints[st] || "") + '</span></button>';
-    }).join("");
-    var body =
-      toggleRow("enabled", t("master"), t("masterHint")) +
-      toggleRow("dryRun", t("dryRun"), t("dryRunHint")) +
-      '<div class="group-label">' + esc(t("noticeStyle")) + '<span class="group-hint">' + esc(t("noticeStyleHint")) + '</span></div>' +
-      '<div class="style-grid">' + styleCards + '</div>' +
-      '<div class="preview-wrap"><div class="preview-head"><span>' + esc(t("preview")) + '</span><span class="preview-tag">' + esc(uiLang === "zh" ? "中文" : "EN") + '</span></div>' +
-      '<div id="preview-box" class="preview-box"></div></div>' +
-      toggleRow("desktopToast", t("toast"), t("toastHint"),
-        '<button type="button" class="btn btn-secondary btn-small" data-action="test-toast"' + (busy === "toast" ? ' disabled' : '') + '>' + esc(t("testToast")) + '</button>') +
-      toggleRow("notifyOnSkip", t("notifySkip"), t("notifySkipHint")) +
-      '<div class="grid-2">' + langField() + '</div>';
-    return card("section-core", t("coreTitle"), t("coreSub"), body);
-  }
-
-  function previewText(style) {
-    var previews = state && state.noticePreviews;
-    var langMap = previews && previews[uiLang] ? previews[uiLang] : ((previews && previews.en) || {});
-    if (typeof langMap[style] === "string") return langMap[style];
-    return localPreview(uiLang, style);
-  }
-
-  function appendInlineFormatted(parent, text) {
-    var re = /(\*\*[^*]+\*\*|`[^`]+`)/g;
-    var last = 0;
-    var m;
-    while ((m = re.exec(text)) !== null) {
-      if (m.index > last) {
-        parent.appendChild(document.createTextNode(text.slice(last, m.index)));
-      }
-      var tok = m[0];
-      if (tok.slice(0, 2) === "**") {
-        var strong = document.createElement("strong");
-        strong.textContent = tok.slice(2, -2);
-        parent.appendChild(strong);
-      } else {
-        var code = document.createElement("code");
-        code.textContent = tok.slice(1, -1);
-        parent.appendChild(code);
-      }
-      last = m.index + tok.length;
-    }
-    if (last < text.length) {
-      parent.appendChild(document.createTextNode(text.slice(last)));
-    }
-  }
-
-  function updatePreview() {
-    var box = document.getElementById("preview-box");
-    if (!box || !draft) return;
-    var style = draft.noticeStyle || "card";
-    box.className = "preview-box preview-" + style;
-    box.textContent = "";
-    if (style === "off") {
-      var p = document.createElement("span");
-      p.className = "preview-empty";
-      p.textContent = t("previewOffMsg");
-      box.appendChild(p);
-      return;
-    }
-    var raw = String(previewText(style) || "");
-    var wrap = document.createElement("div");
-    wrap.className = "preview-rendered";
-    var lines = raw.split(/\r?\n/);
-    lines.forEach(function (line) {
-      var clean = line.replace(/^>\s?/, "").trim();
-      if (!clean) return;
-      var alertMatch = clean.match(/^\[!(NOTE|IMPORTANT|TIP|WARNING)\]$/i);
-      if (alertMatch) {
-        var badge = document.createElement("span");
-        badge.className = "preview-badge";
-        badge.textContent = alertMatch[1].toUpperCase();
-        wrap.appendChild(badge);
-        return;
-      }
-      var row = document.createElement("p");
-      row.className = "preview-line";
-      appendInlineFormatted(row, clean);
-      wrap.appendChild(row);
-    });
-    box.appendChild(wrap);
-  }
-
-  function updateThresholdBadges() {
-    if (!draft) return;
-    ["trigger", "resetBelow"].forEach(function (key) {
-      var el = document.getElementById("badge-" + key);
-      if (!el) return;
-      var tokens = parseThresholdLocal(draft[key], 512000);
-      if (tokens === null) {
-        el.textContent = t("offShort");
-        el.classList.add("badge-off");
-      } else {
-        el.textContent = "≈ " + Math.round(tokens / 1000) + "K / 512K · " + formatThresholdLocal(draft[key], tokens, 512000);
-        el.classList.remove("badge-off");
-      }
-    });
+  function tokenBadge(raw) {
+    if (validateThreshold(raw)) return "!";
+    var t512 = parseThresholdLocal(raw, SAMPLE_CAP);
+    if (t512 === null) return t("offShort");
+    var t200 = parseThresholdLocal(raw, SMALL_CAP);
+    return Math.round(t512 / 1000) + "K / 512K · " + Math.round(t200 / 1000) + "K / 200K";
   }
 
   function formatRemaining(sec) {
@@ -946,267 +1358,876 @@ input[type="number"]{font-variant-numeric:tabular-nums}
     return rem ? h + "h " + rem + "m" : h + "h";
   }
 
-  function renderQueue() {
-    var bg = (state.doctor && state.doctor.backgroundQueueStatus) || {};
-    var items = bg.queuedConversations || [];
-    var watcherActive = !!bg.watcherActive;
-    var bgWait = Number(draft.backgroundWaitSeconds);
-    var presets = [[900, t("preset15")], [1800, t("preset30")], [3600, t("preset60")]];
-    var presetBtns = presets.map(function (p) {
-      return '<button type="button" class="preset' + (bgWait === p[0] ? ' selected' : '') + '" data-action="bg-preset" data-sec="' + p[0] + '">' + esc(p[1]) + '</button>';
-    }).join("");
-    var queueRows = items.length ? items.map(function (item) {
-      var title = item.title || item.conversationId || item.cidPrefix || "conversation";
-      var pct = item.pct !== null && item.pct !== undefined ? Math.round(Number(item.pct)) + "%" : "";
-      var cid = item.conversationId || "";
-      return '<div class="queue-item">' +
-        '<div class="queue-main"><div class="queue-title">' + esc(title) + '</div>' +
-        '<div class="queue-meta">' + (pct ? '<span class="pill pill-info">' + esc(pct) + '</span>' : '') +
-        '<span>' + esc(t("expiresIn")) + ' ' + esc(formatRemaining(item.expiresInSeconds)) + '</span></div></div>' +
-        '<button type="button" class="btn btn-danger-ghost btn-small" data-action="queue-remove" data-cid="' + esc(cid) + '"' + (busy === "queue" || !cid ? ' disabled' : '') + '>' + esc(t("remove")) + '</button>' +
-        '</div>';
-    }).join("") : '<div class="empty">' + esc(t("queueEmpty")) + '</div>';
-    var body =
-      toggleRow("backgroundQueue", t("bgQueue"), t("bgQueueHint")) +
-      '<div class="field"><span class="field-label">' + esc(t("bgWait")) + '<span class="group-hint">' + esc(t("bgWaitHint")) + '</span></span>' +
-      '<div class="preset-row">' + presetBtns +
-      '<label class="custom-wait"><span>' + esc(t("customWait")) + '</span><input type="number" min="0" max="86400" step="60" data-bind="backgroundWaitSeconds" data-kind="int" value="' + esc(draft.backgroundWaitSeconds) + '" /></label>' +
-      '</div></div>' +
-      '<div class="grid-2">' +
-      numField("waitForFocusSeconds", t("waitFocus"), t("waitFocusHint"), { suffix: "s" }) +
-      numField("focusPollSeconds", t("focusPoll"), t("focusPollHint"), { float: true, step: "0.1", suffix: "s" }) +
-      '</div>' +
-      '<div class="queue-panel"><div class="queue-head">' +
-      '<span class="panel-title">' + esc(t("queuePanel")) + '</span>' +
-      '<span class="pill ' + (watcherActive ? 'pill-ok' : 'pill-muted') + '">' + esc(t("watcher")) + ' ' + esc(watcherActive ? t("active") : t("watcherIdle")) + '</span>' +
-      '<span class="queue-count">' + esc(items.length + " " + t("queuedCount")) + '</span>' +
-      '<button type="button" class="btn btn-ghost btn-small" data-action="queue-clear"' + (items.length && busy !== "queue" ? '' : ' disabled') + '>' + esc(t("clearQueue")) + '</button>' +
-      '</div>' + queueRows + '</div>';
-    return card("section-queue", t("queueTitle"), t("queueSub"), body);
-  }
-
-  function renderThresholds() {
-    var body =
-      '<div class="grid-2">' +
-      thresholdField("trigger", t("trigger"), t("triggerHint")) +
-      thresholdField("resetBelow", t("resetBelow"), t("resetBelowHint")) +
-      '</div><div class="grid-2">' +
-      numField("cooldownSeconds", t("cooldown"), t("cooldownHint"), { suffix: "s" }) +
-      numField("softSkipRetrySeconds", t("softRetry"), t("softRetryHint"), { suffix: "s" }) +
-      numField("minCallsSinceCompact", t("minCalls"), t("minCallsHint"), {}) +
-      numField("maxAutoCompactions", t("maxCompactions"), t("maxCompactionsHint"), {}) +
-      '</div>';
-    return card("section-thresholds", t("thresholdsTitle"), t("thresholdsSub"), body);
-  }
-
-  function renderSafety() {
-    var body =
-      toggleRow("requireForeground", t("gateForeground"), t("gateForegroundHint")) +
-      toggleRow("requireTitleMatch", t("gateTitle"), t("gateTitleHint")) +
-      toggleRow("strictDraftCheck", t("gateDraft"), t("gateDraftHint")) +
-      toggleRow("skipSubagents", t("skipSubagents"), t("skipSubagentsHint")) +
-      toggleRow("deduplicateWithCompactGuard", t("dedup"), t("dedupHint")) +
-      '<div class="grid-3">' +
-      numField("idleSeconds", t("idle"), t("idleHint"), { float: true, step: "0.1", suffix: "s" }) +
-      numField("settleDelaySeconds", t("settle"), t("settleHint"), { float: true, step: "0.1", suffix: "s" }) +
-      '<label class="field"><span class="field-label">' + esc(t("commandText")) + '</span>' +
-      '<input type="text" class="mono-input" data-bind="commandText" data-kind="text" value="' + esc(draft.commandText) + '" />' +
-      '<span class="field-hint">' + esc(t("commandTextHint")) + '</span></label>' +
-      '</div>';
-    return card("section-safety", t("safetyTitle"), t("safetySub"), body);
-  }
-
-  function modelField(pattern, override, key, label, placeholder, numeric) {
-    var value = override && override[key] !== undefined && override[key] !== null ? override[key] : "";
-    return '<label class="model-field"><span class="field-label">' + esc(label) + '</span>' +
-      '<input type="' + (numeric ? "number" : "text") + '"' + (numeric ? ' min="0" step="1"' : '') +
-      ' data-model-field="' + esc(key) + '" data-pattern="' + esc(pattern) + '" value="' + esc(value) + '" placeholder="' + esc(placeholder || "") + '" /></label>';
-  }
-
-  function renderModels() {
-    var tbm = draft.thresholdsByModel && typeof draft.thresholdsByModel === "object" ? draft.thresholdsByModel : {};
-    var entries = Object.keys(tbm).map(function (pat) {
-      return [pat, (tbm[pat] && typeof tbm[pat] === "object") ? tbm[pat] : {}];
+  function rowsFromMap(map) {
+    var out = [];
+    if (!map || typeof map !== "object") return out;
+    Object.keys(map).forEach(function (pat) {
+      var ov = map[pat] && typeof map[pat] === "object" ? map[pat] : {};
+      var row = { pattern: pat };
+      MODEL_KEYS.forEach(function (k) {
+        row[k] = ov[k] === undefined || ov[k] === null ? "" : String(ov[k]);
+      });
+      out.push(row);
     });
-    var rows = entries.length ? entries.map(function (pair) {
-      var pat = pair[0];
-      var ov = pair[1];
-      return '<div class="model-row">' +
-        '<div class="model-head">' +
-        '<label class="model-pattern-wrap"><span class="field-label">' + esc(t("modelPattern")) + '</span>' +
-        '<input type="text" class="mono-input" data-model-pattern-input="1" data-old-pattern="' + esc(pat) + '" value="' + esc(pat) + '" /></label>' +
-        '<button type="button" class="btn btn-danger-ghost btn-small" data-action="remove-model" data-pattern="' + esc(pat) + '">' + esc(t("remove")) + '</button>' +
-        '</div>' +
-        '<div class="model-grid">' +
-        modelField(pat, ov, "trigger", t("modelTrigger"), "50%", false) +
-        modelField(pat, ov, "resetBelow", t("modelReset"), "20%", false) +
-        modelField(pat, ov, "cooldownSeconds", t("modelCooldown"), "", true) +
-        modelField(pat, ov, "minCallsSinceCompact", t("modelMinCalls"), "", true) +
-        modelField(pat, ov, "maxAutoCompactions", t("modelMaxComp"), "", true) +
-        modelField(pat, ov, "waitForFocusSeconds", t("modelWaitFocus"), "", true) +
-        modelField(pat, ov, "backgroundWaitSeconds", t("modelBgWait"), "", true) +
-        '</div></div>';
-    }).join("") : '<div class="empty">' + esc(t("noModels")) + '</div>';
-    var body = '<div class="models-list">' + rows + '</div>' +
-      '<button type="button" class="btn btn-secondary" data-action="add-model">' + esc(t("addModel")) + '</button>';
-    return card("section-models", t("modelsTitle"), t("modelsSub"), body);
+    return out;
   }
 
-  function renderDoctor() {
-    var doc = state.doctor || {};
-    var probe = doc.liveProbe || doc.liveDesktopProbe || {};
-    var sources = doc.configSources || state.sources || {};
-    var recent = doc.recentConversations || [];
-    var yn = function (v) { return v ? t("yes") : t("no"); };
-    var probeBody;
-    if (probe.supported === false) {
-      probeBody = '<div class="diag-row"><span>' + esc(t("probe")) + '</span><span class="pill pill-muted">' +
-        esc(t("probeUnsupported")) + (probe.reason ? ' · ' + esc(probe.reason) : '') + '</span></div>';
-    } else {
-      probeBody =
-        '<div class="diag-row"><span>' + esc(t("probeProcess")) + '</span><code>' + esc(probe.processName || t("unknown")) + '</code></div>' +
-        '<div class="diag-row"><span>' + esc(t("probeWindow")) + '</span><code>' + esc(probe.windowTitle || "—") + '</code></div>' +
-        '<div class="diag-row"><span>' + esc(t("probeForeground")) + '</span><span class="pill ' + (probe.isAntigravityForeground ? 'pill-ok' : 'pill-muted') + '">' + esc(yn(probe.isAntigravityForeground)) + '</span></div>' +
-        '<div class="diag-row"><span>' + esc(t("probeIdle")) + '</span><code>' + esc(probe.idleSeconds !== undefined && probe.idleSeconds !== null ? probe.idleSeconds : "—") + '</code></div>' +
-        (probe.error ? '<div class="diag-row"><span>error</span><code>' + esc(probe.error) + '</code></div>' : '');
+  function rowsToMap(rows) {
+    var out = {};
+    (rows || []).forEach(function (row) {
+      var pat = String(row.pattern || "").trim();
+      if (!pat) return;
+      var ov = {};
+      MODEL_KEYS.forEach(function (k) {
+        var raw = String(row[k] == null ? "" : row[k]).trim();
+        if (!raw) return;
+        if (k === "trigger" || k === "resetBelow") ov[k] = raw;
+        else ov[k] = parseInt(raw, 10);
+      });
+      out[pat] = ov;
+    });
+    return out;
+  }
+
+  function draftFromConfig(cfg) {
+    var c = JSON.parse(JSON.stringify(cfg || DEFAULT_CFG));
+    c._modelRows = rowsFromMap(c.thresholdsByModel);
+    return c;
+  }
+
+  function exportConfigFromDraft(d) {
+    var out = {};
+    Object.keys(DEFAULT_CFG).forEach(function (k) {
+      if (k === "thresholdsByModel") {
+        out.thresholdsByModel = rowsToMap(d._modelRows);
+      } else {
+        out[k] = d[k];
+      }
+    });
+    return out;
+  }
+
+  function stableVal(v) {
+    if (Array.isArray(v)) return v.map(stableVal);
+    if (v && typeof v === "object") {
+      var r = {};
+      Object.keys(v).sort().forEach(function (k) { r[k] = stableVal(v[k]); });
+      return r;
     }
-    var workspacePath = sources.workspace && sources.workspace.path ? sources.workspace.path : "";
-    var pluginDataPath = sources.pluginData && sources.pluginData.path ? sources.pluginData.path : "";
-    var userPath = (sources.userGlobal && sources.userGlobal.path) || state.userConfigPath || "";
-    var bundled = (sources.pluginBundled || []).length;
-    var envList = sources.envOverrides || [];
-    var wsLoaded = !!(sources.workspace && sources.workspace.loaded);
-    var pdLoaded = !!(sources.pluginData && sources.pluginData.loaded);
-    var userLoaded = !!(sources.userGlobal && sources.userGlobal.loaded);
-    var layerRows =
-      '<div class="diag-row"><span>' + esc(t("layerBundled")) + '</span><span class="pill pill-muted">' + esc(bundled + " · " + (bundled ? t("loaded") : t("notLoaded"))) + '</span></div>' +
-      '<div class="diag-row"><span>' + esc(t("layerWorkspace")) + '</span><span class="layer-val">' + esc(workspacePath || "—") + ' <span class="pill ' + (wsLoaded ? 'pill-ok' : 'pill-muted') + '">' + esc(wsLoaded ? t("loaded") : t("notLoaded")) + '</span></span></div>' +
-      '<div class="diag-row"><span>' + esc(t("layerPluginData")) + '</span><span class="layer-val">' + esc(pluginDataPath || "—") + ' <span class="pill ' + (pdLoaded ? 'pill-ok' : 'pill-muted') + '">' + esc(pdLoaded ? t("loaded") : t("notLoaded")) + '</span></span></div>' +
-      '<div class="diag-row"><span>' + esc(t("layerUser")) + '</span><span class="layer-val"><code>' + esc(userPath || "—") + '</code> <span class="pill ' + (userLoaded ? 'pill-ok' : 'pill-muted') + '">' + esc(userLoaded ? t("loaded") : t("notLoaded")) + '</span></span></div>' +
-      '<div class="diag-row"><span>' + esc(t("layerEnv")) + '</span><span class="layer-val">' +
-      (envList.length ? envList.map(function (e) { return '<code>' + esc(e) + '</code>'; }).join(" ") : '<span class="pill pill-muted">' + esc(t("none")) + '</span>') +
-      '</span></div>';
-    var recentRows = recent.length ? recent.map(function (c) {
-      var pct = Number(c.lastPct);
-      var hasPct = c.lastPct !== null && c.lastPct !== undefined && isFinite(pct);
-      var width = hasPct ? Math.max(0, Math.min(100, pct)) : 0;
-      var outcome = c.lastOutcome ? ' · ' + c.lastOutcome : "";
-      return '<div class="recent-item">' +
-        '<div class="recent-head"><code>' + esc(c.cidPrefix || "") + '</code>' +
-        '<span class="recent-meta">' + (hasPct ? Math.round(pct) + '%' : '—') + ' · ' + esc(c.compactionCount || 0) + ' ' + esc(t("compactionsShort")) + esc(outcome) + '</span></div>' +
-        '<div class="mini-bar"><div class="mini-fill" style="width:' + width + '%"></div></div></div>';
-    }).join("") : '<div class="empty">' + esc(t("noRecent")) + '</div>';
-    var body =
-      '<div class="diag-block"><div class="block-title">' + esc(t("probe")) + '</div>' + probeBody + '</div>' +
-      '<div class="diag-block"><div class="block-title">' + esc(t("guardLabel")) + '</div><span class="pill ' + (doc.siblingCompactGuardDetected ? 'pill-ok' : 'pill-muted') + '">' +
-      esc(doc.siblingCompactGuardDetected ? t("guardDetected") : t("guardNot")) + '</span></div>' +
-      '<div class="diag-block"><div class="block-title">' + esc(t("layers")) + '</div>' + layerRows + '</div>' +
-      '<div class="diag-block"><div class="block-title">' + esc(t("recent")) + '</div>' + recentRows + '</div>';
-    return card("section-doctor", t("doctorTitle"), t("doctorSub"), body);
+    return v;
   }
+  function stableStr(v) { return JSON.stringify(stableVal(v)); }
 
-  function renderBanner() {
-    var banner = document.getElementById("env-banner");
-    if (!banner) return;
-    var env = (state && state.envOverrides && state.envOverrides.length) ? state.envOverrides : ((state && state.sources && state.sources.envOverrides) || []);
-    if (state && env.length) {
-      banner.classList.remove("hidden");
-      banner.innerHTML = '<strong>' + esc(t("envBanner")) + '</strong> ' +
-        env.map(function (e) { return '<code>' + esc(e) + '</code>'; }).join(" ");
-    } else {
-      banner.classList.add("hidden");
-      banner.innerHTML = "";
+  function collectErrors() {
+    var errs = {};
+    if (!draft) return errs;
+    ["trigger", "resetBelow"].forEach(function (k) {
+      var m = validateThreshold(draft[k]);
+      if (m) errs[k] = m;
+    });
+    ["cooldownSeconds", "softSkipRetrySeconds", "minCallsSinceCompact", "maxAutoCompactions", "waitForFocusSeconds"].forEach(function (k) {
+      var raw = String(draft[k] == null ? "" : draft[k]).trim();
+      var n = Number(raw);
+      if (raw === "" || !isFinite(n) || Math.floor(n) !== n || n < 0) errs[k] = t("errNonNegInt");
+    });
+    var bgRaw = String(draft.backgroundWaitSeconds == null ? "" : draft.backgroundWaitSeconds).trim();
+    var bgN = Number(bgRaw);
+    if (bgRaw === "" || !isFinite(bgN) || Math.floor(bgN) !== bgN || bgN < 0 || bgN > 86400) {
+      errs.backgroundWaitSeconds = t("errBgWait");
     }
+    ["settleDelaySeconds", "focusPollSeconds", "idleSeconds"].forEach(function (k) {
+      var raw = String(draft[k] == null ? "" : draft[k]).trim();
+      var n = Number(raw);
+      if (raw === "" || !isFinite(n) || n < 0) errs[k] = t("errNonNegFloat");
+    });
+    if (typeof draft.commandText !== "string" || !draft.commandText.trim()) {
+      errs.commandText = t("errCmdEmpty");
+    }
+    var seen = {};
+    (draft._modelRows || []).forEach(function (row, idx) {
+      var pat = String(row.pattern || "").trim();
+      var hasVal = MODEL_KEYS.some(function (k) { return String(row[k] || "").trim() !== ""; });
+      if (!pat && hasVal) errs["m-" + idx + "-pattern"] = t("errEmptyPattern");
+      else if (pat) {
+        var low = pat.toLowerCase();
+        if (seen[low]) errs["m-" + idx + "-pattern"] = t("errDupModel");
+        seen[low] = true;
+      }
+      MODEL_KEYS.forEach(function (k) {
+        var raw = String(row[k] == null ? "" : row[k]).trim();
+        if (!raw) return;
+        if (k === "trigger" || k === "resetBelow") {
+          var tm = validateThreshold(raw);
+          if (tm) errs["m-" + idx + "-" + k] = tm;
+        } else {
+          var mn = Number(raw);
+          if (!isFinite(mn) || Math.floor(mn) !== mn || mn < 0 || (k === "backgroundWaitSeconds" && mn > 86400)) {
+            errs["m-" + idx + "-" + k] = k === "backgroundWaitSeconds" ? t("errBgWait") : t("errNonNegInt");
+          }
+        }
+      });
+    });
+    return errs;
   }
 
-  function syncChrome() {
-    var setText = function (id, text) {
-      var el = document.getElementById(id);
-      if (el) el.textContent = text;
+  function computeUpdates() {
+    var cur = exportConfigFromDraft(draft);
+    var base = exportConfigFromDraft(baseline);
+    var updates = {};
+    Object.keys(DEFAULT_CFG).forEach(function (k) {
+      if (stableStr(cur[k]) !== stableStr(base[k])) updates[k] = cur[k];
+    });
+    return updates;
+  }
+
+  function countDirty() {
+    if (!draft || !baseline) return 0;
+    return Object.keys(computeUpdates()).length;
+  }
+
+  // ------------------------------------------------------------------
+  // Fallback preview & state
+  // ------------------------------------------------------------------
+
+  function localPreview(lang, style) {
+    if (style === "off") return "";
+    var bar = "▰▰▰▰▰▰▱▱▱▱";
+    if (style === "card") {
+      return lang === "zh"
+        ? "> [!NOTE]\n> **Auto-Compact · 安全闸门已拦截** · `" + bar + "` **55%** (`282.0k / 512k`) · Antigravity 不在前台（未抢焦点）  \n> 如需压缩请直接输入 `/compact <下一步>`（`0` Token 注入 · 零改动原内容）"
+        : "> [!NOTE]\n> **Auto-Compact · Safety Gate Held** · `" + bar + "` **55%** (`282.0k / 512k`) · Antigravity was not foreground (refused to steal focus)  \n> Run `/compact <next-step>` manually when ready (`0` tokens injected · content untouched)";
+    }
+    if (style === "compact") {
+      return lang === "zh"
+        ? "> ⚡ **Auto-Compact** · `" + bar + "` **55%** (`282.0k/512k`) · 窗口不在前台 · 手动 `/compact`"
+        : "> ⚡ **Auto-Compact** · `" + bar + "` **55%** (`282.0k/512k`) · not foreground · manual `/compact`";
+    }
+    return lang === "zh"
+      ? "**[Auto-Compact] 上轮未自动压缩（安全闸门已拦截）**\n- 原因：Antigravity 不在前台（未抢焦点）\n- 当前上下文：`282.0k / 512k`（**55%**）· 如需压缩，直接输入 `/compact <下一步>` 即可。（零 Token 注入）"
+      : "**[Auto-Compact] Skipped auto-compact on last turn (safety gate held)**\n- Reason: Antigravity was not foreground (refused to steal focus)\n- Current context: `282.0k / 512k` (**55%**) — run `/compact <next-step>` manually when ready. *(0 tokens injected.)*";
+  }
+
+  function buildFallbackState() {
+    var defaults = JSON.parse(JSON.stringify(DEFAULT_CFG));
+    var previews = { zh: {}, en: {} };
+    ["zh", "en"].forEach(function (l) {
+      NOTICE_STYLES.forEach(function (s) { previews[l][s] = localPreview(l, s); });
+    });
+    return {
+      version: UI_VERSION,
+      cwd: null,
+      effectiveConfig: JSON.parse(JSON.stringify(defaults)),
+      defaults: defaults,
+      userConfig: {},
+      userConfigPath: "~/.gemini/config/auto-compact.json",
+      sources: {
+        pluginBundled: ["config.json"],
+        workspace: { path: null, loaded: false },
+        pluginData: { path: null, loaded: false },
+        userGlobal: { path: "~/.gemini/config/auto-compact.json", loaded: false },
+        envOverrides: []
+      },
+      envOverrides: [],
+      validNoticeStyles: NOTICE_STYLES.slice(),
+      modelOverrideKeys: MODEL_KEYS.slice(),
+      doctor: {
+        liveProbe: { supported: true, processName: "antigravity.exe", windowTitle: "Antigravity Preview", isAntigravityForeground: true, idleSeconds: 1.2 },
+        siblingCompactGuardDetected: false,
+        configSources: { pluginBundled: ["config.json"], workspace: { path: null, loaded: false }, pluginData: { path: null, loaded: false }, userGlobal: { path: "~/.gemini/config/auto-compact.json", loaded: false }, envOverrides: [] },
+        backgroundQueueStatus: { watcherActive: false, queuedCount: 0, queuedConversations: [] },
+        recentConversations: []
+      },
+      noticePreviews: previews
     };
-    setText("hdr-title", t("appTitle"));
-    setText("hdr-sub", t("subtitle"));
-    setText("hdr-version", "v" + ((state && state.version) || UI_VERSION));
-    var pill = document.getElementById("hdr-enabled");
-    if (pill && draft) {
-      var on = !!draft.enabled;
-      pill.textContent = on ? t("statusOn") : t("statusOff");
-      pill.className = "pill " + (on ? "pill-ok" : "pill-muted");
+  }
+
+  function resolveLang() {
+    var cfgLang = state && state.effectiveConfig ? state.effectiveConfig.language : null;
+    if (userLangChosen) {
+      // keep explicit toggle
+    } else if (cfgLang === "zh" || cfgLang === "en") {
+      uiLang = cfgLang;
+    } else {
+      var loc = String(hostLocale || (typeof navigator !== "undefined" ? navigator.language : "en")).toLowerCase();
+      uiLang = loc.indexOf("zh") === 0 ? "zh" : "en";
     }
-    var zhBtn = document.getElementById("ui-lang-zh");
-    var enBtn = document.getElementById("ui-lang-en");
-    if (zhBtn) zhBtn.classList.toggle("active", uiLang === "zh");
-    if (enBtn) enBtn.classList.toggle("active", uiLang === "en");
-    setText("btn-refresh", t("refresh"));
-    var resetBtn = document.getElementById("btn-reset");
-    if (resetBtn) {
-      resetBtn.textContent = resetArmed ? t("resetConfirm") : t("reset");
-      resetBtn.classList.toggle("armed", resetArmed);
-    }
-    setText("btn-discard", t("discard"));
-    var saveBtn = document.getElementById("btn-save");
-    if (saveBtn) saveBtn.textContent = busy === "save" ? t("saving") : t("save");
-    document.title = t("appTitle");
     document.documentElement.setAttribute("lang", uiLang === "zh" ? "zh-CN" : "en");
+  }
+
+  function previewLang() {
+    var lang = draft ? draft.language : "auto";
+    if (lang === "zh" || lang === "en") return lang;
+    return uiLang === "zh" ? "zh" : "en";
+  }
+
+  function applyState(snap, opts) {
+    if (!snap || typeof snap !== "object" || !snap.effectiveConfig) return;
+    opts = opts || {};
+    state = snap;
+    if (!opts.preserveDraft || !draft || !baseline) {
+      baseline = draftFromConfig(snap.effectiveConfig);
+      draft = draftFromConfig(snap.effectiveConfig);
+      touched = {};
+      submitAttempted = false;
+      if (!opts.keepLang) resolveLang();
+    }
+    renderAll();
+  }
+
+  function setStatus(msg, kind) {
+    statusMsg = msg || "";
+    statusKind = kind || "";
+    if (statusTimer) clearTimeout(statusTimer);
+    if (msg) {
+      statusTimer = setTimeout(function () {
+        statusTimer = null;
+        statusMsg = "";
+        statusKind = "";
+        updateFooter();
+      }, 3800);
+      announce(msg);
+    }
+    updateFooter();
+  }
+
+  // ------------------------------------------------------------------
+  // Live targeted updates
+  // ------------------------------------------------------------------
+
+  function appendInlineFormatted(parent, text) {
+    var re = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+    var last = 0;
+    var m;
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+      var tok = m[0];
+      if (tok.slice(0, 2) === "**") {
+        var strong = document.createElement("strong");
+        strong.textContent = tok.slice(2, -2);
+        parent.appendChild(strong);
+      } else {
+        var code = document.createElement("code");
+        code.textContent = tok.slice(1, -1);
+        parent.appendChild(code);
+      }
+      last = m.index + tok.length;
+    }
+    if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+  }
+
+  function updatePreview() {
+    var canvas = document.getElementById("previewCanvas");
+    if (!canvas || !draft) return;
+    var style = draft.noticeStyle || "card";
+    var plang = previewLang();
+    var tag = document.getElementById("previewLangTag");
+    if (tag) tag.textContent = plang === "zh" ? "中文" : "EN";
+
+    canvas.textContent = "";
+    var box = document.createElement("div");
+    box.className = "preview-box preview-" + style;
+    if (style === "off") {
+      box.textContent = t("previewOffMsg");
+      canvas.appendChild(box);
+      return;
+    }
+    var previews = state && state.noticePreviews;
+    var langMap = previews && previews[plang] ? previews[plang] : ((previews && previews.en) || {});
+    var raw = typeof langMap[style] === "string" ? langMap[style] : localPreview(plang, style);
+    var wrap = document.createElement("div");
+    wrap.className = "preview-rendered";
+    String(raw).split(/\r?\n/).forEach(function (line) {
+      var clean = line.replace(/^>\s?/, "").trim();
+      if (!clean) return;
+      var am = clean.match(/^\[!(NOTE|IMPORTANT|TIP|WARNING)\]$/i);
+      if (am) {
+        var badge = document.createElement("span");
+        badge.className = "preview-badge";
+        badge.textContent = am[1].toUpperCase();
+        wrap.appendChild(badge);
+        return;
+      }
+      var p = document.createElement("p");
+      p.className = "preview-line";
+      appendInlineFormatted(p, clean);
+      wrap.appendChild(p);
+    });
+    box.appendChild(wrap);
+    canvas.appendChild(box);
+  }
+
+  function renderRulerMarkup() {
+    var pReset = pctOf(draft.resetBelow, SAMPLE_CAP);
+    var pTrig = pctOf(draft.trigger, SAMPLE_CAP);
+    var segs = "";
+    if (pReset !== null) segs += '<span class="ruler-seg reset" style="left:0%;width:' + pReset.toFixed(1) + '%"></span>';
+    if (pTrig !== null) {
+      var start = pReset !== null && pReset < pTrig ? pReset : 0;
+      segs += '<span class="ruler-seg ready" style="left:' + start.toFixed(1) + '%;width:' + (pTrig - start).toFixed(1) + '%"></span>';
+      segs += '<span class="ruler-seg fire" style="left:' + pTrig.toFixed(1) + '%;width:' + (100 - pTrig).toFixed(1) + '%"></span>';
+    }
+    var pins = "";
+    if (pReset !== null) pins += '<span class="ruler-pin" style="left:' + Math.max(4, Math.min(96, pReset)).toFixed(1) + '%">' + Math.round(pReset) + '%</span>';
+    if (pTrig !== null) pins += '<span class="ruler-pin" style="left:' + Math.max(4, Math.min(96, pTrig)).toFixed(1) + '%">' + Math.round(pTrig) + '%</span>';
+
+    var warnHtml = (pReset !== null && pTrig !== null && pReset >= pTrig)
+      ? '<div class="order-warn">' + esc(t("orderWarn", { a: thresholdLabel(draft.resetBelow), b: thresholdLabel(draft.trigger) })) + '</div>'
+      : '';
+
+    var chips = TRIGGER_PRESETS.map(function (p) {
+      var active = String(draft.trigger).toLowerCase() === p.trigger.toLowerCase() &&
+        String(draft.resetBelow).toLowerCase() === p.resetBelow.toLowerCase();
+      return '<button type="button" class="chip' + (active ? " active" : "") + '" data-action="apply-preset" data-preset="' + p.id + '">' + esc(t(p.labelKey)) + '</button>';
+    }).join("");
+
+    return (
+      '<div class="ruler-top"><span class="ruler-title">' + esc(t("rulerTitle")) + '</span><div class="preset-chips">' + chips + '</div></div>' +
+      '<div class="ruler-track">' + segs + '</div>' +
+      '<div class="ruler-pins">' + pins + '</div>' +
+      '<div class="ruler-legend">' +
+        '<span class="legend-item"><span class="dot reset"></span>' + esc(t("legendReset")) + ': ' + esc(thresholdLabel(draft.resetBelow)) + '</span>' +
+        '<span class="legend-item"><span class="dot trigger"></span>' + esc(t("legendTrigger")) + ': ' + esc(thresholdLabel(draft.trigger)) + '</span>' +
+      '</div>' + warnHtml
+    );
+  }
+
+  function syncValidationDom() {
+    var errs = collectErrors();
+    var els = document.querySelectorAll("[data-err-key]");
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      var key = el.getAttribute("data-err-key");
+      var show = !!(errs[key] && (touched[key] || submitAttempted));
+      el.classList.toggle("invalid", show);
+      el.setAttribute("aria-invalid", show ? "true" : "false");
+      var errEl = document.getElementById("err-" + key);
+      if (errEl) {
+        errEl.textContent = show ? errs[key] : "";
+        errEl.classList.toggle("show", show);
+      }
+      if (show && errEl) el.setAttribute("aria-describedby", "err-" + key);
+      else el.removeAttribute("aria-describedby");
+    }
+    return errs;
   }
 
   function updateFooter() {
     if (!draft || !baseline) return;
-    var dirty = isDirty();
-    var dot = document.getElementById("dirty-dot");
-    var text = document.getElementById("dirty-text");
-    if (dot) dot.classList.toggle("dirty", dirty);
-    if (text) text.textContent = dirty ? t("unsaved") : t("allSaved");
+    var errs = syncValidationDom();
+    var errCount = Object.keys(errs).length;
+    var dirtyCount = countDirty();
+    var statusEl = document.getElementById("footerStatus");
+    if (statusEl) {
+      if (statusMsg) {
+        statusEl.innerHTML = '<span class="status-dot' + (statusKind === "err" ? " err" : "") + '"></span>' +
+          '<span class="footer-msg ' + esc(statusKind) + '">' + esc(statusMsg) + '</span>';
+      } else if (errCount > 0 && (submitAttempted || Object.keys(touched).length > 0)) {
+        statusEl.innerHTML = '<span class="status-dot err"></span><span class="footer-msg err">' + esc(t("invalidBanner", { n: errCount })) + '</span>';
+      } else if (dirtyCount > 0) {
+        statusEl.innerHTML = '<span class="status-dot dirty"></span><span>' +
+          esc(dirtyCount === 1 ? t("unsavedOne") : t("unsavedMany", { n: dirtyCount })) + '</span>';
+      } else {
+        statusEl.innerHTML = '<span class="status-dot"></span><span>' + esc(t("allSaved")) + '</span>';
+      }
+    }
     var discardBtn = document.getElementById("btn-discard");
     var saveBtn = document.getElementById("btn-save");
-    if (discardBtn) discardBtn.disabled = !dirty || busy === "save";
+    if (discardBtn) discardBtn.disabled = dirtyCount === 0 || busy === "save";
     if (saveBtn) {
-      saveBtn.disabled = !dirty || busy === "save";
-      saveBtn.textContent = busy === "save" ? t("saving") : t("save");
+      saveBtn.disabled = dirtyCount === 0 || errCount > 0 || busy === "save";
+      saveBtn.innerHTML = esc(busy === "save" ? t("saving") : t("save")) + ' <span class="kbd-hint">Ctrl+S</span>';
     }
   }
 
-  function renderApp() {
-    if (!state || !draft) return;
-    renderBanner();
-    var content = document.getElementById("content");
-    content.innerHTML =
-      renderCore() +
-      renderQueue() +
-      renderThresholds() +
-      renderSafety() +
-      renderModels() +
-      renderDoctor();
+  function refreshLiveWidgets() {
+    ["trigger", "resetBelow"].forEach(function (k) {
+      var badge = document.querySelector('[data-badge="' + k + '"]');
+      if (badge) {
+        badge.textContent = tokenBadge(draft[k]);
+        badge.classList.toggle("off", parseThresholdLocal(draft[k], SAMPLE_CAP) === null);
+      }
+    });
+    var ruler = document.getElementById("rulerBox");
+    if (ruler) ruler.innerHTML = renderRulerMarkup();
     updatePreview();
-    updateThresholdBadges();
-    syncChrome();
     updateFooter();
     reportSize();
   }
 
-  function renderInitialChrome() {
-    var setText = function (id, text) {
-      var el = document.getElementById(id);
-      if (el) el.textContent = text;
-    };
-    setText("hdr-title", t("appTitle"));
-    setText("hdr-sub", t("subtitle"));
-    setText("btn-refresh", t("refresh"));
-    setText("btn-reset", t("reset"));
-    setText("btn-discard", t("discard"));
-    setText("btn-save", t("save"));
-    setText("dirty-text", t("connecting"));
-    var zhBtn = document.getElementById("ui-lang-zh");
-    var enBtn = document.getElementById("ui-lang-en");
-    if (zhBtn) zhBtn.classList.toggle("active", uiLang === "zh");
-    if (enBtn) enBtn.classList.toggle("active", uiLang === "en");
-    var content = document.getElementById("content");
-    if (content && !state) content.innerHTML = '<div class="loading">' + esc(t("connecting")) + '</div>';
+  // ------------------------------------------------------------------
+  // Section renderers
+  // ------------------------------------------------------------------
+
+  function switchControl(key, label) {
+    var on = !!draft[key];
+    return '<button type="button" class="switch" role="switch" aria-checked="' + (on ? "true" : "false") +
+      '" aria-label="' + esc(label) + '" data-action="toggle-key" data-key="' + esc(key) + '"></button>';
   }
 
-  // -----------------------------------------------------------------------
+  function numInput(key, label, hint, opts) {
+    opts = opts || {};
+    var step = opts.step || (opts.float ? "0.1" : "1");
+    return '<div class="field">' +
+      '<label class="field-label" for="f-' + key + '">' + esc(label) + '</label>' +
+      '<div class="input-wrap"><input class="input num" id="f-' + key + '" type="number" inputmode="decimal" min="0" step="' + step + '"' +
+        ' data-bind="' + key + '" data-kind="' + (opts.float ? "float" : "int") + '" data-err-key="' + key + '" value="' + esc(draft[key]) + '">' +
+        (opts.suffix ? '<span class="suffix">' + esc(opts.suffix) + '</span>' : '') + '</div>' +
+      '<div class="field-error" id="err-' + key + '"></div>' +
+      (hint ? '<span class="field-hint">' + esc(hint) + '</span>' : '') +
+    '</div>';
+  }
+
+  function thresholdInput(key, label, hint, placeholder) {
+    var val = draft[key] === null || draft[key] === undefined ? "off" : draft[key];
+    var isOff = parseThresholdLocal(val, SAMPLE_CAP) === null;
+    return '<div class="field">' +
+      '<div class="field-head"><label class="field-label" for="f-' + key + '">' + esc(label) + '</label>' +
+        '<span class="token-pill' + (isOff ? " off" : "") + '" data-badge="' + key + '">' + esc(tokenBadge(val)) + '</span></div>' +
+      '<input class="input mono" id="f-' + key + '" type="text" data-bind="' + key + '" data-kind="threshold" data-err-key="' + key + '" value="' + esc(val) +
+        '" placeholder="' + esc(placeholder) + '" spellcheck="false">' +
+      '<div class="field-error" id="err-' + key + '"></div>' +
+      (hint ? '<span class="field-hint">' + esc(hint) + '</span>' : '') +
+    '</div>';
+  }
+
+  function renderChrome() {
+    var bg = (state.doctor && state.doctor.backgroundQueueStatus) || {};
+    var qCount = (bg.queuedConversations || []).length;
+    var mCount = (draft._modelRows || []).length;
+    var envCount = ((state.envOverrides && state.envOverrides.length) ? state.envOverrides : ((state.sources && state.sources.envOverrides) || [])).length;
+    var hasDiagDot = envCount > 0 || ((state.doctor && state.doctor.recentConversations) || []).some(function (c) { return !!c.handoffLimitReached; });
+
+    var statusCls = !draft.enabled ? "pill-muted" : (draft.dryRun ? "pill-warn" : "pill-ok");
+    var statusTxt = !draft.enabled ? t("statusOff") : (draft.dryRun ? t("statusDry") : t("statusOn"));
+
+    var tabHtml = [
+      { id: "overview", label: t("tabOverview") },
+      { id: "queue", label: t("tabQueue"), count: qCount },
+      { id: "safety", label: t("tabSafety"), count: mCount },
+      { id: "diagnostics", label: t("tabDiagnostics"), dot: hasDiagDot }
+    ].map(function (tab) {
+      var sel = activeTab === tab.id;
+      return '<button type="button" class="tab-btn" role="tab" id="tab-' + tab.id + '" data-action="select-tab" data-tab="' + tab.id + '"' +
+        ' aria-selected="' + (sel ? "true" : "false") + '" tabindex="' + (sel ? "0" : "-1") + '">' +
+        '<span>' + esc(tab.label) + '</span>' +
+        (tab.count ? '<span class="tab-count">' + tab.count + '</span>' : '') +
+        (tab.dot ? '<span class="tab-dot" aria-hidden="true"></span>' : '') +
+      '</button>';
+    }).join("");
+
+    return (
+      '<header class="chrome">' +
+        '<div class="topbar">' +
+          '<div class="brand">' + logoMarkup() +
+            '<h1 class="brand-name">' + esc(t("appTitle")) + '</h1>' +
+            '<span class="ver-chip">v' + esc((state && state.version) || UI_VERSION) + '</span>' +
+            '<span class="pill ' + statusCls + '">' + esc(statusTxt) + '</span>' +
+          '</div>' +
+          '<div class="topbar-actions">' +
+            '<div class="seg" role="group" aria-label="Language">' +
+              '<button type="button" data-action="lang-toggle" data-ui-lang="zh" class="' + (uiLang === "zh" ? "active" : "") + '">中</button>' +
+              '<button type="button" data-action="lang-toggle" data-ui-lang="en" class="' + (uiLang === "en" ? "active" : "") + '">EN</button>' +
+            '</div>' +
+            '<button type="button" class="btn btn-ghost btn-sm" data-action="refresh">' + esc(t("refresh")) + '</button>' +
+            '<button type="button" class="btn btn-danger-ghost btn-sm' + (resetArmed ? " armed" : "") +
+              '" id="btn-reset" data-action="reset-defaults">' + esc(resetArmed ? t("resetConfirm") : t("reset")) + '</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="tablist" role="tablist" aria-label="Settings sections">' + tabHtml + '</div>' +
+      '</header>'
+    );
+  }
+
+  function renderBanners() {
+    var html = "";
+    if (standalone) html += '<div class="banner info">' + esc(t("standalone")) + '</div>';
+    var env = (state.envOverrides && state.envOverrides.length) ? state.envOverrides : ((state.sources && state.sources.envOverrides) || []);
+    if (env.length) {
+      html += '<div class="banner warn"><strong>' + esc(t("envBanner")) + '</strong> ' +
+        env.map(function (e) { return '<code>' + esc(e) + '</code>'; }).join(" ") + '</div>';
+    }
+    return html;
+  }
+
+  function renderOverviewPanel() {
+    var names = { card: t("styleCard"), compact: t("styleCompact"), detailed: t("styleDetailed"), off: t("styleOff") };
+    var hints = { card: t("hintCard"), compact: t("hintCompact"), detailed: t("hintDetailed"), off: t("hintOff") };
+    var styles = (state.validNoticeStyles && state.validNoticeStyles.length) ? state.validNoticeStyles : NOTICE_STYLES;
+
+    var styleCards = styles.map(function (st) {
+      var sel = draft.noticeStyle === st;
+      return '<button type="button" class="style-tile' + (sel ? " selected" : "") + '" data-action="set-style" data-style="' + esc(st) +
+        '" aria-pressed="' + (sel ? "true" : "false") + '">' +
+        styleWireSvg(st) +
+        '<span class="style-name">' + esc(names[st] || st) + '</span>' +
+        '<span class="style-desc">' + esc(hints[st] || "") + '</span></button>';
+    }).join("");
+
+    var langOpts = [["auto", t("langAuto")], ["zh", t("langZh")], ["en", t("langEn")]].map(function (o) {
+      return '<option value="' + o[0] + '"' + (draft.language === o[0] ? " selected" : "") + '>' + esc(o[1]) + '</option>';
+    }).join("");
+
+    return (
+      '<div class="hero-controls">' +
+        '<div class="hero-card' + (draft.enabled ? " active-ok" : "") + '">' +
+          '<div><div class="hero-title">' + esc(t("master")) + '</div><div class="hero-hint">' + esc(t("masterHint")) + '</div></div>' +
+          switchControl("enabled", t("master")) +
+        '</div>' +
+        '<div class="hero-card' + (draft.dryRun ? " active-warn" : "") + '">' +
+          '<div><div class="hero-title">' + esc(t("dryRun")) + '</div><div class="hero-hint">' + esc(t("dryRunHint")) + '</div></div>' +
+          switchControl("dryRun", t("dryRun")) +
+        '</div>' +
+      '</div>' +
+      '<section class="panel-group">' +
+        '<div class="group-head"><div><h2 class="group-title">' + esc(t("styleSection")) + '</h2>' +
+          '<p class="group-desc">' + esc(t("styleSectionDesc")) + '</p></div></div>' +
+        '<div class="group-body">' +
+          '<div class="style-grid">' + styleCards + '</div>' +
+          '<div class="preview-stage">' +
+            '<div class="preview-bar"><strong>' + esc(t("preview")) + '</strong><span class="mono" id="previewLangTag"></span></div>' +
+            '<div class="preview-canvas" id="previewCanvas"></div>' +
+          '</div>' +
+        '</div>' +
+      '</section>' +
+      '<section class="panel-group">' +
+        '<div class="group-head"><h2 class="group-title">' + esc(t("notifSection")) + '</h2></div>' +
+        '<div class="group-body">' +
+          '<div class="row">' +
+            '<div class="row-text"><div class="row-title">' + esc(t("toast")) + '</div><div class="row-desc">' + esc(t("toastHint")) + '</div></div>' +
+            '<div class="row-right">' +
+              '<button type="button" class="btn btn-sm" data-action="test-toast"' + (busy === "toast" ? " disabled" : "") + '>' +
+                esc(busy === "toast" ? t("testToastSending") : t("testToast")) + '</button>' +
+              switchControl("desktopToast", t("toast")) +
+            '</div>' +
+          '</div>' +
+          '<div class="row">' +
+            '<div class="row-text"><div class="row-title">' + esc(t("notifySkip")) + '</div><div class="row-desc">' + esc(t("notifySkipHint")) + '</div></div>' +
+            '<div class="row-right">' + switchControl("notifyOnSkip", t("notifySkip")) + '</div>' +
+          '</div>' +
+          '<div class="row">' +
+            '<div class="row-text"><div class="row-title">' + esc(t("language")) + '</div><div class="row-desc">' + esc(t("languageHint")) + '</div></div>' +
+            '<div class="row-right"><select class="select" style="width:auto;min-width:150px;max-width:100%" data-bind="language" data-kind="select" aria-label="' + esc(t("language")) + '">' + langOpts + '</select></div>' +
+          '</div>' +
+        '</div>' +
+      '</section>'
+    );
+  }
+
+  function renderQueuePanel() {
+    var bg = (state.doctor && state.doctor.backgroundQueueStatus) || {};
+    var items = bg.queuedConversations || [];
+    var watcherActive = !!bg.watcherActive;
+    var bgWait = Number(draft.backgroundWaitSeconds);
+    var presets = [[900, t("preset15")], [1800, t("preset30")], [3600, t("preset60")]].map(function (p) {
+      return '<button type="button" class="chip' + (bgWait === p[0] ? " active" : "") + '" data-action="bg-preset" data-sec="' + p[0] + '">' + esc(p[1]) + '</button>';
+    }).join("");
+
+    var qRows = items.length ? items.map(function (item) {
+      var title = item.title || item.conversationId || item.cidPrefix || "conversation";
+      var pct = item.pct != null ? Math.round(Number(item.pct)) + "%" : "";
+      var cid = item.conversationId || "";
+      return '<div class="queue-item">' +
+        '<div class="queue-main"><div class="queue-name">' + esc(title) + '</div>' +
+        '<div class="queue-meta">' + (pct ? '<span class="pill pill-info">' + esc(pct) + '</span>' : '') +
+        '<span>' + esc(t("expiresIn")) + ' ' + esc(formatRemaining(item.expiresInSeconds)) + '</span></div></div>' +
+        '<button type="button" class="btn btn-danger-ghost btn-sm" data-action="queue-remove" data-cid="' + esc(cid) + '"' +
+          (busy === "queue" || !cid ? " disabled" : "") + '>' + esc(t("remove")) + '</button>' +
+      '</div>';
+    }).join("") : '<div class="empty-state">' + esc(t("queueEmpty")) + '</div>';
+
+    return (
+      '<section class="panel-group">' +
+        '<div class="group-head"><div><h2 class="group-title">' + esc(t("thresholdsTitle")) + '</h2>' +
+          '<p class="group-desc">' + esc(t("thresholdsSub")) + '</p></div></div>' +
+        '<div class="group-body">' +
+          '<div class="ruler-box" id="rulerBox">' + renderRulerMarkup() + '</div>' +
+          '<div class="field-grid">' +
+            thresholdInput("trigger", t("trigger"), t("triggerHint"), "55%") +
+            thresholdInput("resetBelow", t("resetBelow"), t("resetBelowHint"), "25%") +
+          '</div>' +
+        '</div>' +
+      '</section>' +
+      '<section class="panel-group">' +
+        '<div class="group-head"><div><h2 class="group-title">' + esc(t("queueTitle")) + '</h2>' +
+          '<p class="group-desc">' + esc(t("queueSub")) + '</p></div></div>' +
+        '<div class="group-body">' +
+          '<div class="row">' +
+            '<div class="row-text"><div class="row-title">' + esc(t("bgQueue")) + '</div><div class="row-desc">' + esc(t("bgQueueHint")) + '</div></div>' +
+            '<div class="row-right">' + switchControl("backgroundQueue", t("bgQueue")) + '</div>' +
+          '</div>' +
+          '<div class="field" style="margin-top:8px">' +
+            '<span class="field-label">' + esc(t("bgWait")) + '</span>' +
+            '<div class="preset-row">' + presets +
+              '<label class="custom-wait"><span>' + esc(t("customWait")) + '</span>' +
+              '<input class="input num" type="number" min="0" max="86400" step="60" data-bind="backgroundWaitSeconds" data-kind="int" data-err-key="backgroundWaitSeconds" value="' + esc(draft.backgroundWaitSeconds) + '"></label>' +
+            '</div>' +
+            '<div class="field-error" id="err-backgroundWaitSeconds"></div>' +
+          '</div>' +
+          '<div class="queue-panel">' +
+            '<div class="queue-head">' +
+              '<span class="queue-title-label">' + esc(t("queuePanel")) + '</span>' +
+              '<span class="pill ' + (watcherActive ? "pill-ok" : "pill-muted") + '">' + esc(t("watcher")) + ' ' + esc(watcherActive ? t("active") : t("watcherIdle")) + '</span>' +
+              '<span class="queue-count">' + esc(items.length + " " + t("queuedCount")) + '</span>' +
+              '<button type="button" class="btn btn-ghost btn-sm" data-action="queue-clear"' + (items.length && busy !== "queue" ? "" : " disabled") + '>' + esc(t("clearQueue")) + '</button>' +
+            '</div>' + qRows +
+          '</div>' +
+          '<details class="adv-details" id="advDetails"' + (advOpen ? " open" : "") + '>' +
+            '<summary>' + esc(t("advTiming")) + '</summary>' +
+            '<div class="adv-body"><div class="field-grid">' +
+              numInput("cooldownSeconds", t("cooldown"), t("cooldownHint"), { suffix: "s" }) +
+              numInput("softSkipRetrySeconds", t("softRetry"), t("softRetryHint"), { suffix: "s" }) +
+              numInput("minCallsSinceCompact", t("minCalls"), t("minCallsHint"), {}) +
+              numInput("maxAutoCompactions", t("maxCompactions"), t("maxCompactionsHint"), {}) +
+              numInput("waitForFocusSeconds", t("waitFocus"), t("waitFocusHint"), { suffix: "s" }) +
+              numInput("focusPollSeconds", t("focusPoll"), t("focusPollHint"), { float: true, step: "0.1", suffix: "s" }) +
+            '</div></div>' +
+          '</details>' +
+        '</div>' +
+      '</section>'
+    );
+  }
+
+  function renderSafetyPanel() {
+    var rows = draft._modelRows || [];
+    var modelDefs = [
+      { k: "trigger", l: "modelTrigger", ph: "50%" },
+      { k: "resetBelow", l: "modelReset", ph: "20%" },
+      { k: "cooldownSeconds", l: "modelCooldown", ph: "900", num: true },
+      { k: "minCallsSinceCompact", l: "modelMinCalls", ph: "12", num: true },
+      { k: "maxAutoCompactions", l: "modelMaxComp", ph: "4", num: true },
+      { k: "waitForFocusSeconds", l: "modelWaitFocus", ph: "180", num: true },
+      { k: "backgroundWaitSeconds", l: "modelBgWait", ph: "1800", num: true }
+    ];
+
+    var modelBody = !rows.length
+      ? '<div class="empty-state empty-box">' + esc(t("noModels")) + '</div>'
+      : '<div class="model-list">' + rows.map(function (row, idx) {
+          var patErrKey = "m-" + idx + "-pattern";
+          var flds = modelDefs.map(function (d) {
+            var ek = "m-" + idx + "-" + d.k;
+            return '<div class="field"><label class="field-label">' + esc(t(d.l)) + '</label>' +
+              '<input class="input mono" type="' + (d.num ? "number" : "text") + '"' + (d.num ? ' min="0" step="1"' : '') +
+                ' data-model-index="' + idx + '" data-model-field="' + d.k + '" data-err-key="' + ek + '"' +
+                ' value="' + esc(row[d.k] || "") + '" placeholder="' + esc(d.ph) + '" spellcheck="false">' +
+              '<div class="field-error" id="err-' + ek + '"></div></div>';
+          }).join("");
+          return '<div class="model-card">' +
+            '<div class="model-head">' +
+              '<div class="field"><label class="field-label">' + esc(t("modelPattern")) + '</label>' +
+                '<input class="input mono" type="text" data-model-index="' + idx + '" data-model-field="pattern" data-err-key="' + patErrKey + '"' +
+                ' value="' + esc(row.pattern || "") + '" placeholder="claude" spellcheck="false">' +
+                '<div class="field-error" id="err-' + patErrKey + '"></div></div>' +
+              '<button type="button" class="btn btn-danger-ghost btn-sm" data-action="remove-model" data-index="' + idx + '">' + esc(t("remove")) + '</button>' +
+            '</div>' +
+            '<div class="model-grid">' + flds + '</div>' +
+          '</div>';
+        }).join("") + '</div>';
+
+    return (
+      '<section class="panel-group">' +
+        '<div class="group-head"><div><h2 class="group-title">' + esc(t("safetyTitle")) + '</h2>' +
+          '<p class="group-desc">' + esc(t("safetySub")) + '</p></div></div>' +
+        '<div class="group-body">' +
+          '<div class="row">' +
+            '<div class="row-text"><div class="row-title"><span class="gate-tag">Gate 2</span>' + esc(t("gateForeground")) + '</div>' +
+              '<div class="row-desc">' + esc(t("gateForegroundHint")) + '</div></div>' +
+            '<div class="row-right">' + switchControl("requireForeground", t("gateForeground")) + '</div>' +
+          '</div>' +
+          '<div class="row">' +
+            '<div class="row-text"><div class="row-title"><span class="gate-tag">Gate 3</span>' + esc(t("gateTitle")) + '</div>' +
+              '<div class="row-desc">' + esc(t("gateTitleHint")) + '</div></div>' +
+            '<div class="row-right">' + switchControl("requireTitleMatch", t("gateTitle")) + '</div>' +
+          '</div>' +
+          '<div class="row">' +
+            '<div class="row-text"><div class="row-title"><span class="gate-tag">Gate 5</span>' + esc(t("gateDraft")) + '</div>' +
+              '<div class="row-desc">' + esc(t("gateDraftHint")) + '</div></div>' +
+            '<div class="row-right">' + switchControl("strictDraftCheck", t("gateDraft")) + '</div>' +
+          '</div>' +
+          '<div class="row">' +
+            '<div class="row-text"><div class="row-title">' + esc(t("skipSubagents")) + '</div>' +
+              '<div class="row-desc">' + esc(t("skipSubagentsHint")) + '</div></div>' +
+            '<div class="row-right">' + switchControl("skipSubagents", t("skipSubagents")) + '</div>' +
+          '</div>' +
+          '<div class="row">' +
+            '<div class="row-text"><div class="row-title">' + esc(t("dedup")) + '</div>' +
+              '<div class="row-desc">' + esc(t("dedupHint")) + '</div></div>' +
+            '<div class="row-right">' + switchControl("deduplicateWithCompactGuard", t("dedup")) + '</div>' +
+          '</div>' +
+          '<div class="field-grid-3">' +
+            numInput("idleSeconds", t("idle"), t("idleHint"), { float: true, step: "0.1", suffix: "s" }) +
+            numInput("settleDelaySeconds", t("settle"), t("settleHint"), { float: true, step: "0.1", suffix: "s" }) +
+            '<div class="field">' +
+              '<label class="field-label" for="f-commandText">' + esc(t("commandText")) + '</label>' +
+              '<input class="input mono" id="f-commandText" type="text" data-bind="commandText" data-kind="text" data-err-key="commandText" value="' + esc(draft.commandText) + '" spellcheck="false">' +
+              '<div class="field-error" id="err-commandText"></div>' +
+              '<span class="field-hint">' + esc(t("commandTextHint")) + '</span>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</section>' +
+      '<section class="panel-group">' +
+        '<div class="group-head">' +
+          '<div><h2 class="group-title">' + esc(t("modelsTitle")) + '</h2><p class="group-desc">' + esc(t("modelsSub")) + '</p></div>' +
+          '<div class="model-toolbar">' +
+            '<button type="button" class="btn btn-sm" data-action="add-model-preset" data-preset="claude">' + esc(t("addClaude")) + '</button>' +
+            '<button type="button" class="btn btn-sm" data-action="add-model-preset" data-preset="gemini">' + esc(t("addGemini")) + '</button>' +
+            '<button type="button" class="btn btn-sm" data-action="add-model">' + esc(t("addModel")) + '</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="group-body">' + modelBody + '</div>' +
+      '</section>'
+    );
+  }
+
+  function renderDiagnosticsPanel() {
+    var doc = state.doctor || {};
+    var probe = doc.liveProbe || doc.liveDesktopProbe || {};
+    var src = doc.configSources || state.sources || {};
+    var recent = doc.recentConversations || [];
+    var guard = !!doc.siblingCompactGuardDetected;
+
+    var probeHtml = probe.supported === false
+      ? '<div class="empty-state empty-box">' + esc(t("probeUnsupported")) + (probe.reason ? ' (' + esc(probe.reason) + ')' : '') + '</div>'
+      : '<div class="probe-grid">' +
+          '<div class="probe-cell"><div class="probe-key">' + esc(t("probeProcess")) + '</div><div class="probe-val mono">' + esc(probe.processName || t("unknown")) + '</div></div>' +
+          '<div class="probe-cell"><div class="probe-key">' + esc(t("probeForeground")) + '</div><div class="probe-val"><span class="pill ' + (probe.isAntigravityForeground ? "pill-ok" : "pill-muted") + '">' + esc(probe.isAntigravityForeground ? t("yes") : t("no")) + '</span></div></div>' +
+          '<div class="probe-cell"><div class="probe-key">' + esc(t("probeWindow")) + '</div><div class="probe-val mono">' + esc(probe.windowTitle || "—") + '</div></div>' +
+          '<div class="probe-cell"><div class="probe-key">' + esc(t("probeIdle")) + '</div><div class="probe-val num">' + esc(probe.idleSeconds != null ? probe.idleSeconds + "s" : "—") + '</div></div>' +
+        '</div>';
+
+    var bundled = (src.pluginBundled || []).length;
+    var wsLoaded = !!(src.workspace && src.workspace.loaded);
+    var pdLoaded = !!(src.pluginData && src.pluginData.loaded);
+    var userLoaded = !!(src.userGlobal && src.userGlobal.loaded);
+    var envList = src.envOverrides || [];
+    var userPath = (src.userGlobal && src.userGlobal.path) || state.userConfigPath || "";
+
+    var layerRow = function (name, path, on, lbl) {
+      return '<div class="layer-item"><div class="layer-main"><div class="layer-name">' + esc(name) + '</div>' +
+        (path ? '<div class="layer-path">' + esc(path) + '</div>' : '') + '</div>' +
+        '<span class="pill ' + (on ? "pill-ok" : "pill-muted") + '">' + esc(lbl) + '</span></div>';
+    };
+    var layersHtml =
+      layerRow(t("layerBundled"), (src.pluginBundled || [])[0] || "", bundled > 0, bundled > 0 ? t("loaded") : t("notLoaded")) +
+      layerRow(t("layerWorkspace"), (src.workspace && src.workspace.path) || "", wsLoaded, wsLoaded ? t("loaded") : t("notLoaded")) +
+      layerRow(t("layerPluginData"), (src.pluginData && src.pluginData.path) || "", pdLoaded, pdLoaded ? t("loaded") : t("notLoaded")) +
+      layerRow(t("layerUser"), userPath, userLoaded, userLoaded ? t("loaded") : t("notLoaded")) +
+      '<div class="layer-item"><div class="layer-main"><div class="layer-name">' + esc(t("layerEnv")) + '</div>' +
+        '<div class="layer-path">' + esc(envList.length ? envList.join(", ") : t("none")) + '</div></div>' +
+        '<span class="pill ' + (envList.length ? "pill-warn" : "pill-muted") + '">' + esc(envList.length ? String(envList.length) : t("none")) + '</span></div>';
+
+    var recentHtml = !recent.length
+      ? '<div class="empty-state empty-box">' + esc(t("noRecent")) + '</div>'
+      : '<div class="session-list">' + recent.map(function (c) {
+          var pct = c.lastPct == null ? null : Number(c.lastPct);
+          var hasPct = pct !== null && isFinite(pct);
+          var w = hasPct ? Math.max(0, Math.min(100, pct)) : 0;
+          var cls = w >= 70 ? "danger" : (w >= 55 ? "warn" : "");
+          return '<div class="session-item">' +
+            '<div class="session-top">' +
+              '<span class="session-id">' + esc(c.cidPrefix || "--") + '</span>' +
+              '<div>' +
+                (c.handoffLimitReached ? '<span class="pill pill-warn" style="margin-right:5px">' + esc(t("handoffReached")) + '</span>' : '') +
+                '<span class="pill pill-muted">' + esc(hasPct ? Math.round(pct) + "%" : "--") + '</span>' +
+              '</div>' +
+            '</div>' +
+            '<div class="session-bar"><div class="session-fill ' + cls + '" style="width:' + w.toFixed(1) + '%"></div></div>' +
+            '<div class="session-meta">' +
+              '<span>' + esc((c.compactionCount || 0) + " " + t("compactionsShort")) + '</span>' +
+              (c.lastOutcome ? '<span>' + esc(c.lastOutcome) + '</span>' : '') +
+            '</div>' +
+          '</div>';
+        }).join("") + '</div>';
+
+    return (
+      '<section class="panel-group">' +
+        '<div class="group-head">' +
+          '<h2 class="group-title">' + esc(t("probeTitle")) + '</h2>' +
+          '<span class="pill ' + (guard ? "pill-ok" : "pill-muted") + '">' + esc(guard ? t("guardDetected") : t("guardNot")) + '</span>' +
+        '</div>' +
+        '<div class="group-body">' + probeHtml + '</div>' +
+      '</section>' +
+      '<section class="panel-group">' +
+        '<div class="group-head"><h2 class="group-title">' + esc(t("layersTitle")) + '</h2></div>' +
+        '<div class="group-body"><div class="layer-list">' + layersHtml + '</div></div>' +
+      '</section>' +
+      '<section class="panel-group">' +
+        '<div class="group-head"><h2 class="group-title">' + esc(t("recentTitle")) + '</h2></div>' +
+        '<div class="group-body">' + recentHtml + '</div>' +
+      '</section>'
+    );
+  }
+
+  function renderFooter() {
+    return (
+      '<footer class="footer"><div class="footer-inner">' +
+        '<div class="footer-status" id="footerStatus"></div>' +
+        '<div class="footer-actions">' +
+          '<button type="button" class="btn btn-ghost" id="btn-discard" data-action="discard">' + esc(t("discard")) + '</button>' +
+          '<button type="button" class="btn btn-primary" id="btn-save" data-action="save">' + esc(t("save")) + '</button>' +
+        '</div>' +
+      '</div></footer>'
+    );
+  }
+
+  function panelWrap(id, inner) {
+    var active = activeTab === id;
+    return '<div class="tab-panel" role="tabpanel" id="panel-' + id + '" aria-labelledby="tab-' + id + '"' +
+      (active ? '' : ' hidden="until-found"') + '><div class="tab-panel-inner">' + inner + '</div></div>';
+  }
+
+  function renderAll() {
+    var app = document.getElementById("app");
+    if (!app) return;
+    if (!state || !draft) {
+      app.innerHTML = '<div class="loading">' + esc(t("connecting")) + '</div>';
+      return;
+    }
+    document.title = t("appTitle");
+    document.documentElement.setAttribute("lang", uiLang === "zh" ? "zh-CN" : "en");
+    var scrollY = window.scrollY || 0;
+    app.innerHTML =
+      renderChrome() +
+      renderBanners() +
+      '<main class="tab-panels">' +
+        panelWrap("overview", renderOverviewPanel()) +
+        panelWrap("queue", renderQueuePanel()) +
+        panelWrap("safety", renderSafetyPanel()) +
+        panelWrap("diagnostics", renderDiagnosticsPanel()) +
+      '</main>' +
+      renderFooter();
+    updatePreview();
+    updateFooter();
+    window.scrollTo(0, scrollY);
+    reportSize();
+  }
+
+  function selectTab(tabId, shouldFocus) {
+    if (TABS.indexOf(tabId) === -1 || activeTab === tabId) return;
+    activeTab = tabId;
+    TABS.forEach(function (id) {
+      var btn = document.getElementById("tab-" + id);
+      var panel = document.getElementById("panel-" + id);
+      var sel = id === tabId;
+      if (btn) {
+        btn.setAttribute("aria-selected", sel ? "true" : "false");
+        btn.setAttribute("tabindex", sel ? "0" : "-1");
+        if (sel) {
+          try { btn.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch (e) {}
+          if (shouldFocus && btn.focus) btn.focus();
+        }
+      }
+      if (panel) {
+        if (sel) panel.removeAttribute("hidden");
+        else panel.setAttribute("hidden", "until-found");
+      }
+    });
+    reportSize();
+  }
+
+  // ------------------------------------------------------------------
   // SEP-1865 MCP Apps postMessage bridge
-  // -----------------------------------------------------------------------
+  // ------------------------------------------------------------------
 
   function postToHost(msg) {
     if (window.parent && window.parent !== window) {
@@ -1249,92 +2270,89 @@ input[type="number"]{font-variant-numeric:tabular-nums}
           try {
             var parsed = JSON.parse(item.text);
             if (parsed && parsed.effectiveConfig) return parsed;
-          } catch (e) {
-            // plain text content
-          }
+          } catch (e) {}
         }
       }
     }
     return null;
   }
 
-  function applyHostContext(ctx) {
-    if (!ctx || typeof ctx !== "object") return;
-    if (ctx.theme === "dark" || ctx.theme === "light") {
-      document.documentElement.setAttribute("data-theme", ctx.theme);
+  function applyHostContext(hostContext) {
+    if (!hostContext || typeof hostContext !== "object") return;
+    if (hostContext.theme === "dark" || hostContext.theme === "light") {
+      document.documentElement.setAttribute("data-theme", hostContext.theme);
     }
-    var vars = ctx.styles && ctx.styles.variables;
+    var vars = hostContext.styles && hostContext.styles.variables;
     if (vars && typeof vars === "object") {
       var root = document.documentElement;
       Object.keys(vars).forEach(function (k) {
-        if (k.indexOf("--") === 0 && vars[k] !== null && vars[k] !== undefined) {
+        if (/^--[a-zA-Z0-9_-]+$/.test(k) && vars[k] !== null && vars[k] !== undefined) {
           root.style.setProperty(k, String(vars[k]));
         }
       });
     }
-    if (typeof ctx.locale === "string" && ctx.locale) {
-      hostLocale = ctx.locale;
-      if (state && !userLangChosen) {
-        resolveLang();
-        renderApp();
-      }
+    if (typeof hostContext.locale === "string" && hostContext.locale) {
+      hostLocale = hostContext.locale;
+      if (state && !userLangChosen) { resolveLang(); renderAll(); }
     }
   }
 
   function reportSize() {
-    if (window.parent === window) return;
+    if (standalone) return;
     clearTimeout(sizeTimer);
     sizeTimer = setTimeout(function () {
-      var height = Math.ceil(Math.max(
-        document.documentElement.scrollHeight || 0,
-        document.body ? document.body.scrollHeight : 0
-      ));
-      var width = Math.ceil(document.documentElement.clientWidth || window.innerWidth || 380);
-      notifyHost("ui/notifications/size-changed", { width: width, height: height });
-    }, 80);
+      var h = Math.ceil(Math.max(document.documentElement.scrollHeight || 0, document.body ? document.body.scrollHeight : 0));
+      var w = Math.ceil(document.documentElement.clientWidth || window.innerWidth || 420);
+      notifyHost("ui/notifications/size-changed", { width: w, height: h });
+    }, 60);
   }
 
   function refreshSettings(opts) {
     opts = opts || {};
+    if (standalone) { renderAll(); return Promise.resolve(); }
     if (busy) return Promise.resolve();
     busy = "refresh";
-    if (!opts.silent) syncChrome();
-    var args = {};
-    if (state && state.cwd) args.cwd = state.cwd;
+    var args = state && state.cwd ? { cwd: state.cwd } : {};
     return callServerTool("get_settings", args).then(function (res) {
       var sc = extractToolResult(res);
       if (!sc || !sc.effectiveConfig) throw new Error("Empty settings snapshot");
       gotToolResult = true;
       applyState(sc);
-      if (!opts.silent) setStatus(t("refresh") + " · " + t("allSaved"), "info");
+      if (!opts.silent) setStatus(t("allSaved"), "ok");
     }).catch(function (err) {
       if (!opts.silent) setStatus(t("refreshFailed") + ": " + (err && err.message ? err.message : String(err)), "err");
     }).finally(function () {
       busy = null;
-      if (!opts.silent && state && draft) {
-        syncChrome();
-        updateFooter();
-      }
+      updateFooter();
     });
   }
 
   function saveSettings() {
+    if (standalone) { setStatus(t("standalone"), "warn"); return; }
     if (busy) return;
-    var updates = computeUpdates();
-    if (!Object.keys(updates).length) {
-      setStatus(t("noChanges"), "info");
+    submitAttempted = true;
+    var errs = syncValidationDom();
+    if (Object.keys(errs).length > 0) {
+      updateFooter();
+      var firstErr = document.querySelector("[aria-invalid='true']");
+      if (firstErr) {
+        var pp = firstErr.closest(".tab-panel");
+        if (pp && pp.id) selectTab(pp.id.replace("panel-", ""), false);
+        var det = firstErr.closest("details");
+        if (det) { det.open = true; advOpen = true; }
+        if (firstErr.focus) firstErr.focus();
+      }
       return;
     }
+    var updates = computeUpdates();
+    if (!Object.keys(updates).length) { setStatus(t("noChanges"), "info"); return; }
     busy = "save";
-    syncChrome();
     updateFooter();
     var args = { updates: updates };
     if (state.cwd) args.cwd = state.cwd;
     callServerTool("save_settings", args).then(function (res) {
       var sc = extractToolResult(res);
-      if (res && res.isError) {
-        throw new Error((sc && sc.error) || (res.content && res.content[0] && res.content[0].text) || "save_settings failed");
-      }
+      if (res && res.isError) throw new Error((sc && sc.error) || (res.content && res.content[0] && res.content[0].text) || "save_settings failed");
       if (!sc || sc.ok === false) throw new Error((sc && sc.error) || "save_settings failed");
       if (sc.state) applyState(sc.state, { keepLang: false });
       setStatus(t("saved"), "ok");
@@ -1342,31 +2360,29 @@ input[type="number"]{font-variant-numeric:tabular-nums}
       setStatus(t("saveFailed") + ": " + (err && err.message ? err.message : String(err)), "err");
     }).finally(function () {
       busy = null;
-      if (state && draft) {
-        syncChrome();
-        updateFooter();
-      }
+      updateFooter();
     });
   }
 
   function resetToDefaults() {
+    if (standalone) { setStatus(t("standalone"), "warn"); return; }
     if (busy) return;
     if (!resetArmed) {
       resetArmed = true;
-      syncChrome();
-      setTimeout(function () {
-        if (resetArmed) {
-          resetArmed = false;
-          syncChrome();
-        }
+      var btn = document.getElementById("btn-reset");
+      if (btn) { btn.classList.add("armed"); btn.textContent = t("resetConfirm"); }
+      if (resetTimer) clearTimeout(resetTimer);
+      resetTimer = setTimeout(function () {
+        resetArmed = false;
+        var b = document.getElementById("btn-reset");
+        if (b) { b.classList.remove("armed"); b.textContent = t("reset"); }
       }, 3500);
       return;
     }
     resetArmed = false;
-    syncChrome();
+    if (resetTimer) clearTimeout(resetTimer);
     busy = "reset";
-    var args = {};
-    if (state.cwd) args.cwd = state.cwd;
+    var args = state.cwd ? { cwd: state.cwd } : {};
     callServerTool("reset_settings", args).then(function (res) {
       var sc = extractToolResult(res);
       if (res && res.isError) throw new Error((sc && sc.error) || "reset_settings failed");
@@ -1377,37 +2393,35 @@ input[type="number"]{font-variant-numeric:tabular-nums}
       setStatus(t("resetFailed") + ": " + (err && err.message ? err.message : String(err)), "err");
     }).finally(function () {
       busy = null;
-      if (state && draft) {
-        syncChrome();
-        updateFooter();
-      }
+      updateFooter();
     });
   }
 
   function runTestToast() {
+    if (standalone) { setStatus(t("standalone"), "warn"); return; }
     if (busy) return;
     busy = "toast";
-    renderApp();
-    var lang = draft.language === "auto" ? uiLang : draft.language;
-    var args = { language: lang };
+    renderAll();
+    var args = { language: previewLang() };
     if (state.cwd) args.cwd = state.cwd;
     callServerTool("test_toast", args).then(function (res) {
       var sc = extractToolResult(res);
       if (res && res.isError) throw new Error((sc && sc.error) || "test_toast failed");
-      if (sc && sc.sent) setStatus(t("toastSent") + " · " + sc.title, "ok");
+      if (sc && sc.sent) setStatus(t("toastSent"), "ok");
       else setStatus(t("toastFailed"), "warn");
     }).catch(function (err) {
       setStatus(t("toastFailedErr") + ": " + (err && err.message ? err.message : String(err)), "err");
     }).finally(function () {
       busy = null;
-      if (state && draft) renderApp();
+      if (state && draft) renderAll();
     });
   }
 
   function runManageQueue(payload) {
+    if (standalone) { setStatus(t("standalone"), "warn"); return; }
     if (busy) return;
     busy = "queue";
-    renderApp();
+    renderAll();
     var args = {};
     Object.keys(payload).forEach(function (k) { args[k] = payload[k]; });
     if (state.cwd) args.cwd = state.cwd;
@@ -1423,217 +2437,172 @@ input[type="number"]{font-variant-numeric:tabular-nums}
       setStatus(t("queueFailed") + ": " + (err && err.message ? err.message : String(err)), "err");
     }).finally(function () {
       busy = null;
-      if (state && draft) renderApp();
+      if (state && draft) renderAll();
     });
   }
 
-  function focusLastModelPattern() {
-    var inputs = document.querySelectorAll("[data-model-pattern-input]");
-    if (inputs && inputs.length) {
-      var last = inputs[inputs.length - 1];
-      if (last.focus) {
-        last.focus();
-        if (last.select) last.select();
-      }
+  function addModelPreset(kind) {
+    var row = { pattern: "" };
+    MODEL_KEYS.forEach(function (k) { row[k] = ""; });
+    if (kind === "claude") {
+      row.pattern = "claude";
+      row.trigger = "50%";
+      row.resetBelow = "20%";
+      row.backgroundWaitSeconds = "1800";
+    } else if (kind === "gemini") {
+      row.pattern = "gemini";
+      row.trigger = "55%";
+      row.resetBelow = "25%";
+      row.backgroundWaitSeconds = "1800";
     }
+    var exists = row.pattern && draft._modelRows.some(function (r) { return String(r.pattern || "").trim().toLowerCase() === row.pattern; });
+    if (exists) row.pattern = row.pattern + "-2";
+    draft._modelRows.push(row);
+    renderAll();
+    var inputs = document.querySelectorAll('[data-model-field="pattern"]');
+    if (inputs.length && inputs[inputs.length - 1].focus) inputs[inputs.length - 1].focus();
   }
 
-  function addModelRow() {
-    if (!draft) return;
-    if (!draft.thresholdsByModel || typeof draft.thresholdsByModel !== "object") draft.thresholdsByModel = {};
-    var base = "model";
-    var name = base;
-    var idx = 2;
-    while (Object.prototype.hasOwnProperty.call(draft.thresholdsByModel, name)) {
-      name = base + "-" + idx;
-      idx += 1;
-    }
-    draft.thresholdsByModel[name] = {};
-    setStatus("", "");
-    renderApp();
-    focusLastModelPattern();
-  }
+  // ------------------------------------------------------------------
+  // Event delegation
+  // ------------------------------------------------------------------
 
-  function attachEvents() {
-    document.addEventListener("click", function (ev) {
-      var target = ev.target && ev.target.closest ? ev.target.closest("[data-action]") : null;
-      if (!target) return;
-      var action = target.getAttribute("data-action");
-      if (action === "lang-toggle") {
-        var lang = target.getAttribute("data-ui-lang");
-        if (lang === "zh" || lang === "en") {
-          uiLang = lang;
-          userLangChosen = true;
-          renderApp();
-        }
-        return;
-      }
-      if (action === "toggle-key") {
-        var key = target.getAttribute("data-key");
-        if (key && draft) {
-          draft[key] = !draft[key];
-          setStatus("", "");
-          renderApp();
-        }
-        return;
-      }
-      if (action === "set-style") {
-        var style = target.getAttribute("data-style");
-        if (style && draft) {
-          draft.noticeStyle = style;
-          setStatus("", "");
-          renderApp();
-        }
-        return;
-      }
-      if (action === "bg-preset") {
-        var sec = parseInt(target.getAttribute("data-sec"), 10);
-        if (isFinite(sec) && draft) {
-          draft.backgroundWaitSeconds = sec;
-          setStatus("", "");
-          renderApp();
-        }
-        return;
-      }
-      if (action === "test-toast") { runTestToast(); return; }
-      if (action === "queue-remove") { runManageQueue({ action: "remove", conversationId: target.getAttribute("data-cid") || "" }); return; }
-      if (action === "queue-clear") { runManageQueue({ action: "clear" }); return; }
-      if (action === "add-model") { addModelRow(); return; }
-      if (action === "remove-model") {
-        var pat = target.getAttribute("data-pattern");
-        if (pat !== null && draft && draft.thresholdsByModel) {
-          delete draft.thresholdsByModel[pat];
-          setStatus("", "");
-          renderApp();
-        }
-        return;
-      }
-      if (action === "refresh") { refreshSettings(); return; }
-      if (action === "reset-defaults") { resetToDefaults(); return; }
-      if (action === "discard") {
-        if (draft && baseline) {
-          draft = JSON.parse(JSON.stringify(baseline));
-          setStatus("", "");
-          renderApp();
-        }
-        return;
-      }
-      if (action === "save") { saveSettings(); return; }
-    });
+  var appEl = document.getElementById("app");
 
-    document.addEventListener("input", function (ev) {
-      var el = ev.target;
-      if (!el || !draft) return;
-      if (el.hasAttribute && el.hasAttribute("data-model-field")) {
-        var pat = el.getAttribute("data-pattern");
-        var field = el.getAttribute("data-model-field");
-        if (!pat || !field || !draft.thresholdsByModel) return;
-        if (!draft.thresholdsByModel[pat] || typeof draft.thresholdsByModel[pat] !== "object") {
-          draft.thresholdsByModel[pat] = {};
-        }
-        var raw = el.value.trim();
-        if (raw === "") {
-          delete draft.thresholdsByModel[pat][field];
-        } else if (field === "trigger" || field === "resetBelow") {
-          draft.thresholdsByModel[pat][field] = raw;
-        } else {
-          var mnum = Number(raw);
-          draft.thresholdsByModel[pat][field] = isFinite(mnum) ? mnum : raw;
-        }
-        setStatus("", "");
-        updateFooter();
-        return;
-      }
-      if (el.hasAttribute && el.hasAttribute("data-bind")) {
-        var key = el.getAttribute("data-bind");
-        var kind = el.getAttribute("data-kind");
-        if (!key) return;
-        if (kind === "int" || kind === "float") {
-          var rawVal = el.value.trim();
-          if (rawVal === "") {
-            draft[key] = rawVal;
-          } else {
-            var num = Number(rawVal);
-            draft[key] = isFinite(num) ? num : rawVal;
-          }
-        } else {
-          draft[key] = el.value;
-        }
-        setStatus("", "");
-        if (key === "trigger" || key === "resetBelow") updateThresholdBadges();
-        updateFooter();
-      }
-    });
-
-    document.addEventListener("change", function (ev) {
-      var el = ev.target;
-      if (!el || !draft) return;
-      if (el.hasAttribute && el.hasAttribute("data-model-pattern-input")) {
-        var oldPat = el.getAttribute("data-old-pattern");
-        var newPat = el.value.trim();
-        if (!newPat || newPat === oldPat) {
-          el.value = oldPat;
-          return;
-        }
-        var tbm = draft.thresholdsByModel || {};
-        if (Object.prototype.hasOwnProperty.call(tbm, newPat)) {
-          setStatus(t("duplicateModel"), "err");
-          el.value = oldPat;
-          return;
-        }
-        var rebuilt = {};
-        Object.keys(tbm).forEach(function (k) {
-          if (k === oldPat) rebuilt[newPat] = tbm[k];
-          else rebuilt[k] = tbm[k];
-        });
-        draft.thresholdsByModel = rebuilt;
-        setStatus("", "");
-        renderApp();
-        return;
-      }
-      if (el.hasAttribute && el.hasAttribute("data-bind")) {
-        var key = el.getAttribute("data-bind");
-        if (key === "language" && typeof el.value === "string") {
-          draft.language = el.value;
-          setStatus("", "");
-          updateFooter();
-        }
-      }
-    });
-  }
-
-  function startHostBridge() {
-    if (bridgeStarted) return;
-    bridgeStarted = true;
-    if (window.parent === window) {
-      applyState(buildFallbackState());
+  appEl.addEventListener("click", function (ev) {
+    var target = ev.target && ev.target.closest ? ev.target.closest("[data-action]") : null;
+    if (!target) return;
+    var action = target.getAttribute("data-action");
+    if (action === "select-tab") { selectTab(target.getAttribute("data-tab"), false); return; }
+    if (action === "lang-toggle") {
+      var lang = target.getAttribute("data-ui-lang");
+      if (lang === "zh" || lang === "en") { uiLang = lang; userLangChosen = true; renderAll(); }
       return;
     }
-    request("ui/initialize", {
-      protocolVersion: "2026-01-26",
-      appInfo: { name: "Auto-Compact Settings", version: "1.4.0" },
-      appCapabilities: {}
-    }, 5000).then(function (result) {
-      if (result && result.hostContext) applyHostContext(result.hostContext);
-      notifyHost("ui/notifications/initialized", {});
-      if (!gotToolResult) refreshSettings({ silent: true });
-    }).catch(function () {
-      if (!gotToolResult) {
-        callServerTool("get_settings", {}).then(function (res) {
-          var sc = extractToolResult(res);
-          if (sc && sc.effectiveConfig) {
-            gotToolResult = true;
-            applyState(sc);
-          }
-        }).catch(function () {
-          if (!state) applyState(buildFallbackState());
-        });
+    if (action === "toggle-key") {
+      var key = target.getAttribute("data-key");
+      if (key && draft) {
+        draft[key] = !draft[key];
+        renderAll();
+        var nextBtn = document.querySelector('[data-action="toggle-key"][data-key="' + key + '"]');
+        if (nextBtn && nextBtn.focus) nextBtn.focus();
       }
-    });
-    setTimeout(function () {
-      if (!state) applyState(buildFallbackState());
-    }, 4000);
-  }
+      return;
+    }
+    if (action === "set-style") {
+      var style = target.getAttribute("data-style");
+      if (style && draft) { draft.noticeStyle = style; renderAll(); }
+      return;
+    }
+    if (action === "apply-preset") {
+      var pid = target.getAttribute("data-preset");
+      var found = TRIGGER_PRESETS.filter(function (p) { return p.id === pid; })[0];
+      if (found && draft) {
+        draft.trigger = found.trigger;
+        draft.resetBelow = found.resetBelow;
+        renderAll();
+      }
+      return;
+    }
+    if (action === "bg-preset") {
+      var sec = parseInt(target.getAttribute("data-sec"), 10);
+      if (isFinite(sec) && draft) { draft.backgroundWaitSeconds = sec; renderAll(); }
+      return;
+    }
+    if (action === "test-toast") { runTestToast(); return; }
+    if (action === "queue-remove") { runManageQueue({ action: "remove", conversationId: target.getAttribute("data-cid") || "" }); return; }
+    if (action === "queue-clear") { runManageQueue({ action: "clear" }); return; }
+    if (action === "add-model") { addModelPreset("custom"); return; }
+    if (action === "add-model-preset") { addModelPreset(target.getAttribute("data-preset")); return; }
+    if (action === "remove-model") {
+      var idx = Number(target.getAttribute("data-index"));
+      if (isFinite(idx) && draft) { draft._modelRows.splice(idx, 1); renderAll(); }
+      return;
+    }
+    if (action === "refresh") { refreshSettings(); return; }
+    if (action === "reset-defaults") { resetToDefaults(); return; }
+    if (action === "discard") {
+      if (baseline) { draft = JSON.parse(JSON.stringify(baseline)); touched = {}; submitAttempted = false; setStatus("", ""); renderAll(); }
+      return;
+    }
+    if (action === "save") { saveSettings(); return; }
+  });
+
+  appEl.addEventListener("input", function (ev) {
+    var el = ev.target;
+    if (!el || !draft) return;
+    if (el.dataset && el.dataset.modelIndex !== undefined && el.dataset.modelField) {
+      var idx = Number(el.dataset.modelIndex);
+      var row = draft._modelRows[idx];
+      if (row) { row[el.dataset.modelField] = el.value; updateFooter(); }
+      return;
+    }
+    if (el.hasAttribute && el.hasAttribute("data-bind")) {
+      var key = el.getAttribute("data-bind");
+      var kind = el.getAttribute("data-kind");
+      if (!key) return;
+      if (kind === "int" || kind === "float") {
+        var raw = el.value.trim();
+        draft[key] = raw === "" ? "" : (isFinite(Number(raw)) ? Number(raw) : raw);
+      } else {
+        draft[key] = el.value;
+      }
+      refreshLiveWidgets();
+    }
+  });
+
+  appEl.addEventListener("blur", function (ev) {
+    var el = ev.target;
+    if (!el || !el.getAttribute) return;
+    var ek = el.getAttribute("data-err-key");
+    if (ek) { touched[ek] = true; updateFooter(); }
+  }, true);
+
+  appEl.addEventListener("change", function (ev) {
+    var el = ev.target;
+    if (!el || !draft) return;
+    if (el.getAttribute && el.getAttribute("data-bind") === "language") {
+      draft.language = el.value;
+      refreshLiveWidgets();
+    }
+  });
+
+  appEl.addEventListener("toggle", function (ev) {
+    if (ev.target && ev.target.id === "advDetails") {
+      advOpen = !!ev.target.open;
+      reportSize();
+    }
+  }, true);
+
+  appEl.addEventListener("keydown", function (ev) {
+    var tab = ev.target && ev.target.closest ? ev.target.closest('[role="tab"]') : null;
+    if (!tab) return;
+    var idx = TABS.indexOf(tab.getAttribute("data-tab"));
+    if (idx === -1) return;
+    var next = null;
+    if (ev.key === "ArrowRight") next = (idx + 1) % TABS.length;
+    else if (ev.key === "ArrowLeft") next = (idx - 1 + TABS.length) % TABS.length;
+    else if (ev.key === "Home") next = 0;
+    else if (ev.key === "End") next = TABS.length - 1;
+    if (next !== null) { ev.preventDefault(); selectTab(TABS[next], true); }
+  });
+
+  appEl.addEventListener("beforematch", function (ev) {
+    var panel = ev.target && ev.target.closest ? ev.target.closest(".tab-panel") : null;
+    if (panel && panel.id) selectTab(panel.id.replace("panel-", ""), false);
+  }, true);
+
+  document.addEventListener("keydown", function (ev) {
+    if ((ev.ctrlKey || ev.metaKey) && String(ev.key).toLowerCase() === "s") {
+      ev.preventDefault();
+      saveSettings();
+    } else if (ev.key === "Escape" && resetArmed) {
+      resetArmed = false;
+      if (resetTimer) clearTimeout(resetTimer);
+      var b = document.getElementById("btn-reset");
+      if (b) { b.classList.remove("armed"); b.textContent = t("reset"); }
+    }
+  });
 
   window.addEventListener("message", function (event) {
     if (window.parent && window.parent !== window && event.source !== window.parent) return;
@@ -1655,15 +2624,13 @@ input[type="number"]{font-variant-numeric:tabular-nums}
       return;
     }
     if (msg.method === "ui/notifications/host-context-changed") {
-      applyHostContext(msg.params);
+      var hp = msg.params || {};
+      applyHostContext(hp.hostContext ? hp.hostContext : hp);
       return;
     }
     if (msg.method === "ui/notifications/tool-result") {
       var sc = extractToolResult(msg.params);
-      if (sc && sc.effectiveConfig) {
-        gotToolResult = true;
-        applyState(sc);
-      }
+      if (sc && sc.effectiveConfig) { gotToolResult = true; applyState(sc); }
       return;
     }
     if (msg.result && msg.result.structuredContent && msg.result.structuredContent.effectiveConfig) {
@@ -1672,10 +2639,33 @@ input[type="number"]{font-variant-numeric:tabular-nums}
     }
   });
 
+  function startHostBridge() {
+    if (bridgeStarted) return;
+    bridgeStarted = true;
+    standalone = (window.parent === window);
+    if (standalone) {
+      applyState(buildFallbackState());
+      return;
+    }
+    request("ui/initialize", {
+      protocolVersion: "2026-01-26",
+      appInfo: { name: "Auto-Compact Settings", version: UI_VERSION },
+      appCapabilities: {}
+    }, 5000).then(function (result) {
+      if (result && result.hostContext) applyHostContext(result.hostContext);
+      notifyHost("ui/notifications/initialized", {});
+      if (!gotToolResult) refreshSettings({ silent: true });
+    }).catch(function () {
+      if (!gotToolResult) refreshSettings({ silent: true });
+    });
+    setTimeout(function () {
+      if (!state) applyState(buildFallbackState());
+    }, 4500);
+  }
+
   function boot() {
     resolveLang();
-    renderInitialChrome();
-    attachEvents();
+    renderAll();
     if (typeof ResizeObserver !== "undefined") {
       var ro = new ResizeObserver(function () { reportSize(); });
       ro.observe(document.documentElement);
@@ -1686,11 +2676,8 @@ input[type="number"]{font-variant-numeric:tabular-nums}
     startHostBridge();
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", boot);
-  } else {
-    boot();
-  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
 })();
 </script>
 </body>

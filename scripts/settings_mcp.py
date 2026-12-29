@@ -393,6 +393,7 @@ OPEN_SETTINGS_TOOL = _tool_def(
                     "type": "aux_pane",
                     "title": "Auto-Compact Settings",
                     "tabKey": "resourceUri",
+                    "hideFloatingComposer": True,
                 },
                 {"type": "global", "title": "Auto-Compact Settings"},
             ]

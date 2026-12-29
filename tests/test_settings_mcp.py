@@ -116,6 +116,7 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual([e["type"] for e in entrypoints], ["aux_pane", "global"])
         self.assertEqual(entrypoints[0]["tabKey"], "resourceUri")
         self.assertEqual(entrypoints[0]["title"], "Auto-Compact Settings")
+        self.assertTrue(entrypoints[0]["hideFloatingComposer"])
         self.assertEqual(entrypoints[1]["title"], "Auto-Compact Settings")
 
         for name in ("get_settings", "save_settings", "reset_settings", "test_toast", "manage_queue"):
