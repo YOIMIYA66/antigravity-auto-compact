@@ -762,11 +762,24 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
 .footer-status { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); min-width: 0; }
 .status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: 0 0 auto; }
 .status-dot.dirty { background: var(--warn); }
+.status-dot.info { background: var(--info); }
+.status-dot.warn { background: var(--warn); }
 .status-dot.err { background: var(--danger); }
 .footer-msg { font-weight: 600; }
 .footer-msg.ok { color: var(--ok); }
+.footer-msg.info { color: var(--info); }
 .footer-msg.err { color: var(--danger); }
 .footer-msg.warn { color: var(--warn); }
+.load-error {
+  padding: 32px 16px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+}
+.load-error strong { color: var(--text); font-size: 14px; }
 .footer-actions { display: flex; align-items: center; gap: 6px; }
 .kbd-hint {
   font-family: var(--mono);
@@ -855,6 +868,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       statusOn: "Active",
       statusOff: "Paused",
       statusDry: "Dry-Run",
+      statusTriggerOff: "Trigger Off",
       refresh: "Refresh",
       reset: "Reset",
       resetConfirm: "Confirm reset",
@@ -944,7 +958,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       focusPoll: "Poll interval",
       focusPollHint: "Window check cadence while waiting.",
       safetyTitle: "5 Safety Gates & input hygiene",
-      safetySub: "Auto-Compact never types a single key unless every active gate passes.",
+      safetySub: "Gate 1 checks context threshold & cooldown; Gates 2–5 below must also pass before any keystroke is sent.",
       gateForeground: "Foreground window check",
       gateForegroundHint: "Requires Antigravity to be the active window; never steals focus.",
       gateTitle: "Active tab title match",
@@ -1018,13 +1032,22 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       errNonNegFloat: "Enter a number >= 0.",
       errCmdEmpty: "Command text cannot be blank.",
       errDupModel: "Duplicate model pattern.",
-      errEmptyPattern: "Enter a model substring or remove this rule."
+      errEmptyPattern: "Enter a model substring or remove this rule.",
+      inheritedRule: "Inherited",
+      draftKept: "Refreshed live state; your unsaved edits were kept.",
+      refreshConfirm: "Discard & refresh?",
+      clearQueueConfirm: "Confirm clear",
+      loadErrorTitle: "Could not load Auto-Compact settings",
+      retry: "Retry",
+      ariaLang: "Display language",
+      ariaSections: "Settings sections"
     },
     zh: {
       appTitle: "Auto-Compact",
       statusOn: "运行中",
       statusOff: "已暂停",
       statusDry: "演练模式",
+      statusTriggerOff: "触发已关",
       refresh: "刷新",
       reset: "恢复默认",
       resetConfirm: "再次点击确认",
@@ -1114,7 +1137,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       focusPoll: "前台轮询间隔",
       focusPollHint: "等待切回时的检测频率。",
       safetyTitle: "五重安全闸门与输入保护",
-      safetySub: "任意一道启用的安全闸门未通过，绝不发送任何按键。",
+      safetySub: "闸门 1 核验上下文阈值与冷却；下方闸门 2–5 必须全部通过才会发送按键。",
       gateForeground: "前台窗口核验",
       gateForegroundHint: "仅当 Antigravity 在前台时才触发，绝不抢焦点。",
       gateTitle: "标签页标题匹配",
@@ -1188,7 +1211,15 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       errNonNegFloat: "请输入大于等于 0 的数字。",
       errCmdEmpty: "命令文本不能为空。",
       errDupModel: "存在重复的模型匹配串。",
-      errEmptyPattern: "请输入模型匹配串，或移除此规则。"
+      errEmptyPattern: "请输入模型匹配串，或移除此规则。",
+      inheritedRule: "继承自配置层",
+      draftKept: "已同步最新状态，你的未保存修改已保留。",
+      refreshConfirm: "确认丢弃并刷新",
+      clearQueueConfirm: "确认全部清空",
+      loadErrorTitle: "未能加载 Auto-Compact 设置",
+      retry: "重试",
+      ariaLang: "界面语言",
+      ariaSections: "设置分类"
     }
   };
 
@@ -1202,6 +1233,12 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   var busy = null;
   var resetArmed = false;
   var resetTimer = null;
+  var refreshArmed = false;
+  var refreshTimer = null;
+  var clearQueueArmed = false;
+  var clearQueueTimer = null;
+  var loadError = "";
+  var pendingCwd = null;
   var statusMsg = "";
   var statusKind = "";
   var statusTimer = null;
@@ -1295,7 +1332,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   function isOffToken(v) {
     if (v === null || v === undefined || v === false) return true;
     var low = String(v).trim().toLowerCase();
-    return low === "off" || low === "none" || low === "null" || low === "false";
+    return low === "off" || low === "none" || low === "null" || low === "false" || low === "0";
   }
 
   function validateThreshold(v) {
@@ -1381,7 +1418,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       MODEL_KEYS.forEach(function (k) {
         var raw = String(row[k] == null ? "" : row[k]).trim();
         if (!raw) return;
-        if (k === "trigger" || k === "resetBelow") ov[k] = raw;
+        if (k === "trigger" || k === "resetBelow") ov[k] = isOffToken(raw) ? "off" : raw;
         else ov[k] = parseInt(raw, 10);
       });
       out[pat] = ov;
@@ -1400,6 +1437,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     Object.keys(DEFAULT_CFG).forEach(function (k) {
       if (k === "thresholdsByModel") {
         out.thresholdsByModel = rowsToMap(d._modelRows);
+      } else if (k === "trigger" || k === "resetBelow") {
+        out[k] = isOffToken(d[k]) ? "off" : d[k];
       } else {
         out[k] = d[k];
       }
@@ -1564,6 +1603,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     if (!snap || typeof snap !== "object" || !snap.effectiveConfig) return;
     opts = opts || {};
     state = snap;
+    loadError = "";
+    if (typeof snap.cwd === "string" && snap.cwd.trim()) pendingCwd = snap.cwd.trim();
     if (!opts.preserveDraft || !draft || !baseline) {
       baseline = draftFromConfig(snap.effectiveConfig);
       draft = draftFromConfig(snap.effectiveConfig);
@@ -1677,7 +1718,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var chips = TRIGGER_PRESETS.map(function (p) {
       var active = String(draft.trigger).toLowerCase() === p.trigger.toLowerCase() &&
         String(draft.resetBelow).toLowerCase() === p.resetBelow.toLowerCase();
-      return '<button type="button" class="chip' + (active ? " active" : "") + '" data-action="apply-preset" data-preset="' + p.id + '">' + esc(t(p.labelKey)) + '</button>';
+      return '<button type="button" class="chip' + (active ? " active" : "") + '" data-action="apply-preset" data-preset="' + p.id + '" aria-pressed="' + (active ? "true" : "false") + '">' + esc(t(p.labelKey)) + '</button>';
     }).join("");
 
     return (
@@ -1719,7 +1760,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var statusEl = document.getElementById("footerStatus");
     if (statusEl) {
       if (statusMsg) {
-        statusEl.innerHTML = '<span class="status-dot' + (statusKind === "err" ? " err" : "") + '"></span>' +
+        var dotCls = statusKind === "err" ? " err" : (statusKind === "warn" ? " warn" : (statusKind === "info" ? " info" : ""));
+        statusEl.innerHTML = '<span class="status-dot' + dotCls + '"></span>' +
           '<span class="footer-msg ' + esc(statusKind) + '">' + esc(statusMsg) + '</span>';
       } else if (errCount > 0 && (submitAttempted || Object.keys(touched).length > 0)) {
         statusEl.innerHTML = '<span class="status-dot err"></span><span class="footer-msg err">' + esc(t("invalidBanner", { n: errCount })) + '</span>';
@@ -1797,8 +1839,9 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var envCount = ((state.envOverrides && state.envOverrides.length) ? state.envOverrides : ((state.sources && state.sources.envOverrides) || [])).length;
     var hasDiagDot = envCount > 0 || ((state.doctor && state.doctor.recentConversations) || []).some(function (c) { return !!c.handoffLimitReached; });
 
-    var statusCls = !draft.enabled ? "pill-muted" : (draft.dryRun ? "pill-warn" : "pill-ok");
-    var statusTxt = !draft.enabled ? t("statusOff") : (draft.dryRun ? t("statusDry") : t("statusOn"));
+    var triggerOff = parseThresholdLocal(draft.trigger, SAMPLE_CAP) === null;
+    var statusCls = (!draft.enabled || triggerOff) ? "pill-muted" : (draft.dryRun ? "pill-warn" : "pill-ok");
+    var statusTxt = !draft.enabled ? t("statusOff") : (triggerOff ? t("statusTriggerOff") : (draft.dryRun ? t("statusDry") : t("statusOn")));
 
     var tabHtml = [
       { id: "overview", label: t("tabOverview") },
@@ -1824,16 +1867,16 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
             '<span class="pill ' + statusCls + '">' + esc(statusTxt) + '</span>' +
           '</div>' +
           '<div class="topbar-actions">' +
-            '<div class="seg" role="group" aria-label="Language">' +
-              '<button type="button" data-action="lang-toggle" data-ui-lang="zh" class="' + (uiLang === "zh" ? "active" : "") + '">中</button>' +
-              '<button type="button" data-action="lang-toggle" data-ui-lang="en" class="' + (uiLang === "en" ? "active" : "") + '">EN</button>' +
+            '<div class="seg" role="group" aria-label="' + esc(t("ariaLang")) + '">' +
+              '<button type="button" data-action="lang-toggle" data-ui-lang="zh" aria-pressed="' + (uiLang === "zh" ? "true" : "false") + '" class="' + (uiLang === "zh" ? "active" : "") + '">中</button>' +
+              '<button type="button" data-action="lang-toggle" data-ui-lang="en" aria-pressed="' + (uiLang === "en" ? "true" : "false") + '" class="' + (uiLang === "en" ? "active" : "") + '">EN</button>' +
             '</div>' +
-            '<button type="button" class="btn btn-ghost btn-sm" data-action="refresh">' + esc(t("refresh")) + '</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm' + (refreshArmed ? " btn-danger-ghost armed" : "") + '" id="btn-refresh" data-action="refresh">' + esc(refreshArmed ? t("refreshConfirm") : t("refresh")) + '</button>' +
             '<button type="button" class="btn btn-danger-ghost btn-sm' + (resetArmed ? " armed" : "") +
               '" id="btn-reset" data-action="reset-defaults">' + esc(resetArmed ? t("resetConfirm") : t("reset")) + '</button>' +
           '</div>' +
         '</div>' +
-        '<div class="tablist" role="tablist" aria-label="Settings sections">' + tabHtml + '</div>' +
+        '<div class="tablist" role="tablist" aria-label="' + esc(t("ariaSections")) + '">' + tabHtml + '</div>' +
       '</header>'
     );
   }
@@ -1919,7 +1962,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var watcherActive = !!bg.watcherActive;
     var bgWait = Number(draft.backgroundWaitSeconds);
     var presets = [[900, t("preset15")], [1800, t("preset30")], [3600, t("preset60")]].map(function (p) {
-      return '<button type="button" class="chip' + (bgWait === p[0] ? " active" : "") + '" data-action="bg-preset" data-sec="' + p[0] + '">' + esc(p[1]) + '</button>';
+      var active = bgWait === p[0];
+      return '<button type="button" class="chip' + (active ? " active" : "") + '" data-action="bg-preset" data-sec="' + p[0] + '" aria-pressed="' + (active ? "true" : "false") + '">' + esc(p[1]) + '</button>';
     }).join("");
 
     var qRows = items.length ? items.map(function (item) {
@@ -1968,7 +2012,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
               '<span class="queue-title-label">' + esc(t("queuePanel")) + '</span>' +
               '<span class="pill ' + (watcherActive ? "pill-ok" : "pill-muted") + '">' + esc(t("watcher")) + ' ' + esc(watcherActive ? t("active") : t("watcherIdle")) + '</span>' +
               '<span class="queue-count">' + esc(items.length + " " + t("queuedCount")) + '</span>' +
-              '<button type="button" class="btn btn-ghost btn-sm" data-action="queue-clear"' + (items.length && busy !== "queue" ? "" : " disabled") + '>' + esc(t("clearQueue")) + '</button>' +
+              '<button type="button" class="btn btn-sm' + (clearQueueArmed ? " btn-danger-ghost armed" : " btn-ghost") + '" id="btn-queue-clear" data-action="queue-clear"' + (items.length && busy !== "queue" ? "" : " disabled") + '>' + esc(clearQueueArmed ? t("clearQueueConfirm") : t("clearQueue")) + '</button>' +
             '</div>' + qRows +
           '</div>' +
           '<details class="adv-details" id="advDetails"' + (advOpen ? " open" : "") + '>' +
@@ -1999,22 +2043,30 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       { k: "backgroundWaitSeconds", l: "modelBgWait", ph: "1800", num: true }
     ];
 
+    var userModels = (state && state.userConfig && state.userConfig.thresholdsByModel) || {};
+    var userLower = {};
+    Object.keys(userModels).forEach(function (k) { userLower[k.toLowerCase()] = true; });
     var modelBody = !rows.length
       ? '<div class="empty-state empty-box">' + esc(t("noModels")) + '</div>'
       : '<div class="model-list">' + rows.map(function (row, idx) {
           var patErrKey = "m-" + idx + "-pattern";
+          var patId = "f-" + patErrKey;
+          var patTrim = String(row.pattern || "").trim();
+          var inherited = !!(patTrim && baseline && (baseline._modelRows || []).some(function (b) { return String(b.pattern || "").trim().toLowerCase() === patTrim.toLowerCase(); }) && !userLower[patTrim.toLowerCase()]);
           var flds = modelDefs.map(function (d) {
             var ek = "m-" + idx + "-" + d.k;
-            return '<div class="field"><label class="field-label">' + esc(t(d.l)) + '</label>' +
-              '<input class="input mono" type="' + (d.num ? "number" : "text") + '"' + (d.num ? ' min="0" step="1"' : '') +
+            var fid = "f-" + ek;
+            return '<div class="field"><label class="field-label" for="' + fid + '">' + esc(t(d.l)) + '</label>' +
+              '<input class="input mono" id="' + fid + '" type="' + (d.num ? "number" : "text") + '"' + (d.num ? ' min="0" step="1"' : '') +
                 ' data-model-index="' + idx + '" data-model-field="' + d.k + '" data-err-key="' + ek + '"' +
                 ' value="' + esc(row[d.k] || "") + '" placeholder="' + esc(d.ph) + '" spellcheck="false">' +
               '<div class="field-error" id="err-' + ek + '"></div></div>';
           }).join("");
           return '<div class="model-card">' +
             '<div class="model-head">' +
-              '<div class="field"><label class="field-label">' + esc(t("modelPattern")) + '</label>' +
-                '<input class="input mono" type="text" data-model-index="' + idx + '" data-model-field="pattern" data-err-key="' + patErrKey + '"' +
+              '<div class="field"><div class="field-head"><label class="field-label" for="' + patId + '">' + esc(t("modelPattern")) + '</label>' +
+                (inherited ? '<span class="pill pill-muted">' + esc(t("inheritedRule")) + '</span>' : '') + '</div>' +
+                '<input class="input mono" id="' + patId + '" type="text" data-model-index="' + idx + '" data-model-field="pattern" data-err-key="' + patErrKey + '"' +
                 ' value="' + esc(row.pattern || "") + '" placeholder="claude" spellcheck="false">' +
                 '<div class="field-error" id="err-' + patErrKey + '"></div></div>' +
               '<button type="button" class="btn btn-danger-ghost btn-sm" data-action="remove-model" data-index="' + idx + '">' + esc(t("remove")) + '</button>' +
@@ -2054,7 +2106,12 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
             '<div class="row-right">' + switchControl("deduplicateWithCompactGuard", t("dedup")) + '</div>' +
           '</div>' +
           '<div class="field-grid-3">' +
-            numInput("idleSeconds", t("idle"), t("idleHint"), { float: true, step: "0.1", suffix: "s" }) +
+            '<div class="field">' +
+              '<label class="field-label" for="f-idleSeconds"><span class="gate-tag" style="margin-right:5px">Gate 4</span>' + esc(t("idle")) + '</label>' +
+              '<div class="input-wrap"><input class="input num" id="f-idleSeconds" type="number" inputmode="decimal" min="0" step="0.1" data-bind="idleSeconds" data-kind="float" data-err-key="idleSeconds" value="' + esc(draft.idleSeconds) + '"><span class="suffix">s</span></div>' +
+              '<div class="field-error" id="err-idleSeconds"></div>' +
+              '<span class="field-hint">' + esc(t("idleHint")) + '</span>' +
+            '</div>' +
             numInput("settleDelaySeconds", t("settle"), t("settleHint"), { float: true, step: "0.1", suffix: "s" }) +
             '<div class="field">' +
               '<label class="field-label" for="f-commandText">' + esc(t("commandText")) + '</label>' +
@@ -2180,7 +2237,14 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var app = document.getElementById("app");
     if (!app) return;
     if (!state || !draft) {
-      app.innerHTML = '<div class="loading">' + esc(t("connecting")) + '</div>';
+      if (loadError) {
+        app.innerHTML = '<div class="load-error"><strong>' + esc(t("loadErrorTitle")) + '</strong>' +
+          '<span>' + esc(loadError) + '</span>' +
+          '<button type="button" class="btn btn-primary btn-sm" data-action="retry-load">' + esc(t("retry")) + '</button></div>';
+      } else {
+        app.innerHTML = '<div class="loading">' + esc(t("connecting")) + '</div>';
+      }
+      reportSize();
       return;
     }
     document.title = t("appTitle");
@@ -2258,22 +2322,17 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     });
   }
 
+  function focusSelector(sel) {
+    if (!sel) return;
+    var el = document.querySelector(sel);
+    if (el && el.focus) el.focus();
+  }
+
   function extractToolResult(payload) {
     if (!payload || typeof payload !== "object") return null;
     if (payload.structuredContent) return payload.structuredContent;
     if (payload.result && payload.result.structuredContent) return payload.result.structuredContent;
     if (payload.toolResult && payload.toolResult.structuredContent) return payload.toolResult.structuredContent;
-    if (Array.isArray(payload.content)) {
-      for (var i = 0; i < payload.content.length; i++) {
-        var item = payload.content[i];
-        if (item && typeof item.text === "string") {
-          try {
-            var parsed = JSON.parse(item.text);
-            if (parsed && parsed.effectiveConfig) return parsed;
-          } catch (e) {}
-        }
-      }
-    }
     return null;
   }
 
@@ -2312,15 +2371,23 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     if (standalone) { renderAll(); return Promise.resolve(); }
     if (busy) return Promise.resolve();
     busy = "refresh";
-    var args = state && state.cwd ? { cwd: state.cwd } : {};
+    loadError = "";
+    var activeCwd = (state && state.cwd) || pendingCwd;
+    var args = activeCwd ? { cwd: activeCwd } : {};
     return callServerTool("get_settings", args).then(function (res) {
       var sc = extractToolResult(res);
       if (!sc || !sc.effectiveConfig) throw new Error("Empty settings snapshot");
       gotToolResult = true;
-      applyState(sc);
-      if (!opts.silent) setStatus(t("allSaved"), "ok");
+      applyState(sc, { preserveDraft: false });
+      if (!opts.silent) setStatus(t("allSaved"), "info");
     }).catch(function (err) {
-      if (!opts.silent) setStatus(t("refreshFailed") + ": " + (err && err.message ? err.message : String(err)), "err");
+      var msg = err && err.message ? err.message : String(err);
+      if (!state) {
+        loadError = msg || t("loadErrorTitle");
+        renderAll();
+      } else if (!opts.silent) {
+        setStatus(t("refreshFailed") + ": " + msg, "err");
+      }
     }).finally(function () {
       busy = null;
       updateFooter();
@@ -2413,13 +2480,18 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       setStatus(t("toastFailedErr") + ": " + (err && err.message ? err.message : String(err)), "err");
     }).finally(function () {
       busy = null;
-      if (state && draft) renderAll();
+      if (state && draft) {
+        renderAll();
+        focusSelector('[data-action="test-toast"]');
+      }
     });
   }
 
   function runManageQueue(payload) {
     if (standalone) { setStatus(t("standalone"), "warn"); return; }
     if (busy) return;
+    clearQueueArmed = false;
+    if (clearQueueTimer) clearTimeout(clearQueueTimer);
     busy = "queue";
     renderAll();
     var args = {};
@@ -2437,7 +2509,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       setStatus(t("queueFailed") + ": " + (err && err.message ? err.message : String(err)), "err");
     }).finally(function () {
       busy = null;
-      if (state && draft) renderAll();
+      if (state && draft) {
+        renderAll();
+        focusSelector('#btn-queue-clear');
+      }
     });
   }
 
@@ -2474,9 +2549,15 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     if (!target) return;
     var action = target.getAttribute("data-action");
     if (action === "select-tab") { selectTab(target.getAttribute("data-tab"), false); return; }
+    if (action === "retry-load") { loadError = ""; renderAll(); refreshSettings({ silent: true }); return; }
     if (action === "lang-toggle") {
       var lang = target.getAttribute("data-ui-lang");
-      if (lang === "zh" || lang === "en") { uiLang = lang; userLangChosen = true; renderAll(); }
+      if (lang === "zh" || lang === "en") {
+        uiLang = lang;
+        userLangChosen = true;
+        renderAll();
+        focusSelector('[data-action="lang-toggle"][data-ui-lang="' + lang + '"]');
+      }
       return;
     }
     if (action === "toggle-key") {
@@ -2484,14 +2565,17 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       if (key && draft) {
         draft[key] = !draft[key];
         renderAll();
-        var nextBtn = document.querySelector('[data-action="toggle-key"][data-key="' + key + '"]');
-        if (nextBtn && nextBtn.focus) nextBtn.focus();
+        focusSelector('[data-action="toggle-key"][data-key="' + key + '"]');
       }
       return;
     }
     if (action === "set-style") {
       var style = target.getAttribute("data-style");
-      if (style && draft) { draft.noticeStyle = style; renderAll(); }
+      if (style && draft) {
+        draft.noticeStyle = style;
+        renderAll();
+        focusSelector('[data-action="set-style"][data-style="' + style + '"]');
+      }
       return;
     }
     if (action === "apply-preset") {
@@ -2501,25 +2585,68 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         draft.trigger = found.trigger;
         draft.resetBelow = found.resetBelow;
         renderAll();
+        focusSelector('[data-action="apply-preset"][data-preset="' + pid + '"]');
       }
       return;
     }
     if (action === "bg-preset") {
       var sec = parseInt(target.getAttribute("data-sec"), 10);
-      if (isFinite(sec) && draft) { draft.backgroundWaitSeconds = sec; renderAll(); }
+      if (isFinite(sec) && draft) {
+        draft.backgroundWaitSeconds = sec;
+        renderAll();
+        focusSelector('[data-action="bg-preset"][data-sec="' + sec + '"]');
+      }
       return;
     }
     if (action === "test-toast") { runTestToast(); return; }
     if (action === "queue-remove") { runManageQueue({ action: "remove", conversationId: target.getAttribute("data-cid") || "" }); return; }
-    if (action === "queue-clear") { runManageQueue({ action: "clear" }); return; }
+    if (action === "queue-clear") {
+      if (standalone) { setStatus(t("standalone"), "warn"); return; }
+      if (!clearQueueArmed) {
+        clearQueueArmed = true;
+        var qb = document.getElementById("btn-queue-clear");
+        if (qb) { qb.className = "btn btn-sm btn-danger-ghost armed"; qb.textContent = t("clearQueueConfirm"); }
+        if (clearQueueTimer) clearTimeout(clearQueueTimer);
+        clearQueueTimer = setTimeout(function () {
+          clearQueueArmed = false;
+          var qbtn = document.getElementById("btn-queue-clear");
+          if (qbtn) { qbtn.className = "btn btn-sm btn-ghost"; qbtn.textContent = t("clearQueue"); }
+        }, 3500);
+        return;
+      }
+      runManageQueue({ action: "clear" });
+      return;
+    }
     if (action === "add-model") { addModelPreset("custom"); return; }
     if (action === "add-model-preset") { addModelPreset(target.getAttribute("data-preset")); return; }
     if (action === "remove-model") {
       var idx = Number(target.getAttribute("data-index"));
-      if (isFinite(idx) && draft) { draft._modelRows.splice(idx, 1); renderAll(); }
+      if (isFinite(idx) && draft) {
+        draft._modelRows.splice(idx, 1);
+        renderAll();
+        focusSelector('[data-action="add-model"]');
+      }
       return;
     }
-    if (action === "refresh") { refreshSettings(); return; }
+    if (action === "refresh") {
+      if (standalone) { renderAll(); return; }
+      if (countDirty() > 0 && !refreshArmed) {
+        refreshArmed = true;
+        var rb = document.getElementById("btn-refresh");
+        if (rb) { rb.className = "btn btn-danger-ghost btn-sm armed"; rb.textContent = t("refreshConfirm"); }
+        if (refreshTimer) clearTimeout(refreshTimer);
+        refreshTimer = setTimeout(function () {
+          refreshArmed = false;
+          var rbtn = document.getElementById("btn-refresh");
+          if (rbtn) { rbtn.className = "btn btn-ghost btn-sm"; rbtn.textContent = t("refresh"); }
+        }, 3500);
+        return;
+      }
+      refreshArmed = false;
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshSettings();
+      return;
+    }
     if (action === "reset-defaults") { resetToDefaults(); return; }
     if (action === "discard") {
       if (baseline) { draft = JSON.parse(JSON.stringify(baseline)); touched = {}; submitAttempted = false; setStatus("", ""); renderAll(); }
@@ -2596,16 +2723,30 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     if ((ev.ctrlKey || ev.metaKey) && String(ev.key).toLowerCase() === "s") {
       ev.preventDefault();
       saveSettings();
-    } else if (ev.key === "Escape" && resetArmed) {
-      resetArmed = false;
-      if (resetTimer) clearTimeout(resetTimer);
-      var b = document.getElementById("btn-reset");
-      if (b) { b.classList.remove("armed"); b.textContent = t("reset"); }
+    } else if (ev.key === "Escape") {
+      if (resetArmed) {
+        resetArmed = false;
+        if (resetTimer) clearTimeout(resetTimer);
+        var b = document.getElementById("btn-reset");
+        if (b) { b.classList.remove("armed"); b.textContent = t("reset"); }
+      }
+      if (refreshArmed) {
+        refreshArmed = false;
+        if (refreshTimer) clearTimeout(refreshTimer);
+        var rb = document.getElementById("btn-refresh");
+        if (rb) { rb.className = "btn btn-ghost btn-sm"; rb.textContent = t("refresh"); }
+      }
+      if (clearQueueArmed) {
+        clearQueueArmed = false;
+        if (clearQueueTimer) clearTimeout(clearQueueTimer);
+        var qb = document.getElementById("btn-queue-clear");
+        if (qb) { qb.className = "btn btn-sm btn-ghost"; qb.textContent = t("clearQueue"); }
+      }
     }
   });
 
   window.addEventListener("message", function (event) {
-    if (window.parent && window.parent !== window && event.source !== window.parent) return;
+    if (standalone || event.source !== window.parent) return;
     var msg = event.data;
     if (typeof msg === "string") {
       try { msg = JSON.parse(msg); } catch (e) { return; }
@@ -2628,14 +2769,27 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       applyHostContext(hp.hostContext ? hp.hostContext : hp);
       return;
     }
+    if (msg.method === "ui/notifications/tool-input") {
+      var ip = msg.params || {};
+      var inArgs = (ip && ip.arguments) || ip;
+      if (inArgs && typeof inArgs.cwd === "string" && inArgs.cwd.trim()) pendingCwd = inArgs.cwd.trim();
+      return;
+    }
     if (msg.method === "ui/notifications/tool-result") {
       var sc = extractToolResult(msg.params);
-      if (sc && sc.effectiveConfig) { gotToolResult = true; applyState(sc); }
+      if (sc && sc.effectiveConfig) {
+        gotToolResult = true;
+        var keepDraft = !!(draft && countDirty() > 0);
+        applyState(sc, { preserveDraft: keepDraft, keepLang: keepDraft });
+        if (keepDraft) setStatus(t("draftKept"), "info");
+      }
       return;
     }
     if (msg.result && msg.result.structuredContent && msg.result.structuredContent.effectiveConfig) {
       gotToolResult = true;
-      applyState(msg.result.structuredContent);
+      var keepDraft2 = !!(draft && countDirty() > 0);
+      applyState(msg.result.structuredContent, { preserveDraft: keepDraft2, keepLang: keepDraft2 });
+      if (keepDraft2) setStatus(t("draftKept"), "info");
     }
   });
 
@@ -2658,9 +2812,6 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     }).catch(function () {
       if (!gotToolResult) refreshSettings({ silent: true });
     });
-    setTimeout(function () {
-      if (!state) applyState(buildFallbackState());
-    }, 4500);
   }
 
   function boot() {

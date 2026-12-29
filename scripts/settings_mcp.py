@@ -118,11 +118,14 @@ def _validate_threshold(key: str, value: Any) -> Any:
     if isinstance(value, str):
         text = value.strip()
         low = text.lower()
-        if low in ("off", "none", "null", "false"):
+        if low in ("off", "none", "null", "false", "0"):
             return "off"
         match = ac._THRESH_RE.match(text)
         if not match or float(match.group(1)) <= 0:
             raise ValueError(f"{key} must look like '55%', '280k', '512000', or 'off'")
+        unit = (match.group(2) or "").lower()
+        if unit == "%" and float(match.group(1)) > 100:
+            raise ValueError(f"{key} percentage must be between 0 and 100")
         return text
     raise ValueError(f"{key} must be a percentage, token count, or 'off'")
 
@@ -131,11 +134,19 @@ def _validate_model_overrides(value: Any) -> Dict[str, Dict[str, Any]]:
     if not isinstance(value, dict):
         raise ValueError("thresholdsByModel must be an object")
     cleaned: Dict[str, Dict[str, Any]] = {}
+    seen_lower: Dict[str, str] = {}
     for pattern, override in value.items():
         if not isinstance(pattern, str) or not pattern.strip():
             raise ValueError("thresholdsByModel keys must be non-empty model patterns")
         if not isinstance(override, dict):
             raise ValueError(f"thresholdsByModel['{pattern}'] must be an object")
+        norm = pattern.strip()
+        low = norm.lower()
+        if low in seen_lower:
+            raise ValueError(
+                f"Duplicate model pattern '{norm}' conflicts with '{seen_lower[low]}' (matching is case-insensitive)"
+            )
+        seen_lower[low] = norm
         clean_override: Dict[str, Any] = {}
         for raw_key, raw_val in override.items():
             key = ac._LEGACY_KEY_MAP.get(str(raw_key), str(raw_key))
@@ -144,14 +155,14 @@ def _validate_model_overrides(value: Any) -> Dict[str, Dict[str, Any]]:
                     f"thresholdsByModel['{pattern}'] has unknown key '{raw_key}'. "
                     f"Allowed: {', '.join(ac._MODEL_OVERRIDE_KEYS)}"
                 )
-            field_name = f"thresholdsByModel.{pattern}.{key}"
+            field_name = f"thresholdsByModel.{norm}.{key}"
             if key in _THRESHOLD_KEYS:
                 clean_override[key] = _validate_threshold(field_name, raw_val)
             elif key == "backgroundWaitSeconds":
                 clean_override[key] = _validate_int(field_name, raw_val, max_value=_MAX_BG_WAIT)
             else:
                 clean_override[key] = _validate_int(field_name, raw_val)
-        cleaned[pattern.strip()] = clean_override
+        cleaned[norm] = clean_override
     return cleaned
 
 
@@ -217,14 +228,40 @@ def _validate_remove_keys(remove_keys: Any) -> List[str]:
 # Config file + state snapshot
 # ---------------------------------------------------------------------------
 
-def _read_user_config(ufile: Path) -> Dict[str, Any]:
+def _read_user_config(ufile: Path, strict: bool = False) -> Dict[str, Any]:
     if not ufile.is_file():
         return {}
     try:
         data = json.loads(ufile.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
+        if isinstance(data, dict):
+            return data
+        if strict:
+            raise ValueError(f"User config file '{ufile}' must contain a JSON object; fix or reset it before saving")
         return {}
+    except ValueError:
+        if strict:
+            raise
+        return {}
+    except Exception as exc:
+        if strict:
+            raise ValueError(f"User config file '{ufile}' contains invalid JSON ({exc}); fix or reset it before saving") from exc
+        return {}
+
+
+def _write_user_config_atomic(ufile: Path, data: Dict[str, Any]) -> None:
+    ufile.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ufile.with_name(f"{ufile.name}.{os.getpid()}.tmp")
+    payload = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(str(tmp), str(ufile))
+    except Exception:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except Exception:
+            pass
+        raise
 
 
 def _workspace_from_args(args: Dict[str, Any]) -> Optional[Path]:
@@ -532,12 +569,12 @@ def _handle_save_settings(args: Dict[str, Any]) -> Dict[str, Any]:
     remove_keys = _validate_remove_keys(args.get("removeKeys"))
 
     ufile = ac.user_config_path()
-    existing = _read_user_config(ufile)
+    existing = _read_user_config(ufile, strict=True)
     for key in remove_keys:
         existing.pop(key, None)
     for key, value in updates.items():
         existing[key] = value
-    ac._atomic_write_json(ufile, existing)
+    _write_user_config_atomic(ufile, existing)
 
     updated_keys = list(updates.keys())
     snapshot = build_state_snapshot(workspace_dir)
@@ -578,17 +615,18 @@ def _handle_reset_settings(args: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _resolve_toast_language(cfg: Dict[str, Any], args: Dict[str, Any]) -> str:
-    raw = args.get("language")
-    if raw is None:
-        raw = cfg.get("language", "auto")
-    lang_cfg = str(raw).strip().lower()
-    if lang_cfg in ("auto", "zh", "en"):
-        if lang_cfg == "zh":
-            return "zh"
-        if lang_cfg == "en":
-            return "en"
-    elif lang_cfg not in _VALID_LANGUAGES:
-        raise ValueError("language must be one of: auto, zh, en")
+    explicit = args.get("language")
+    if explicit is not None:
+        lang_cfg = str(explicit).strip().lower()
+        if lang_cfg not in _VALID_LANGUAGES:
+            raise ValueError("language must be one of: auto, zh, en")
+    else:
+        raw_cfg = str(cfg.get("language", "auto")).strip().lower()
+        lang_cfg = raw_cfg if raw_cfg in _VALID_LANGUAGES else "auto"
+    if lang_cfg == "zh":
+        return "zh"
+    if lang_cfg == "en":
+        return "en"
     locale_hint = " ".join(
         filter(
             None,

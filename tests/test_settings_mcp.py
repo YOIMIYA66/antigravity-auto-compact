@@ -324,6 +324,11 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertNotIn("claude", persisted_tbm["thresholdsByModel"])
         self.assertIn("gemini-4-neon", persisted_tbm["thresholdsByModel"])
 
+        # "0" string normalizes to "off" (parity with auto_compact.parse_threshold)
+        res_zero = _tool("save_settings", {"updates": {"resetBelow": "0"}})
+        self.assertFalse(res_zero.get("isError", False))
+        self.assertEqual(res_zero["structuredContent"]["state"]["effectiveConfig"]["resetBelow"], "off")
+
         # removeKeys can drop thresholdsByModel entirely
         res_drop = _tool("save_settings", {"removeKeys": ["thresholdsByModel"]})
         self.assertTrue(res_drop["structuredContent"]["ok"])
@@ -337,6 +342,7 @@ class SettingsMcpTests(unittest.TestCase):
             {"updates": {"language": "fr"}},
             {"updates": {"bogusKey": 1}},
             {"updates": {"trigger": "abc"}},
+            {"updates": {"trigger": "150%"}},
             {"updates": {"trigger": "-5%"}},
             {"updates": {"trigger": 0}},
             {"updates": {"trigger": True}},
@@ -352,6 +358,7 @@ class SettingsMcpTests(unittest.TestCase):
             {"updates": {"desktopToast": 1}},
             {"updates": {"thresholdsByModel": {"claude": {"bogus": 1}}}},
             {"updates": {"thresholdsByModel": {"": {"trigger": "50%"}}}},
+            {"updates": {"thresholdsByModel": {"claude": {"trigger": "50%"}, "Claude": {"trigger": "45%"}}}},
             {"updates": {"thresholdsByModel": []}},
             {"updates": {"thresholdsByModel": {"claude": {"trigger": "nope"}}}},
             {"updates": "not-a-dict"},
@@ -366,6 +373,12 @@ class SettingsMcpTests(unittest.TestCase):
                 self.assertFalse(res["structuredContent"]["ok"])
                 self.assertTrue(res["structuredContent"]["error"])
         self.assertEqual(self.user_cfg.read_text(encoding="utf-8"), before)
+
+        # Corrupted user config must raise an error instead of being silently overwritten
+        self.user_cfg.write_text("{bad-json", encoding="utf-8")
+        res_corrupt = _tool("save_settings", {"updates": {"dryRun": True}})
+        self.assertTrue(res_corrupt.get("isError", False))
+        self.assertEqual(self.user_cfg.read_text(encoding="utf-8"), "{bad-json")
 
     def test_reset_settings_removes_user_config(self) -> None:
         _tool("save_settings", {"updates": {"enabled": False, "trigger": "60%"}})
@@ -412,6 +425,12 @@ class SettingsMcpTests(unittest.TestCase):
             # Invalid language rejected
             bad = _tool("test_toast", {"language": "xx"})
             self.assertTrue(bad.get("isError", False))
+
+            # Invalid persisted language falls back cleanly when args omit language
+            self.user_cfg.write_text(json.dumps({"language": "invalid-lang"}), encoding="utf-8")
+            res_fb = _tool("test_toast", {})
+            self.assertFalse(res_fb.get("isError", False))
+            self.assertIn(res_fb["structuredContent"]["language"], ("zh", "en"))
 
         with mock.patch.object(ac, "send_desktop_toast", return_value=False):
             res_fail = _tool("test_toast", {"language": "en"})
