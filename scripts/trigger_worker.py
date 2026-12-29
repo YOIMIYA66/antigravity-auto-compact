@@ -50,6 +50,7 @@ SOFT_GATE_REASONS = frozenset({
     "modifier_held",
     "draft_present",
     "clipboard_non_text",
+    "gate_error",
 })
 
 _HID_IDLE_RE = re.compile(r'"HIDIdleTime"\s*=\s*(\d+)')
@@ -69,28 +70,38 @@ _MAC_PLAIN_TEXT_RE = re.compile(
 # ---------------------------------------------------------------------------
 
 _TRUNC_ANTIGRAVITY_SUFFIX_RE = re.compile(
-    r"\s+[-—|]\s+antig(?:r(?:a(?:v(?:i(?:t(?:y)?)?)?)?)?)?$"
+    r"\s+[-—|]\s+antig(?:r(?:a(?:v(?:i(?:t(?:y)?)?)?)?)?)?(?:\s*(?:\.{2,3}|…))?\s*$"
 )
+_CJK_WEIGHT_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af]")
 
 _WIN_NON_TEXT_CLIPBOARD_FORMATS = frozenset({2, 6, 8, 12, 14, 15, 17})
 
 
 def _norm_title(s: str) -> str:
     s = (s or "").strip().lower()
-    # Strip trailing ellipsis / whitespace truncation first
-    s = s.rstrip(".… ").strip()
-    # Strip full Antigravity app suffix
-    for suffix in (" - antigravity", " — antigravity", " | antigravity"):
-        if s.endswith(suffix):
-            s = s[: -len(suffix)].strip()
-    # Strip truncated Antigravity app suffix (e.g. " - Antig...")
     s = _TRUNC_ANTIGRAVITY_SUFFIX_RE.sub("", s).strip()
+    s = s.rstrip(".… ").strip()
     s = re.sub(r"\s+", " ", s)
     return s
 
 
+def _has_truncation_ellipsis(raw_title: str) -> bool:
+    s = (raw_title or "").strip().lower()
+    s = _TRUNC_ANTIGRAVITY_SUFFIX_RE.sub("", s).strip()
+    return s.endswith("...") or s.endswith("…") or bool(re.search(r"\.{2,3}$", s))
+
+
+def _weighted_title_len(text: str) -> int:
+    total = 0
+    for ch in text:
+        total += 2 if _CJK_WEIGHT_RE.match(ch) else 1
+    return total
+
+
 def titles_match(window_title: str, expected_title: str) -> bool:
     """Safely match Antigravity desktop window title against conversation summary title."""
+    wt_truncated = _has_truncation_ellipsis(window_title)
+    et_truncated = _has_truncation_ellipsis(expected_title)
     wt = _norm_title(window_title)
     et = _norm_title(expected_title)
     if not et:
@@ -106,9 +117,12 @@ def titles_match(window_title: str, expected_title: str) -> bool:
         return True
     if any(et.startswith(wt + sep) for sep in seps):
         return True
-    # Handle Electron/UI title truncation (e.g. "Colab R1 Train - GridJev ...")
-    short, long_s = (wt, et) if len(wt) <= len(et) else (et, wt)
-    if len(short) >= 8 and long_s.startswith(short):
+    # Non-separator prefix match is only safe when the shorter title was explicitly truncated
+    if len(wt) <= len(et):
+        short, long_s, short_trunc = wt, et, wt_truncated
+    else:
+        short, long_s, short_trunc = et, wt, et_truncated
+    if short_trunc and long_s.startswith(short) and _weighted_title_len(short) >= 8:
         return True
     return False
 
@@ -178,9 +192,17 @@ def acquire_worker_lock(
                         and checker(existing_pid)
                     ):
                         stale = False
+                else:
+                    try:
+                        stale = (now_ts - lock_path.stat().st_mtime) >= 5.0
+                    except OSError:
+                        stale = True
             except Exception:
-                # Corrupt/unreadable lockfile: treat as stale if older than 5s or unparseable
-                stale = True
+                # Empty/partially-written lockfile right after O_EXCL create: require age >= 5s
+                try:
+                    stale = (now_ts - lock_path.stat().st_mtime) >= 5.0
+                except OSError:
+                    stale = True
 
             if not stale:
                 return False
@@ -457,8 +479,13 @@ if sys.platform == "win32":
         finally:
             user32.CloseClipboard()
 
-    def _win_clipboard_set_text(text: Optional[str]) -> bool:
-        if not _win_open_clipboard():
+    def _win_clipboard_set_text(
+        text: Optional[str],
+        *,
+        retries: int = 10,
+        delay: float = 0.025,
+    ) -> bool:
+        if not _win_open_clipboard(retries=retries, delay=delay):
             return False
         try:
             user32.EmptyClipboard()
@@ -552,7 +579,9 @@ if sys.platform == "win32":
             _win_send_combo(VK_CONTROL, VK_I)
             time.sleep(0.16)
 
-        # Final foreground re-check right before typing
+        # Final foreground & modifier re-check right before typing
+        if _win_any_modifier_held():
+            return False, "modifier_held"
         if int(user32.GetForegroundWindow() or 0) != hwnd:
             return False, "not_foreground"
 
@@ -560,6 +589,8 @@ if sys.platform == "win32":
         _win_send_unicode_text(cmd_text)
         time.sleep(0.16)
 
+        if _win_any_modifier_held():
+            return False, "modifier_held"
         if int(user32.GetForegroundWindow() or 0) != hwnd:
             return False, "not_foreground"
 
@@ -574,14 +605,17 @@ if sys.platform == "win32":
 # ---------------------------------------------------------------------------
 
 def _mac_run_osascript(script: str) -> Tuple[int, str]:
-    proc = subprocess.run(
-        ["osascript", "-e", script],
-        capture_output=True,
-        text=True,
-        timeout=4,
-        check=False,
-    )
-    return proc.returncode, proc.stdout.strip()
+    try:
+        proc = subprocess.run(
+            ["osascript", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=4,
+            check=False,
+        )
+        return proc.returncode, proc.stdout.strip()
+    except (subprocess.TimeoutExpired, OSError):
+        return -1, ""
 
 
 def _mac_idle_seconds() -> float:
@@ -602,26 +636,32 @@ def _mac_idle_seconds() -> float:
 
 
 def _mac_pbpaste() -> Tuple[int, str]:
-    proc = subprocess.run(
-        ["pbpaste"],
-        capture_output=True,
-        text=True,
-        timeout=3,
-        check=False,
-    )
-    return proc.returncode, proc.stdout
+    try:
+        proc = subprocess.run(
+            ["pbpaste"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        return proc.returncode, proc.stdout
+    except (subprocess.TimeoutExpired, OSError):
+        return 1, ""
 
 
 def _mac_pbcopy(text: str) -> bool:
-    proc = subprocess.run(
-        ["pbcopy"],
-        input=text,
-        capture_output=True,
-        text=True,
-        timeout=3,
-        check=False,
-    )
-    return proc.returncode == 0
+    try:
+        proc = subprocess.run(
+            ["pbcopy"],
+            input=text,
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        return proc.returncode == 0
+    except (subprocess.TimeoutExpired, OSError):
+        return False
 
 
 def _mac_check_composer_empty() -> Tuple[bool, str]:
@@ -660,7 +700,9 @@ end tell
             return False, "not_foreground"
 
         rc_cur, current = _mac_pbpaste()
-        if rc_cur == 0 and current != sentinel and current.strip() != "":
+        if rc_cur != 0:
+            return False, "user_active"
+        if current != sentinel and current.strip() != "":
             # Deselect cleanly without deleting any draft character (Right Arrow)
             _mac_run_osascript('tell application "System Events" to key code 124')
             return False, "draft_present"
@@ -730,13 +772,19 @@ def execute_macos_gates(job: Dict[str, Any]) -> Tuple[bool, str]:
         if not ok:
             return False, reason
 
-    # Re-verify Antigravity is still frontmost right before typing
+    # Re-verify Antigravity app and conversation title are still foreground right before typing
     if cfg.get("requireForeground", True):
         rc_recheck, app_now = _mac_run_osascript(
             'tell application "System Events" to get name of first application process whose frontmost is true'
         )
         if rc_recheck != 0 or "antigravity" not in app_now.lower():
             return False, "not_foreground"
+    if cfg.get("requireTitleMatch", True):
+        rc_title_recheck, title_now = _mac_run_osascript(
+            'tell application "System Events" to tell (first application process whose frontmost is true) to get name of front window'
+        )
+        if rc_title_recheck != 0 or not titles_match(title_now, job.get("expectedTitle", "")):
+            return False, "different_tab"
 
     cmd_text = str(cfg.get("commandText", "/compact "))
     ok3, reason3 = _mac_inject_command_text(cmd_text, focus_composer=not strict_draft)
@@ -836,6 +884,16 @@ def _db_matches_expected(app_dir: Path, cid: str, job: Dict[str, Any]) -> bool:
     return True
 
 
+def _run_gate_safely(
+    runner: Callable[[Dict[str, Any]], Tuple[bool, str]],
+    job: Dict[str, Any],
+) -> Tuple[bool, str]:
+    try:
+        return runner(job)
+    except Exception:
+        return False, "gate_error"
+
+
 def run_job(
     job: Dict[str, Any],
     *,
@@ -883,6 +941,8 @@ def run_job(
 
         deadline = float(clock()) + wait_sec
         last_reason = "not_foreground"
+        draft_hits = 0
+        draft_backoff_until = 0.0
 
         while True:
             # Gate 0: Re-verify live DB hasn't already compacted or advanced
@@ -892,7 +952,15 @@ def run_job(
             if runner is None:
                 return False, "unsupported_os"
 
-            ok, reason = runner(job)
+            now_mono = float(clock())
+            if now_mono < draft_backoff_until:
+                remaining = deadline - now_mono
+                if remaining <= 0:
+                    return False, "draft_present"
+                sleeper(min(remaining, max(0.01, draft_backoff_until - now_mono)))
+                continue
+
+            ok, reason = _run_gate_safely(runner, job)
             if ok:
                 _maybe_send_trigger_toast(job, toast_sender=toast_sender)
                 return ok, reason
@@ -900,10 +968,17 @@ def run_job(
                 return ok, reason
 
             last_reason = reason
+            if reason == "draft_present":
+                draft_hits += 1
+                backoff = min(120.0, 30.0 * (2 ** (draft_hits - 1)))
+                draft_backoff_until = float(clock()) + backoff
             remaining = deadline - float(clock())
             if remaining <= 0:
                 return False, last_reason
-            sleeper(min(poll_sec, remaining))
+            if reason == "draft_present":
+                sleeper(min(remaining, max(0.01, draft_backoff_until - float(clock()))))
+            else:
+                sleeper(min(poll_sec, remaining))
     finally:
         if lock_path is not None:
             release_worker_lock(lock_path)
@@ -937,8 +1012,16 @@ def run_queue_watcher(
     probe_fn = foreground_probe if foreground_probe is not None else _probe_foreground
     last_reasons: Dict[str, str] = {}
     last_db_check: Dict[str, float] = {}
+    draft_hits: Dict[str, int] = {}
+    draft_backoff_until: Dict[str, float] = {}
     last_heartbeat_mono = float(clock())
     db_recheck_interval = 10.0
+
+    def _clear_cid_state(cid: str) -> None:
+        last_reasons.pop(cid, None)
+        last_db_check.pop(cid, None)
+        draft_hits.pop(cid, None)
+        draft_backoff_until.pop(cid, None)
 
     while True:
         if lock_enabled:
@@ -959,7 +1042,12 @@ def run_queue_watcher(
                     last_heartbeat_mono = now_mono
 
                 # 1. Reload queue; if empty -> release lock and exit cleanly
-                queue = ac.load_queue(queue_path)
+                queue_status, queue = ac._read_json_dict_with_status(queue_path)
+                if queue_status == "io_error":
+                    sleeper(0.5)
+                    continue
+                if queue_status != "ok" or not isinstance(queue, dict):
+                    queue = {}
                 if not queue:
                     break
 
@@ -967,14 +1055,15 @@ def run_queue_watcher(
                 for cid, job in list(queue.items()):
                     if not isinstance(job, dict):
                         ac.remove_from_queue(queue_path, cid)
+                        _clear_cid_state(cid)
                         continue
                     expires_at = float(job.get("expiresAt", 0.0))
                     if expires_at > 0 and now_ts >= expires_at:
                         ac.remove_from_queue(queue_path, cid)
-                        last_db_check.pop(cid, None)
                         final_reason = last_reasons.pop(cid, None) or str(
                             job.get("lastSoftReason") or "not_foreground"
                         )
+                        _clear_cid_state(cid)
                         record_outcome(job, False, final_reason)
                         outcomes[cid] = final_reason
                         continue
@@ -1011,23 +1100,14 @@ def run_queue_watcher(
                                 Path(app_dir_str), cid, job
                             ):
                                 ac.remove_from_queue(queue_path, cid)
-                                last_reasons.pop(cid, None)
-                                last_db_check.pop(cid, None)
+                                _clear_cid_state(cid)
                                 record_outcome(job, False, "db_changed")
                                 outcomes[cid] = "db_changed"
                                 continue
                         active_jobs[cid] = job
                         continue
 
-                    app_dir_str = job.get("appDataDir")
                     last_db_check[cid] = now_mono
-                    if not app_dir_str or not _db_matches_expected(Path(app_dir_str), cid, job):
-                        ac.remove_from_queue(queue_path, cid)
-                        last_reasons.pop(cid, None)
-                        last_db_check.pop(cid, None)
-                        record_outcome(job, False, "db_changed")
-                        outcomes[cid] = "db_changed"
-                        continue
                     active_jobs[cid] = job
 
                 if not active_jobs:
@@ -1054,11 +1134,15 @@ def run_queue_watcher(
                     if enqueued_at > 0 and settle > 0 and (now_ts - enqueued_at) < settle:
                         continue
 
+                    # Skip repeated strict draft probes during document backoff
+                    if float(clock()) < draft_backoff_until.get(cid, 0.0):
+                        last_reasons[cid] = "draft_present"
+                        continue
+
                     # Always re-verify live DB right before triggering
                     if not _db_matches_expected(Path(job["appDataDir"]), cid, job):
                         ac.remove_from_queue(queue_path, cid)
-                        last_reasons.pop(cid, None)
-                        last_db_check.pop(cid, None)
+                        _clear_cid_state(cid)
                         record_outcome(job, False, "db_changed")
                         outcomes[cid] = "db_changed"
                         active_jobs.pop(cid, None)
@@ -1068,12 +1152,11 @@ def run_queue_watcher(
                     if runner is None:
                         ok, reason = False, "unsupported_os"
                     else:
-                        ok, reason = runner(job)
+                        ok, reason = _run_gate_safely(runner, job)
 
                     if ok:
                         ac.remove_from_queue(queue_path, cid)
-                        last_reasons.pop(cid, None)
-                        last_db_check.pop(cid, None)
+                        _clear_cid_state(cid)
                         record_outcome(job, True, "triggered")
                         outcomes[cid] = "triggered"
                         active_jobs.pop(cid, None)
@@ -1083,8 +1166,7 @@ def run_queue_watcher(
                         break
                     if reason not in SOFT_GATE_REASONS:
                         ac.remove_from_queue(queue_path, cid)
-                        last_reasons.pop(cid, None)
-                        last_db_check.pop(cid, None)
+                        _clear_cid_state(cid)
                         record_outcome(job, False, reason)
                         outcomes[cid] = reason
                         active_jobs.pop(cid, None)
@@ -1092,7 +1174,21 @@ def run_queue_watcher(
                         continue
 
                     # Soft gate failure (user_active, draft_present, etc.): stay queued & retry next tick
-                    last_reasons[cid] = reason
+                    if reason == "draft_present":
+                        hits = draft_hits.get(cid, 0) + 1
+                        draft_hits[cid] = hits
+                        backoff = min(120.0, 30.0 * (2 ** (hits - 1)))
+                        draft_backoff_until[cid] = float(clock()) + backoff
+                        last_reasons[cid] = "draft_present"
+                    elif reason == "user_active" and last_reasons.get(cid) == "draft_present":
+                        # Synthetic SendInput reset after paste can look like user activity; keep draft state
+                        hits = draft_hits.get(cid, 0) + 1
+                        draft_hits[cid] = hits
+                        backoff = min(120.0, 30.0 * (2 ** (hits - 1)))
+                        draft_backoff_until[cid] = float(clock()) + backoff
+                        last_reasons[cid] = "draft_present"
+                    else:
+                        last_reasons[cid] = reason
 
                 if triggered_or_removed and not active_jobs:
                     # Re-check queue immediately without unnecessary extra sleep
@@ -1103,13 +1199,24 @@ def run_queue_watcher(
                     for j in active_jobs.values()
                 ]
                 poll_sec = min(poll_candidates) if poll_candidates else 2.0
+                now_for_settle = float(now_wall())
+                for j in active_jobs.values():
+                    enq = float(j.get("enqueuedAt", 0.0))
+                    st = float(j.get("cfg", {}).get("settleDelaySeconds", 1.5))
+                    if enq > 0 and st > 0:
+                        rem_settle = enq + st - now_for_settle
+                        if 0 < rem_settle < poll_sec:
+                            poll_sec = max(0.01, rem_settle)
                 sleeper(poll_sec)
         finally:
             if lock_enabled:
                 release_worker_lock(lock_path)
 
         # Exit-vs-enqueue race: re-check after releasing lock to avoid stranding a concurrent job
-        if ac.load_queue(queue_path):
+        recheck_status, recheck_queue = ac._read_json_dict_with_status(queue_path)
+        if recheck_status == "io_error":
+            continue
+        if recheck_status == "ok" and recheck_queue:
             continue
         break
 
@@ -1134,6 +1241,11 @@ def record_outcome(job: Dict[str, Any], ok: bool, reason: str) -> None:
         if ok or reason == "db_changed":
             conv_state["triggeredInCycle"] = bool(ok)
             conv_state["pendingSkipNotice"] = None
+            if ok:
+                try:
+                    conv_state["triggeredGenIdx"] = int(job.get("expectedGenIdx", 0) or 0)
+                except (TypeError, ValueError, OverflowError):
+                    conv_state["triggeredGenIdx"] = 0
         else:
             conv_state["triggeredInCycle"] = False
             conv_state["pendingSkipNotice"] = {
@@ -1147,6 +1259,27 @@ def record_outcome(job: Dict[str, Any], ok: bool, reason: str) -> None:
 
         all_state[cid] = conv_state
         ac.save_state(st_path, all_state)
+
+    if ok:
+        app_dir_str = job.get("appDataDir")
+        cfg = job.get("cfg", {}) if isinstance(job.get("cfg"), dict) else {}
+        if app_dir_str and not bool(cfg.get("dryRun", False)):
+            try:
+                ac._record_history_event(
+                    Path(app_dir_str),
+                    {
+                        "ts": time.time(),
+                        "cidPrefix": str(cid)[:12],
+                        "action": "auto_compact",
+                        "tier": "",
+                        "pct": job.get("pct", 0.0),
+                        "totalInput": job.get("totalInput", 0),
+                        "ctxCap": job.get("ctxCap", ac.DEFAULT_CTX_CAP),
+                        "cacheHitPct": job.get("cacheHitPct"),
+                    },
+                )
+            except Exception:
+                pass
 
 
 def main() -> int:

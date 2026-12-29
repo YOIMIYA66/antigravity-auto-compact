@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import datetime
 import subprocess
 import sys
 import tempfile
@@ -1541,8 +1542,9 @@ class AutoCompactTests(unittest.TestCase):
             entry_old = "I1231 23:55:10.123456 200 login_session.go:431] [auth-login] attempt=5 done account_kind=consumer\n"
             entry_new = "I1231 23:59:30.500000 201 login_session.go:431] [auth-login] attempt=6 done account_kind=consumer\n"
             log_path.write_text(entry_old + filler + entry_new, encoding="utf-8")
-
             jan1_ts = datetime.datetime(2027, 1, 1, 0, 2, 0).timestamp()
+            os.utime(log_path, (jan1_ts, jan1_ts))
+
             sw = ac.detect_latest_account_switch(log_path=log_path, now=jan1_ts)
             self.assertIsNotNone(sw)
             self.assertEqual(sw["attempt"], 6)
@@ -3468,8 +3470,10 @@ class AutoCompactTests(unittest.TestCase):
             self.assertIn("切号", md_sw)
             st_w_path = art_w / "scratch" / ".auto_compact_state.json"
             st_w = ac.load_state(st_w_path)["cid-idle-swprio"]
-            self.assertNotIn("idleColdReadHandledLastCallTs", st_w)
-            self.assertFalse(ac._idle_cold_claim_path(st_w_path, "cid-idle-swprio", int(sw_ts - 700)).exists())
+            # P0-7: account-switch guard handoff marks idle handled to avoid a duplicate idle block
+            self.assertEqual(st_w.get("idleColdReadHandledLastCallTs"), float(sw_ts - 700))
+            self.assertEqual(st_w.get("idleColdReadLastAction"), "guard_blocked")
+            self.assertTrue(ac._idle_cold_claim_path(st_w_path, "cid-idle-swprio", int(sw_ts - 700)).exists())
 
             # State save failure fails open (never terminate)
             case_fail = tmp / "failopen"
@@ -4008,6 +4012,1122 @@ class AutoCompactTests(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(json.loads(proc.stdout.strip()), expected)
+
+
+def _step_usage_blob(uncached: int = 1000) -> bytes:
+    return _pb_bytes(9, _pb_varint(2, uncached))
+
+
+def _stop_payload(cid: str, art_dir: Path, text: str = "hello") -> dict:
+    return {
+        "terminationReason": "NO_TOOL_CALL",
+        "fullyIdle": True,
+        "conversationId": cid,
+        "artifactDirectoryPath": str(art_dir),
+        "lastUserInput": text,
+    }
+
+
+def _pre_payload(cid: str, art_dir: Path, text: str = "continue please") -> dict:
+    return {
+        "invocationNum": 0,
+        "conversationId": cid,
+        "artifactDirectoryPath": str(art_dir),
+        "lastUserInput": text,
+    }
+
+
+class Wave1CoreHardeningTests(unittest.TestCase):
+    """Regressions for Wave 1 P0/P1/P2 fixes (steps.idx vs gen_metadata.idx, soft retries, latch)."""
+
+    def test_calls_since_compact_uses_steps_idx_not_gen_metadata_idx(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # Real Antigravity layout: compaction step idx (280) exceeds MAX(gen_metadata.idx) (167)
+            app_dir, _ = create_mock_env(tmp, "cid-real-idx", uncached=300_000, cached=0, gen_idx=167)
+            cdb = app_dir / "conversations" / "cid-real-idx.db"
+            con = sqlite3.connect(cdb)
+            con.execute("DROP TABLE steps")
+            con.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB)")
+            con.execute("INSERT INTO steps VALUES (?, 15, NULL)", (279,))
+            con.execute("INSERT INTO steps VALUES (?, ?, NULL)", (280, ac.COMPACTION_STEP_TYPE))
+            for i in range(85):
+                con.execute("INSERT INTO steps VALUES (?, 15, ?)", (281 + i, _step_usage_blob()))
+            con.execute("INSERT INTO steps VALUES (400, 15, NULL)")
+            con.commit()
+            con.close()
+            m = ac.read_conversation_metrics(app_dir, "cid-real-idx")
+            self.assertIsNotNone(m)
+            self.assertEqual(m["lastGenIdx"], 167)
+            self.assertEqual(m["compactionCount"], 1)
+            self.assertEqual(m["callsSinceCompact"], 85)
+            m_fast = ac.read_conversation_metrics(
+                app_dir, "cid-real-idx", include_calls_since_compact=False
+            )
+            self.assertEqual(m_fast["callsSinceCompact"], 1)
+
+            # Step metadata usage extraction: field 9, field 4 and 1->4 all count, zero usage does not
+            f4 = _pb_varint(2, 10) + _pb_varint(5, 5)
+            self.assertEqual(ac._step_metadata_usage_calls(_pb_bytes(9, f4)), 1)
+            self.assertEqual(ac._step_metadata_usage_calls(_pb_bytes(4, f4)), 1)
+            self.assertEqual(ac._step_metadata_usage_calls(_pb_bytes(1, _pb_bytes(4, f4))), 1)
+            self.assertEqual(ac._step_metadata_usage_calls(_pb_bytes(9, _pb_varint(2, 0))), 0)
+            self.assertEqual(ac._step_metadata_usage_calls(None), 0)
+
+            # Synthetic fixture without steps.metadata: token-drop heuristic
+            app_dir2, _ = create_mock_env(tmp, "cid-drop", uncached=10_000, cached=0, ctx_cap=200_000)
+            cdb2 = app_dir2 / "conversations" / "cid-drop.db"
+            con = sqlite3.connect(cdb2)
+            con.execute("DELETE FROM gen_metadata")
+            con.execute("INSERT INTO gen_metadata VALUES (0, ?)", (build_fake_gen_metadata(50_000, 50_000, ctx_cap=200_000),))
+            con.execute("INSERT INTO gen_metadata VALUES (1, ?)", (build_fake_gen_metadata(10_000, 0, ctx_cap=200_000),))
+            con.execute("DELETE FROM steps")
+            con.execute("INSERT INTO steps VALUES (?, ?)", (2, ac.COMPACTION_STEP_TYPE))
+            con.commit()
+            con.close()
+            m_drop = ac.read_conversation_metrics(app_dir2, "cid-drop")
+            self.assertEqual(m_drop["callsSinceCompact"], 1)
+
+            # No token drop: fall back to counting gen_metadata rows after the compaction idx
+            con = sqlite3.connect(cdb2)
+            con.execute("UPDATE gen_metadata SET data = ? WHERE idx = 1", (build_fake_gen_metadata(50_000, 50_000, ctx_cap=200_000),))
+            con.execute("INSERT INTO gen_metadata VALUES (3, ?)", (build_fake_gen_metadata(50_000, 50_000, ctx_cap=200_000),))
+            con.commit()
+            con.close()
+            m_cnt = ac.read_conversation_metrics(app_dir2, "cid-drop")
+            self.assertEqual(m_cnt["callsSinceCompact"], 1)
+
+            # Without any compaction step, callsSinceCompact falls back to the parsed series length
+            con = sqlite3.connect(cdb2)
+            con.execute("DELETE FROM steps WHERE step_type = ?", (ac.COMPACTION_STEP_TYPE,))
+            con.commit()
+            con.close()
+            m_none = ac.read_conversation_metrics(app_dir2, "cid-drop")
+            self.assertIsNotNone(m_none)
+            self.assertEqual(m_none["compactionCount"], 0)
+            self.assertEqual(m_none["callsSinceCompact"], 3)
+
+    def test_step_llm_timestamp_validation(self) -> None:
+        valid = _pb_varint(1, 1_769_900_000) + _pb_varint(2, 999_999_999)
+        self.assertEqual(ac._parse_proto_timestamp(valid), round(1_769_900_000.999999999, 6))
+        self.assertIsNone(ac._parse_proto_timestamp(_pb_varint(1, 1_769_900_000) + _pb_varint(2, 1_000_000_000)))
+        self.assertIsNone(ac._parse_proto_timestamp(_pb_varint(1, 946_684_799) + _pb_varint(2, 0)))
+        self.assertIsNone(ac._parse_proto_timestamp(_pb_varint(1, 4_102_444_801) + _pb_varint(2, 0)))
+        self.assertIsNone(ac._parse_proto_timestamp(_pb_varint(3, 5)))
+
+    def test_pre_hook_dequeue_marks_superseded_and_stop_hook_soft_retries(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "a1b2c3d4-1111-2222-3333-444455556666"
+            app_dir, art_dir = create_mock_env(tmp, cid, uncached=300_000, cached=0, gen_idx=5)
+            st_path = art_dir / "scratch" / ".auto_compact_state.json"
+            qpath = ac.queue_file_path(app_dir)
+            now_ts = time.time()
+            cfg = dict(ac.DEFAULT_CONFIG, accountSwitchGuard="off", cooldownSeconds=900)
+            ac.save_state(
+                st_path,
+                {
+                    cid: {
+                        "queuedAt": now_ts - 50,
+                        "triggeredInCycle": True,
+                        "compactionCount": 0,
+                        "lastOutcome": "queued",
+                        "lastAttemptAt": now_ts - 50,
+                    }
+                },
+            )
+            ac.enqueue_background_job(
+                qpath,
+                {"conversationId": cid, "appDataDir": str(app_dir), "statePath": str(st_path)},
+                now_ts + 1000,
+                now=now_ts - 50,
+            )
+            self.assertIn(cid, ac.load_queue(qpath))
+
+            res = ac.evaluate_pre_hook(
+                _pre_payload(cid, art_dir),
+                cfg=cfg,
+                app_data_dir=app_dir,
+                now=now_ts,
+                ls_log_path=tmp / "missing.log",
+            )
+            self.assertEqual(res, {})
+            st = ac.load_state(st_path)[cid]
+            self.assertEqual(st["lastOutcome"], "superseded_by_user")
+            self.assertEqual(st["queuedAt"], 0)
+            self.assertFalse(st["triggeredInCycle"])
+            self.assertEqual(st["lastOutcomeAt"], now_ts)
+            self.assertNotIn(cid, ac.load_queue(qpath))
+            self.assertIn("superseded_by_user", ac.SOFT_SKIP_OUTCOMES)
+            self.assertIn("db_changed", ac.SOFT_SKIP_OUTCOMES)
+
+            # Still inside the 90s soft-retry window: no new job
+            launched: list = []
+            ac.evaluate_stop_hook(
+                _stop_payload(cid, art_dir), cfg=cfg, app_data_dir=app_dir, now=now_ts + 50, launcher=launched.append
+            )
+            self.assertEqual(launched, [])
+
+            # 100s later (>= softSkipRetrySeconds but < 900s cooldown) the job is re-queued
+            ac.evaluate_stop_hook(
+                _stop_payload(cid, art_dir), cfg=cfg, app_data_dir=app_dir, now=now_ts + 100, launcher=launched.append
+            )
+            self.assertEqual(len(launched), 1)
+            st2 = ac.load_state(st_path)[cid]
+            self.assertEqual(st2["queuedAt"], now_ts + 100)
+
+            # Blank outcome with a stale queuedAt is also a soft retry, not a 900s blackout
+            cid_blank = "b2c3d4e5-2222-3333-4444-555566667777"
+            app_dir_b, art_dir_b = create_mock_env(tmp, cid_blank, uncached=300_000, cached=0, gen_idx=5)
+            st_path_b = art_dir_b / "scratch" / ".auto_compact_state.json"
+            ac.save_state(st_path_b, {cid_blank: {"queuedAt": now_ts - 200, "lastOutcome": "", "compactionCount": 0}})
+            launched_b: list = []
+            ac.evaluate_stop_hook(
+                _stop_payload(cid_blank, art_dir_b),
+                cfg=cfg,
+                app_data_dir=app_dir_b,
+                now=now_ts + 100,
+                launcher=launched_b.append,
+            )
+            self.assertEqual(len(launched_b), 1)
+
+    def test_stop_hook_recovers_latched_trigger_when_compact_did_not_execute(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cfg = dict(ac.DEFAULT_CONFIG, accountSwitchGuard="off")
+            # New turn (gen idx 7) landed after the trigger attempt (gen idx 5) without a compaction
+            cid = "c3d4e5f6-3333-4444-5555-666677778888"
+            app_dir, art_dir = create_mock_env(tmp, cid, uncached=300_000, cached=0, gen_idx=7)
+            st_path = art_dir / "scratch" / ".auto_compact_state.json"
+            ac.save_state(
+                st_path,
+                {
+                    cid: {
+                        "triggeredInCycle": True,
+                        "triggeredGenIdx": 5,
+                        "compactionCount": 0,
+                        "lastOutcome": "triggered",
+                        "lastOutcomeAt": 0,
+                        "queuedAt": 0,
+                    }
+                },
+            )
+            launched: list = []
+            now_ts = time.time()
+            ac.evaluate_stop_hook(
+                _stop_payload(cid, art_dir), cfg=cfg, app_data_dir=app_dir, now=now_ts, launcher=launched.append
+            )
+            self.assertEqual(len(launched), 1)
+            st = ac.load_state(st_path)[cid]
+            self.assertFalse(st["triggeredInCycle"])
+            self.assertEqual(st["triggeredGenIdx"], 0)
+            self.assertEqual(st["queuedAt"], now_ts)
+
+            # No new turn since the trigger: the latch stays engaged
+            cid_same = "d4e5f6a7-4444-5555-6666-777788889999"
+            app_dir_s, art_dir_s = create_mock_env(tmp, cid_same, uncached=300_000, cached=0, gen_idx=5)
+            st_path_s = art_dir_s / "scratch" / ".auto_compact_state.json"
+            ac.save_state(
+                st_path_s,
+                {
+                    cid_same: {
+                        "triggeredInCycle": True,
+                        "triggeredGenIdx": 5,
+                        "compactionCount": 0,
+                        "lastOutcome": "triggered",
+                        "lastOutcomeAt": 0,
+                        "queuedAt": 0,
+                    }
+                },
+            )
+            launched_s: list = []
+            ac.evaluate_stop_hook(
+                _stop_payload(cid_same, art_dir_s),
+                cfg=cfg,
+                app_data_dir=app_dir_s,
+                now=now_ts,
+                launcher=launched_s.append,
+            )
+            self.assertEqual(launched_s, [])
+            self.assertTrue(ac.load_state(st_path_s)[cid_same]["triggeredInCycle"])
+
+
+class Wave1WorkerAndGuardTests(unittest.TestCase):
+    """Regressions for trigger_worker gates and account-switch / idle cold-read coordination."""
+
+    def test_titles_match_untruncated_prefix_never_matches_but_cjk_truncation_does(self) -> None:
+        # Untruncated titles: a shared prefix is NOT a match (wrong-tab protection)
+        self.assertFalse(tw.titles_match("Antigravity Auto-Compact", "Antigravity Auto-Compact v1.6.0 Audit"))
+        self.assertFalse(tw.titles_match("Antigravity Auto-Compact v1.6.0 Audit", "Antigravity Auto-Compact"))
+        self.assertFalse(tw.titles_match("Antigravity Auto-Compact v1.6", "Antigravity Auto-Compact v1.6.0 Audit"))
+        # Explicit ellipsis truncation enables prefix matching
+        self.assertTrue(tw.titles_match("Antigravity Auto-Compact...", "Antigravity Auto-Compact v1.6.0 Audit"))
+        self.assertTrue(tw.titles_match("Antigravity Auto-Compact v1.6.0 Aud...", "Antigravity Auto-Compact v1.6.0 Audit"))
+        # CJK: 4+ truncated ideographs (weighted length >= 8) match, 1-3 do not
+        self.assertTrue(tw.titles_match("修复自动压缩...", "修复自动压缩插件配置"))
+        self.assertTrue(tw.titles_match("修复自动压缩… - Antigravity", "修复自动压缩插件配置"))
+        self.assertFalse(tw.titles_match("修...", "修复自动压缩插件配置"))
+        self.assertFalse(tw.titles_match("修复...", "修复自动压缩插件配置"))
+        self.assertTrue(tw.titles_match("Antigravity Auto-Compact v1.6.0 Audit", "Antigravity Auto-Compact v1.6.0 Audit"))
+
+    def test_mac_composer_check_fails_closed_when_pbpaste_fails(self) -> None:
+        with mock.patch.object(tw, "_mac_run_osascript", return_value=(0, "«class utf8», 5")), mock.patch.object(
+            tw, "_mac_pbpaste", return_value=(1, "")
+        ):
+            self.assertEqual(tw._mac_check_composer_empty(), (False, "user_active"))
+
+        copy_calls: list = []
+        with mock.patch.object(
+            tw, "_mac_run_osascript", side_effect=[(0, "«class utf8», 5"), (0, "")]
+        ), mock.patch.object(
+            tw, "_mac_pbpaste", side_effect=[(0, "saved clipboard"), (1, "")]
+        ), mock.patch.object(tw, "_mac_pbcopy", side_effect=lambda text: copy_calls.append(text) or True):
+            self.assertEqual(tw._mac_check_composer_empty(), (False, "user_active"))
+        self.assertEqual(copy_calls[-1], "saved clipboard")
+
+        # Happy path still restores the clipboard and reports ok
+        copied: list = []
+
+        def fake_pbcopy(text: str) -> bool:
+            copied.append(text)
+            return True
+
+        def fake_pbpaste() -> tuple:
+            return (0, copied[-1] if copied else "saved")
+
+        with mock.patch.object(
+            tw, "_mac_run_osascript", return_value=(0, "«class utf8», 5")
+        ), mock.patch.object(tw, "_mac_pbcopy", side_effect=fake_pbcopy), mock.patch.object(
+            tw, "_mac_pbpaste", side_effect=fake_pbpaste
+        ):
+            self.assertEqual(tw._mac_check_composer_empty(), (True, "ok"))
+        self.assertTrue(copied[0].startswith("__AGY_AC_SENTINEL_"))
+        self.assertEqual(copied[-1], "saved")
+
+    def test_record_outcome_records_auto_compact_history_not_stop_hook(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "e5f6a7b8-5555-6666-7777-888899990000"
+            app_dir, art_dir = create_mock_env(tmp, cid, uncached=300_000, cached=0, gen_idx=5)
+            st_path = art_dir / "scratch" / ".auto_compact_state.json"
+            launched: list = []
+            ac.evaluate_stop_hook(
+                _stop_payload(cid, art_dir),
+                cfg=dict(ac.DEFAULT_CONFIG, backgroundQueue=False, accountSwitchGuard="off"),
+                app_data_dir=app_dir,
+                launcher=launched.append,
+            )
+            # Single-job mode: the job is handed to the worker, but no "auto_compact" is recorded yet
+            self.assertEqual(len(launched), 1)
+            self.assertEqual(ac.load_history(app_dir), [])
+
+            job = launched[0]
+            job["cacheHitPct"] = 12.0
+            tw.record_outcome(job, True, "triggered")
+            hist = ac.load_history(app_dir)
+            self.assertEqual(len(hist), 1)
+            self.assertEqual(hist[0]["action"], "auto_compact")
+            self.assertEqual(hist[0]["cidPrefix"], cid[:12])
+            self.assertEqual(hist[0]["totalInput"], 300_000)
+            self.assertEqual(hist[0]["ctxCap"], 512_000)
+            self.assertEqual(hist[0]["cacheHitPct"], 12.0)
+            st = ac.load_state(st_path)[cid]
+            self.assertEqual(st["lastOutcome"], "triggered")
+            self.assertTrue(st["triggeredInCycle"])
+            self.assertEqual(st["triggeredGenIdx"], 5)
+            self.assertEqual(ac.summarize_history(hist)["autoCompacts"], 1)
+
+            # dryRun never records a completed compaction; db_changed keeps the cycle open
+            tw.record_outcome(dict(job, cfg={"dryRun": True}), True, "triggered")
+            self.assertEqual(len(ac.load_history(app_dir)), 1)
+            tw.record_outcome(dict(job, expectedGenIdx=9), False, "db_changed")
+            st_db = ac.load_state(st_path)[cid]
+            self.assertFalse(st_db["triggeredInCycle"])
+            self.assertEqual(st_db["lastOutcome"], "db_changed")
+
+    def test_account_switch_guard_then_resend_does_not_double_block_idle(self) -> None:
+        import datetime
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            sw_dt = datetime.datetime.fromtimestamp(int(time.time()) - 900)
+            sw_ts = sw_dt.timestamp()
+            log_path = write_switch_log(tmp, sw_dt)
+            cid = "f6a7b8c9-6666-7777-8888-999900001111"
+            last_call = int(sw_ts - 700)
+            app_dir, art_dir = create_switch_env(tmp, cid, 220_000, last_call)
+            st_path = art_dir / "scratch" / ".auto_compact_state.json"
+            cfg = dict(
+                ac.DEFAULT_CONFIG,
+                language="en",
+                accountSwitchGuard="guard",
+                accountSwitchThreshold="40%",
+                idleColdReadMinutes=10,
+                idleColdReadMode="guard",
+                idleColdReadThreshold="35%",
+            )
+            first = ac.evaluate_pre_hook(
+                _pre_payload(cid, art_dir), cfg=cfg, app_data_dir=app_dir, now=sw_ts + 25.0, ls_log_path=log_path
+            )
+            self.assertEqual(first.get("terminationBehavior"), "terminate")
+            self.assertIn("systemMessage", first["injectSteps"][0])
+            st = ac.load_state(st_path)[cid]
+            self.assertEqual(st["accountSwitchLastAction"], "guard_blocked")
+            self.assertEqual(st["idleColdReadHandledLastCallTs"], float(last_call))
+            self.assertTrue(ac._idle_cold_claim_path(st_path, cid, last_call).exists())
+            self.assertEqual(len(ac.load_history(app_dir)), 1)
+
+            # User resends as instructed: idle cold-read guard must not block again on the same call ts
+            second = ac.evaluate_pre_hook(
+                _pre_payload(cid, art_dir), cfg=cfg, app_data_dir=app_dir, now=sw_ts + 30 * 60.0, ls_log_path=log_path
+            )
+            self.assertEqual(second, {})
+            st2 = ac.load_state(st_path)[cid]
+            self.assertEqual(st2["accountSwitchLastAction"], "guard_blocked")
+            self.assertEqual(st2["idleColdReadLastAction"], "guard_blocked")
+            self.assertEqual(len(ac.load_history(app_dir)), 1)
+
+    def test_idle_guard_honors_skip_subagents_per_model_compact_and_word_boundary(self) -> None:
+        self.assertIn("idleColdReadMode", ac._RESOLVABLE_MODEL_OVERRIDE_KEYS)
+        self.assertTrue(ac._COMPACT_CMD_RE.match("/compact"))
+        self.assertTrue(ac._COMPACT_CMD_RE.match("  /compact now"))
+        self.assertTrue(ac._COMPACT_CMD_RE.match("/COMPACT"))
+        self.assertFalse(ac._COMPACT_CMD_RE.match("/compaction"))
+        self.assertFalse(ac._COMPACT_CMD_RE.match("/compact-status"))
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            base_ts = int(time.time()) - 3600
+            last_call = base_ts
+            missing_log = tmp / "missing.log"
+
+            # skipSubagents=true suppresses the idle guard for nested conversations
+            app_dir_n, art_dir_n = create_switch_env(tmp, "cid-nested", 220_000, last_call, nesting_depth=1)
+            st_n = art_dir_n / "scratch" / ".auto_compact_state.json"
+            cfg_sub = dict(ac.DEFAULT_CONFIG, accountSwitchGuard="off", idleColdReadMinutes=10, idleColdReadMode="guard")
+            res_n = ac.evaluate_pre_hook(
+                _pre_payload("cid-nested", art_dir_n), cfg=cfg_sub, app_data_dir=app_dir_n,
+                now=base_ts + 25 * 60.0, ls_log_path=missing_log,
+            )
+            self.assertEqual(res_n, {})
+            self.assertFalse(ac._idle_cold_claim_path(st_n, "cid-nested", last_call).exists())
+            res_n2 = ac.evaluate_pre_hook(
+                _pre_payload("cid-nested", art_dir_n), cfg=dict(cfg_sub, skipSubagents=False),
+                app_data_dir=app_dir_n, now=base_ts + 25 * 60.0, ls_log_path=missing_log,
+            )
+            self.assertEqual(res_n2.get("terminationBehavior"), "terminate")
+
+            # Per-model idleColdReadMinutes marks the idle call handled on an explicit /compact
+            case_c = tmp / "compact-cmd"
+            case_c.mkdir()
+            app_dir_c, art_dir_c = create_switch_env(
+                case_c, "cid-compact-cmd", 220_000, int(base_ts - 25 * 60), model_name="Claude Sonnet"
+            )
+            st_c = art_dir_c / "scratch" / ".auto_compact_state.json"
+            cfg_model = dict(
+                ac.DEFAULT_CONFIG,
+                accountSwitchGuard="off",
+                thresholdsByModel={"claude": {"idleColdReadMinutes": 10, "idleColdReadMode": "guard"}},
+            )
+            self.assertEqual(
+                ac.resolve_effective_config_for_model(cfg_model, "Claude Sonnet")["idleColdReadMode"], "guard"
+            )
+            self.assertEqual(
+                ac.resolve_effective_config_for_model(cfg_model, "Gemini Neon")["idleColdReadMinutes"], 0
+            )
+            res_c = ac.evaluate_pre_hook(
+                _pre_payload("cid-compact-cmd", art_dir_c, "/compact"), cfg=cfg_model,
+                app_data_dir=app_dir_c, now=base_ts, ls_log_path=missing_log,
+            )
+            self.assertEqual(res_c, {})
+            st_c_data = ac.load_state(st_c)["cid-compact-cmd"]
+            self.assertEqual(st_c_data["idleColdReadHandledLastCallTs"], float(int(base_ts - 25 * 60)))
+            self.assertEqual(st_c_data["idleColdReadLastAction"], "manual_compact")
+            self.assertTrue(
+                ac._idle_cold_claim_path(st_c, "cid-compact-cmd", int(base_ts - 25 * 60)).exists()
+            )
+
+            # "/compaction" is NOT a /compact command: the idle guard still applies
+            case_x = tmp / "compaction-cmd"
+            case_x.mkdir()
+            app_dir_x, art_dir_x = create_switch_env(
+                case_x, "cid-compaction-cmd", 220_000, int(base_ts - 25 * 60), model_name="Claude Sonnet"
+            )
+            res_x = ac.evaluate_pre_hook(
+                _pre_payload("cid-compaction-cmd", art_dir_x, "/compaction"), cfg=cfg_model,
+                app_data_dir=app_dir_x, now=base_ts, ls_log_path=missing_log,
+            )
+            self.assertEqual(res_x.get("terminationBehavior"), "terminate")
+            st_x = ac.load_state(art_dir_x / "scratch" / ".auto_compact_state.json")["cid-compaction-cmd"]
+            self.assertEqual(st_x["idleColdReadLastAction"], "guard_blocked")
+            self.assertNotEqual(st_x["idleColdReadLastAction"], "manual_compact")
+
+
+class Wave1ClaimAndDetectionTests(unittest.TestCase):
+    """Regressions for the compact-guard claim contract and account-switch log scanning."""
+
+    def _switch_env(self, tmp: Path, cid: str, last_call_offset: int, total: int = 220_000):
+        sw_dt = datetime.datetime.fromtimestamp(int(time.time()) - 900)
+        sw_ts = sw_dt.timestamp()
+        log_path = write_switch_log(tmp, sw_dt)
+        last_call = int(sw_ts - 700 + last_call_offset)
+        app_dir, art_dir = create_switch_env(tmp, cid, total, last_call)
+        return log_path, sw_ts, last_call, app_dir, art_dir
+
+    def test_sibling_silent_skipped_does_not_poison_dedup(self) -> None:
+        self.assertEqual(
+            ac._sibling_handled_ts(
+                {"accountSwitchHandledTs": 100.0, "accountSwitchLastAction": "silent_skipped"},
+                "accountSwitchHandledTs",
+                "accountSwitchLastAction",
+            ),
+            0.0,
+        )
+        self.assertEqual(
+            ac._sibling_handled_ts(
+                {"accountSwitchHandledTs": 100.0, "accountSwitchLastAction": "advised"},
+                "accountSwitchHandledTs",
+                "accountSwitchLastAction",
+            ),
+            100.0,
+        )
+        self.assertEqual(
+            ac._sibling_handled_ts(
+                {"idleColdReadHandledLastCallTs": 50.0, "idleColdReadLastAction": "idle_blocked"},
+                "idleColdReadHandledLastCallTs",
+                "idleColdReadLastAction",
+            ),
+            50.0,
+        )
+        self.assertEqual(
+            ac._sibling_handled_ts(
+                {"idleColdReadHandledLastCallTs": 50.0, "idleColdReadLastAction": "silent_skipped"},
+                "idleColdReadHandledLastCallTs",
+                "idleColdReadLastAction",
+            ),
+            0.0,
+        )
+        self.assertEqual(
+            ac._sibling_handled_ts({"idleColdReadHandledLastCallTs": "nan"}, "idleColdReadHandledLastCallTs", "x"),
+            0.0,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            log_path, sw_ts, last_call, app_dir, art_dir = self._switch_env(tmp, "cid-sib-silent", 0)
+            st_path = art_dir / "scratch" / ".auto_compact_state.json"
+            st_path.parent.mkdir(parents=True, exist_ok=True)
+            (st_path.parent / ".compact_guard_state.json").write_text(
+                json.dumps(
+                    {  # sibling stayed silent: it must not suppress our user-visible guard
+                        "cid-sib-silent": {
+                            "accountSwitchHandledTs": sw_ts,
+                            "accountSwitchLastAction": "silent_skipped",
+                            "idleColdReadHandledLastCallTs": last_call,
+                            "idleColdReadLastAction": "silent_skipped",
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cfg = dict(
+                ac.DEFAULT_CONFIG, accountSwitchGuard="guard", idleColdReadMinutes=10, idleColdReadMode="guard"
+            )
+            res = ac.evaluate_pre_hook(
+                _pre_payload("cid-sib-silent", art_dir), cfg=cfg, app_data_dir=app_dir,
+                now=sw_ts + 25.0, ls_log_path=log_path,
+            )
+            self.assertEqual(res.get("terminationBehavior"), "terminate")
+            st = ac.load_state(st_path)["cid-sib-silent"]
+            self.assertEqual(st["accountSwitchLastAction"], "guard_blocked")
+            self.assertTrue(ac._account_switch_claim_path(st_path, "cid-sib-silent", int(sw_ts)).exists())
+
+            # Sibling idle state (real action, idle > 24h ago) dedupes our idle guard
+            log_path2, sw_ts2, last_call2, app_dir2, art_dir2 = self._switch_env(
+                tmp, "cid-sib-idle", -24 * 3600 - 700
+            )
+            st_path2 = art_dir2 / "scratch" / ".auto_compact_state.json"
+            st_path2.parent.mkdir(parents=True, exist_ok=True)
+            (st_path2.parent / ".compact_guard_state.json").write_text(
+                json.dumps({"cid-sib-idle": {"idleColdReadHandledLastCallTs": last_call2, "idleColdReadLastAction": "idle_advised"}}),
+                encoding="utf-8",
+            )
+            res2 = ac.evaluate_pre_hook(
+                _pre_payload("cid-sib-idle", art_dir2), cfg=dict(cfg, accountSwitchGuard="off"),
+                app_data_dir=app_dir2, now=sw_ts2 + 25.0, ls_log_path=tmp / "missing.log",
+            )
+            self.assertEqual(res2, {})
+            st2 = ac.load_state(st_path2)["cid-sib-idle"]
+            self.assertEqual(st2["idleColdReadLastAction"], "deduped_by_sibling")
+            self.assertFalse(ac._idle_cold_claim_path(st_path2, "cid-sib-idle", last_call2).exists())
+
+    def test_claims_rollback_on_state_failure_and_use_shared_claim_dir_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            log_path, sw_ts, last_call, app_dir, art_dir = self._switch_env(tmp, "cid-rollback", 0)
+            st_path = art_dir / "scratch" / ".auto_compact_state.json"
+            cfg = dict(ac.DEFAULT_CONFIG, accountSwitchGuard="guard", idleColdReadMinutes=10, idleColdReadMode="guard")
+            with mock.patch.object(ac, "save_state", side_effect=OSError("disk full")):
+                res = ac.evaluate_pre_hook(
+                    _pre_payload("cid-rollback", art_dir), cfg=cfg, app_data_dir=app_dir,
+                    now=sw_ts + 25.0, ls_log_path=log_path,
+                )
+            self.assertEqual(res, {})
+            self.assertFalse(st_path.exists())
+            self.assertFalse(ac._account_switch_claim_path(st_path, "cid-rollback", int(sw_ts)).exists())
+            self.assertFalse(ac._idle_cold_claim_path(st_path, "cid-rollback", last_call).exists())
+            self.assertEqual(ac.load_history(app_dir), [])
+
+            # Shared claim dir: normal brain/<cid>/scratch layout vs PLUGIN_DATA fallback
+            self.assertEqual(
+                ac._shared_claim_dir(Path("C:/x/brain/cid/scratch/.auto_compact_state.json"), Path("C:/app"), "cid"),
+                Path("C:/x/brain/cid/scratch"),
+            )
+            self.assertEqual(
+                ac._shared_claim_dir(Path("C:/app/auto_compact_state.json"), Path("C:/app"), "cid"),
+                Path("C:/app/.agy_claims"),
+            )
+            app_dir_f, art_dir_f = create_switch_env(tmp, "cid-fallback", 220_000, last_call)
+            with mock.patch.dict(os.environ):
+                os.environ.pop("PLUGIN_DATA", None)
+                res_f = ac.evaluate_pre_hook(
+                    {"invocationNum": 0, "conversationId": "cid-fallback", "lastUserInput": "continue please"},
+                    cfg=dict(ac.DEFAULT_CONFIG, accountSwitchGuard="guard"),
+                    app_data_dir=app_dir_f,
+                    now=sw_ts + 25.0,
+                    ls_log_path=log_path,
+                )
+            self.assertEqual(res_f.get("terminationBehavior"), "terminate")
+            fallback_st = app_dir_f / "auto_compact_state.json"
+            self.assertTrue(fallback_st.is_file())
+            self.assertTrue(
+                (app_dir_f / ".agy_claims").joinpath(
+                    ac._account_switch_claim_path(fallback_st, "cid-fallback", int(sw_ts)).name
+                ).exists()
+            )
+            self.assertFalse(ac._account_switch_claim_path(st_path, "cid-fallback", int(sw_ts)).exists())
+
+            # Stale (>24h) claims are pruned before O_EXCL; the target path itself is never pruned
+            claim_dir = st_path.parent
+            claim_dir.mkdir(parents=True, exist_ok=True)
+            stale = claim_dir / ".agy_account_switch_stale_1.claim"
+            stale.write_text("{}", encoding="utf-8")
+            old_ts = time.time() - 86_401
+            os.utime(stale, (old_ts, old_ts))
+            fresh = claim_dir / ".agy_account_switch_fresh_2.claim"
+            fresh.write_text("{}", encoding="utf-8")
+            target = ac._account_switch_claim_path(st_path, "cid-prune", 1000.0)
+            target.write_text('{"owner": "compact-guard"}', encoding="utf-8")
+            os.utime(target, (old_ts, old_ts))
+            self.assertFalse(ac._try_claim_account_switch(st_path, "cid-prune", 1000.0, "auto-compact", {}, time.time()))
+            self.assertFalse(stale.exists())
+            self.assertTrue(fresh.exists())
+            self.assertTrue(target.exists())
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8"))["owner"], "compact-guard")
+            self.assertTrue(ac._try_claim_account_switch(st_path, "cid-prune", 1001.0, "auto-compact", {}, time.time()))
+
+    def test_detect_latest_account_switch_bounds_canonicalizes_and_uses_scan_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            now_dt = datetime.datetime(2026, 12, 29, 2, 0, 0)
+            now_ts = now_dt.timestamp()
+            # A log line 21h in the future (same year) must not resolve as "tomorrow"
+            future_log = tmp / "future.log"
+            future_log.write_text(
+                "I1229 23:00:00.000000 1 login_session.go:431] [auth-login] attempt=7 done\n",
+                encoding="utf-8",
+            )
+            os.utime(future_log, (now_ts, now_ts))
+            sw_future = ac.detect_latest_account_switch(log_path=future_log, now=now_ts)
+            self.assertIsNotNone(sw_future)
+            self.assertLessEqual(sw_future["timestamp"], now_ts + 300.0)
+            self.assertEqual(sw_future["timestamp"], round(sw_future["timestamp"], 6))
+
+            # Canonical 6-decimal microsecond timestamps
+            now_dt = datetime.datetime(2026, 12, 29, 14, 0, 0)
+            now_ts = now_dt.timestamp()
+            log_path = tmp / "language_server.log"
+            log_path.write_text(
+                "I1229 12:00:00.123456789 1 login_session.go:431] [auth-login] attempt=3 done\n"
+                "I1229 12:00:05.000250 2 login_session.go:431] [auth-login] attempt=4 done\n",
+                encoding="utf-8",
+            )
+            mtime = now_ts + 10
+            os.utime(log_path, (mtime, mtime))
+            expected = round(datetime.datetime(2026, 12, 29, 12, 0, 5, 250).timestamp(), 6)
+            cache = tmp / "cache.json"
+            first = ac.detect_latest_account_switch(log_path=log_path, now=mtime, cache_path=cache)
+            self.assertEqual(first["attempt"], 4)
+            self.assertEqual(first["timestamp"], expected)
+            self.assertEqual(
+                round(datetime.datetime(2026, 12, 29, 12, 0, 5, 250).timestamp(), 6),
+                round(first["timestamp"], 6),
+            )
+            raw = json.loads(cache.read_text(encoding="utf-8"))
+            self.assertEqual(raw["timestamp"], expected)
+            self.assertEqual(raw["logSize"], log_path.stat().st_size)
+            self.assertEqual(raw["logMtimeNs"], log_path.stat().st_mtime_ns)
+            self.assertEqual(raw["lastScannedAt"], mtime)
+
+            # Unchanged size/mtime: served from the scan cache with zero log I/O
+            reads: list = []
+            real_read = ac._read_log_segment
+
+            def spy_read(target: Path, start: int, end: int) -> str:
+                reads.append((start, end))
+                return real_read(target, start, end)
+
+            with mock.patch.object(ac, "_read_log_segment", side_effect=spy_read):
+                cached = ac.detect_latest_account_switch(log_path=log_path, now=mtime + 5, cache_path=cache)
+            self.assertEqual(reads, [])
+            self.assertTrue(cached["fromCache"])
+            self.assertEqual(cached["attempt"], 4)
+            self.assertEqual(cached["timestamp"], expected)
+
+            # Appended bytes only: scan just the new tail (with a small line-boundary overlap)
+            old_size = log_path.stat().st_size
+            with log_path.open("a", encoding="utf-8") as fh:
+                fh.write("I1229 12:00:09.500000 3 login_session.go:431] [auth-login] attempt=5 done\n")
+            appended_mtime = mtime + 20
+            os.utime(log_path, (appended_mtime, appended_mtime))
+            reads.clear()
+            with mock.patch.object(ac, "_read_log_segment", side_effect=spy_read):
+                appended = ac.detect_latest_account_switch(
+                    log_path=log_path, now=appended_mtime, cache_path=cache
+                )
+            self.assertEqual(appended["attempt"], 5)
+            self.assertEqual(len(reads), 1)
+            self.assertEqual(reads[0][0], max(0, old_size - 256))
+            self.assertEqual(reads[0][1], log_path.stat().st_size)
+
+            # Truncated/rotated log falls back to reverse slices and the old cache
+            log_path.write_text(
+                "I1229 12:00:01.000000 9 login_session.go:431] [auth-login] attempt=2 done\n", encoding="utf-8"
+            )
+            rotated_mtime = mtime + 30
+            os.utime(log_path, (rotated_mtime, rotated_mtime))
+            reads.clear()
+            with mock.patch.object(ac, "_read_log_segment", side_effect=spy_read):
+                rotated = ac.detect_latest_account_switch(log_path=log_path, now=rotated_mtime, cache_path=cache)
+            self.assertEqual(rotated["attempt"], 2)
+            self.assertEqual(len(reads), 1)
+            self.assertEqual(reads[0][0], 0)
+
+            # read_only never writes the cache
+            ro_cache = tmp / "ro-cache.json"
+            ac.detect_latest_account_switch(log_path=log_path, now=rotated_mtime, cache_path=ro_cache, read_only=True)
+            self.assertFalse(ro_cache.exists())
+
+            # Ambiguous wall-clock times resolve to a valid timestamp never beyond now + 5min
+            dst_log = tmp / "dst.log"
+            dst_log.write_text("I1101 01:30:00.000000 1 login_session.go:431] [auth-login] attempt=8 done\n", encoding="utf-8")
+            dst_now = datetime.datetime(2026, 11, 1, 12, 0, 0).timestamp()
+            os.utime(dst_log, (dst_now, dst_now))
+            sw_dst = ac.detect_latest_account_switch(log_path=dst_log, now=dst_now)
+            self.assertIsNotNone(sw_dst)
+            self.assertEqual(sw_dst["timestamp"], round(sw_dst["timestamp"], 6))
+            self.assertLessEqual(sw_dst["timestamp"], dst_now + 300.0)
+
+
+class Wave1WorkerReliabilityTests(unittest.TestCase):
+    """Regressions for worker backoff, watcher resilience and lockfile staleness rules."""
+
+    def _job(self, app_dir: Path, st_path: Path, cid: str, **cfg) -> dict:
+        base_cfg = {"settleDelaySeconds": 0, "focusPollSeconds": 2.0, "requireForeground": True, "requireTitleMatch": True}
+        base_cfg.update(cfg)
+        return {
+            "conversationId": cid,
+            "appDataDir": str(app_dir),
+            "statePath": str(st_path),
+            "expectedTitle": "Refactor auth middleware",
+            "expectedGenIdx": 5,
+            "expectedCompactions": 0,
+            "totalInput": 300_000,
+            "ctxCap": 512_000,
+            "pct": 58.6,
+            "cfg": base_cfg,
+        }
+
+    def test_run_job_draft_present_backoff_and_gate_exception(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "a7b8c9d0-7777-8888-9999-000011112222"
+            app_dir, art_dir = create_mock_env(tmp, cid, uncached=300_000, cached=0, gen_idx=5)
+            st_path = art_dir / "scratch" / ".auto_compact_state.json"
+            tick = {"now": 0.0}
+
+            def clock() -> float:
+                return tick["now"]
+
+            def sleeper(seconds: float) -> None:
+                tick["now"] += max(0.0, seconds)
+
+            gate_times: list = []
+
+            def gate(job: dict) -> tuple:
+                gate_times.append(tick["now"])
+                if len(gate_times) == 1:
+                    return False, "draft_present"
+                return True, "triggered"
+
+            job = self._job(app_dir, st_path, cid, waitForFocusSeconds=600)
+            ok, reason = tw.run_job(job, clock=clock, sleeper=sleeper, gate_runner=gate, lock_enabled=False)
+            self.assertEqual((ok, reason), (True, "triggered"))
+            # The draft probe is not repeated immediately: >= 30s backoff before the next attempt
+            self.assertEqual(len(gate_times), 2)
+            self.assertGreaterEqual(gate_times[1] - gate_times[0], 30.0)
+            self.assertLess(gate_times[1] - gate_times[0], 31.0)
+
+            # Escalating backoff 30s -> 60s -> 120s while the draft keeps being present
+            hits = {"n": 0}
+            tick["now"] = 0.0
+            gate_times.clear()
+
+            def gate_sticky(job: dict) -> tuple:
+                gate_times.append(tick["now"])
+                hits["n"] += 1
+                return (True, "triggered") if hits["n"] >= 4 else (False, "draft_present")
+
+            ok2, reason2 = tw.run_job(
+                self._job(app_dir, st_path, cid, waitForFocusSeconds=600), clock=clock, sleeper=sleeper,
+                gate_runner=gate_sticky, lock_enabled=False,
+            )
+            self.assertEqual((ok2, reason2), (True, "triggered"))
+            self.assertEqual(len(gate_times), 4)
+            gaps = [round(gate_times[i + 1] - gate_times[i], 3) for i in range(3)]
+            self.assertEqual(gaps, [30.0, 60.0, 120.0])
+
+            # An unexpected gate error never propagates out of the single-job runner
+            def boom(job: dict) -> tuple:
+                raise RuntimeError("gate exploded")
+
+            ok3, reason3 = tw.run_job(
+                self._job(app_dir, st_path, cid, waitForFocusSeconds=0), clock=clock, sleeper=sleeper,
+                gate_runner=boom, lock_enabled=False,
+            )
+            self.assertEqual((ok3, reason3), (False, "gate_error"))
+
+    def test_run_queue_watcher_survives_gate_exception_and_backs_off_drafts(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "b8c9d0e1-8888-9999-0000-111122223333"
+            app_dir, art_dir = create_mock_env(tmp, cid, uncached=300_000, cached=0, gen_idx=5)
+            st_path = art_dir / "scratch" / ".auto_compact_state.json"
+            st_path.parent.mkdir(parents=True, exist_ok=True)
+            qpath = app_dir / ".auto_compact_queue.json"
+            lpath = ac.bg_watcher_lock_path(qpath)
+            job = self._job(app_dir, st_path, cid)
+            job["enqueuedAt"] = time.time() - 100
+            job["expiresAt"] = time.time() + 1000
+            ac.save_queue(qpath, {cid: job})
+            tick = {"now": 0.0}
+
+            def clock() -> float:
+                return tick["now"]
+
+            def sleeper(seconds: float) -> None:
+                tick["now"] += max(0.0, seconds)
+
+            gate_log: list = []
+
+            def gate(j: dict) -> tuple:
+                gate_log.append(tick["now"])
+                if len(gate_log) == 1:
+                    raise RuntimeError("gate exploded")
+                if len(gate_log) == 2:
+                    return False, "draft_present"
+                if len(gate_log) == 3:
+                    # Synthetic SendInput after the draft probe looks like user activity
+                    return False, "user_active"
+                return True, "triggered"
+
+            outcomes = tw.run_queue_watcher(
+                qpath, lpath, clock=clock, now_wall=time.time, sleeper=sleeper,
+                foreground_probe=lambda: ("antigravity.exe", "Refactor auth middleware"),
+                gate_runner=gate, lock_enabled=False,
+            )
+            self.assertEqual(outcomes, {cid: "triggered"})
+            self.assertEqual(len(gate_log), 4)
+            # draft_present -> user_active keeps the draft backoff instead of resetting to user_active polling
+            self.assertEqual(round(gate_log[1] - gate_log[0], 3), 2.0)
+            self.assertEqual(round(gate_log[2] - gate_log[1], 3), 30.0)
+            self.assertEqual(round(gate_log[3] - gate_log[2], 3), 60.0)
+            self.assertEqual(ac.load_queue(qpath), {})
+            st = ac.load_state(st_path)[cid]
+            self.assertEqual(st["lastOutcome"], "triggered")
+            self.assertEqual([h["action"] for h in ac.load_history(app_dir)], ["auto_compact"])
+
+    def test_acquire_worker_lock_respects_five_second_mtime_on_unparseable_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            lock = Path(td) / ".auto_compact_worker_x.lock"
+            now = time.time()
+            # Empty lockfile created < 5s ago: treat as a live holder (O_EXCL race), never reclaim
+            lock.write_text("", encoding="utf-8")
+            os.utime(lock, (now - 1.0, now - 1.0))
+            self.assertFalse(tw.acquire_worker_lock(lock, 3600.0, now_wall=lambda: now))
+            self.assertTrue(lock.exists())
+            # Garbage JSON lockfile older than 5s: reclaim
+            lock.write_text("{not json", encoding="utf-8")
+            os.utime(lock, (now - 6.0, now - 6.0))
+            self.assertTrue(tw.acquire_worker_lock(lock, 3600.0, now_wall=lambda: now))
+            self.assertEqual(json.loads(lock.read_text(encoding="utf-8"))["pid"], os.getpid())
+            # Live holder with a living pid is never reclaimed regardless of file age
+            lock.write_text(json.dumps({"pid": os.getpid(), "startedAt": now - 3600}), encoding="utf-8")
+            os.utime(lock, (now - 7200.0, now - 7200.0))
+            self.assertFalse(tw.acquire_worker_lock(lock, 7200.0, now_wall=lambda: now, pid_checker=lambda pid: True))
+            self.assertTrue(tw.acquire_worker_lock(lock, 7200.0, now_wall=lambda: now, pid_checker=lambda pid: False))
+
+
+class Wave1ConfigAndIOTests(unittest.TestCase):
+    """Regressions for strict CLI/config coercion, SQLite URI handling and tier floor fixes."""
+
+    def test_cli_thresholds_by_model_inner_validation_and_tombstones(self) -> None:
+        good = {
+            "Claude": {"trigger": "60%", "idleColdReadMode": "guard", "idleColdReadMinutes": 10, "resetBelow": None},
+            "GPT": None,
+        }
+        self.assertEqual(ac._coerce_cli_value("thresholdsByModel", json.dumps(good)), good)
+        for raw in (
+            '{"Claude": {"trigger": "120%"}}',
+            '{"Claude": {"trigger": "garbage"}}',
+            '{"Claude": {"unknown": 1}}',
+            '{"Claude": {"idleColdReadMode": "block"}}',
+            '{"Claude": {"idleColdReadMinutes": 1441}}',
+            '{"Claude": {"cooldownSeconds": -1}}',
+            '{"Claude": {"trigger": "60%"}, "claude": {"trigger": "50%"}}',
+            '{"Claude": "x"}',
+            "[]",
+            "{bad",
+            '{"": {"trigger": "60%"}}',
+        ):
+            with self.subTest(raw=raw):
+                with self.assertRaises(ValueError):
+                    ac._coerce_cli_value("thresholdsByModel", raw)
+
+        # Case-insensitive deep merge: tombstones delete workspace keys, overrides replace in place
+        self.assertEqual(
+            ac._deep_merge_model_overrides({"Claude": {"trigger": "60%"}, "Gemini": {"trigger": "50%"}}, {"claude": None}),
+            {"Gemini": {"trigger": "50%"}},
+        )
+        merged = ac._deep_merge_model_overrides(
+            {"Claude": {"trigger": "60%", "resetBelow": "30%"}}, {"claude": {"trigger": "70%"}}
+        )
+        self.assertEqual(merged, {"Claude": {"trigger": "70%", "resetBelow": "30%"}})
+        self.assertEqual(ac._deep_merge_model_overrides(None, {"Claude": {"trigger": "70%"}}), {"Claude": {"trigger": "70%"}})
+        self.assertEqual(ac._deep_merge_model_overrides({"Claude": None}, {"CLAUDE": {"trigger": "70%"}}), {"Claude": {"trigger": "70%"}})
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            ws = tmp / "ws"
+            (ws / ".agents").mkdir(parents=True)
+            (ws / ".agents" / "auto-compact.json").write_text(
+                json.dumps({"thresholdsByModel": {"Claude": {"trigger": "60%", "resetBelow": "30%"}}}),
+                encoding="utf-8",
+            )
+            ufile = tmp / "user.json"
+            # User tombstone deletes the workspace "Claude" entry entirely
+            self.assertEqual(
+                ac.run_cli_config(["--set", 'thresholdsByModel={"claude": null}'], user_cfg_file=ufile), 0
+            )
+            cfg = ac.load_config(plugin_root=ROOT, workspace_dir=ws, user_cfg_file=ufile)
+            self.assertEqual(cfg["thresholdsByModel"], {})
+            # User override replaces the workspace entry without creating a duplicate key
+            self.assertEqual(
+                ac.run_cli_config(["--set", 'thresholdsByModel={"claude": {"trigger": "70%"}}'], user_cfg_file=ufile), 0
+            )
+            cfg2 = ac.load_config(plugin_root=ROOT, workspace_dir=ws, user_cfg_file=ufile)
+            self.assertEqual(cfg2["thresholdsByModel"], {"Claude": {"trigger": "70%", "resetBelow": "30%"}})
+            self.assertEqual(
+                ac.resolve_effective_config_for_model(cfg2, "Claude Sonnet")["trigger"], "70%"
+            )
+
+            # Invalid --set never touches the file (boolean typo must raise, not silently set False)
+            before = ufile.read_text(encoding="utf-8")
+            for argv in (
+                ["--set", "enabled=ture"],
+                ["--set", "dryRun=yes please"],
+                ["--set", 'thresholdsByModel={"Claude": {"trigger": "120%"}}'],
+                ["--set", "idleColdReadMinutes=10off"],
+            ):
+                with self.subTest(argv=argv):
+                    self.assertEqual(ac.run_cli_config(argv, user_cfg_file=ufile), 2)
+            self.assertEqual(ufile.read_text(encoding="utf-8"), before)
+            self.assertEqual(ac._coerce_cli_value("enabled", "TRUE"), True)
+            self.assertEqual(ac._coerce_cli_value("dryRun", "0"), False)
+            fresh = tmp / "fresh.json"
+            self.assertEqual(ac.run_cli_config(["--set", "enabled=ture"], user_cfg_file=fresh), 2)
+            self.assertFalse(fresh.exists())
+
+    def test_idle_cold_minutes_env_parsing_and_config_resilience(self) -> None:
+        missing = Path(tempfile.gettempdir()) / "definitely-missing-ac-config.json"
+        for raw, expected in (("10off", 0), ("OFF", 0), ("false", 0), ("15", 15), ("nan", 0), ("inf", 0), ("2000", 1440), ("-3", 0), (" 20 ", 20)):
+            with self.subTest(raw=raw):
+                with mock.patch.dict(os.environ, {"AUTO_COMPACT_IDLE_COLD_READ_MINUTES": raw}):
+                    self.assertEqual(ac.load_config(plugin_root=ROOT, user_cfg_file=missing)["idleColdReadMinutes"], expected)
+        self.assertEqual(ac._coerce_idle_cold_minutes(True, 7), 7)
+        self.assertEqual(ac._coerce_idle_cold_minutes(float("nan"), 7), 7)
+        self.assertEqual(ac._coerce_idle_cold_minutes("10off", 7), 7)
+        self.assertEqual(ac._coerce_idle_cold_minutes("12.6"), 13)
+        self.assertEqual(ac._coerce_bool("false", True), False)
+        self.assertEqual(ac._coerce_bool("TRUE", False), True)
+        self.assertEqual(ac._coerce_bool("garbage", True), True)
+        self.assertEqual(ac._coerce_bool(None, False), False)
+        self.assertEqual(ac._coerce_bool(float("nan"), True), True)
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            ufile = tmp / "user.json"
+            ufile.write_text(
+                json.dumps(
+                    {
+                        "trigger": None,
+                        "resetBelow": "inf",
+                        "accountSwitchThreshold": "NaN",
+                        "idleColdReadMinutes": "nan",
+                        "idleColdReadMode": None,
+                        "idleColdReadThreshold": float("nan"),
+                        "enabled": "false",
+                        "dryRun": "true",
+                        "skipSubagents": "no",
+                        "cooldownSeconds": "inf",
+                        "focusPollSeconds": None,
+                        "minCallsSinceCompact": "abc",
+                        "thresholdsByModel": None,
+                        "noticeStyle": 5,
+                        "language": None,
+                        "commandText": None,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cfg = ac.load_config(plugin_root=ROOT, user_cfg_file=ufile)
+            d = ac.DEFAULT_CONFIG
+            self.assertFalse(cfg["enabled"])
+            self.assertTrue(cfg["dryRun"])
+            self.assertFalse(cfg["skipSubagents"])
+            self.assertEqual(cfg["trigger"], d["trigger"])
+            self.assertEqual(cfg["resetBelow"], d["resetBelow"])
+            self.assertEqual(cfg["accountSwitchThreshold"], d["accountSwitchThreshold"])
+            self.assertEqual(cfg["idleColdReadThreshold"], d["idleColdReadThreshold"])
+            self.assertEqual(cfg["idleColdReadMinutes"], 0)
+            self.assertEqual(cfg["idleColdReadMode"], "advise")
+            self.assertEqual(cfg["cooldownSeconds"], d["cooldownSeconds"])
+            self.assertEqual(cfg["focusPollSeconds"], d["focusPollSeconds"])
+            self.assertEqual(cfg["minCallsSinceCompact"], d["minCallsSinceCompact"])
+            self.assertEqual(cfg["thresholdsByModel"], {})
+            self.assertEqual(cfg["noticeStyle"], "card")
+            self.assertEqual(cfg["language"], "auto")
+            self.assertEqual(cfg["commandText"], d["commandText"])
+
+            # Legacy percentage keys still map onto canonical keys
+            ufile.write_text(json.dumps({"triggerPct": 58, "enabled": True}), encoding="utf-8")
+            legacy = ac.load_config(plugin_root=ROOT, user_cfg_file=ufile)
+            self.assertEqual(legacy["trigger"], 58)
+            self.assertTrue(legacy["enabled"])
+
+            # Dedup alias env var is accepted alongside the canonical name
+            with mock.patch.dict(os.environ, {"AUTO_COMPACT_DEDUPLICATE_WITH_COMPACT_GUARD": "false"}):
+                self.assertFalse(ac.load_config(plugin_root=ROOT, user_cfg_file=missing)["deduplicateWithCompactGuard"])
+            with mock.patch.dict(
+                os.environ,
+                {"AUTO_COMPACT_DEDUPLICATE_WITH_COMPACT_GUARD": "false", "AUTO_COMPACT_DEDUPLICATE_COMPACT_GUARD": "true"},
+            ):
+                self.assertTrue(ac.load_config(plugin_root=ROOT, user_cfg_file=missing)["deduplicateWithCompactGuard"])
+
+    def test_sqlite_uri_escaping_immutable_fallback_and_corrupt_recovery(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "c9d0e1f2-9999-0000-1111-222233334444"
+            app_dir, art_dir = create_mock_env(tmp / "data #100% done", cid, uncached=300_000, cached=0, gen_idx=5)
+            m = ac.read_conversation_metrics(app_dir, cid)
+            self.assertIsNotNone(m)
+            self.assertEqual(m["totalInput"], 300_000)
+            self.assertEqual(m["lastGenIdx"], 5)
+            self.assertEqual(ac.read_summary_info(app_dir, cid)["title"], "Refactor auth middleware")
+            self.assertEqual(ac._read_conversation_titles(app_dir, [cid]), {cid: "Refactor auth middleware"})
+
+            # First URI probe failing (WAL lock / read-only) falls back to immutable=1
+            real_connect = sqlite3.connect
+            urls: list = []
+
+            class LockedConn:
+                def execute(self, *_a, **_k):
+                    raise sqlite3.OperationalError("database is locked")
+
+                def close(self) -> None:
+                    pass
+
+            def fake_connect(url: str, **kwargs):
+                urls.append(url)
+                if "immutable=1" not in url:
+                    return LockedConn()
+                return real_connect(url, **kwargs)
+
+            with mock.patch.object(sqlite3, "connect", side_effect=fake_connect):
+                m_imm = ac.read_conversation_metrics(app_dir, cid)
+            self.assertIsNotNone(m_imm)
+            self.assertEqual(len(urls), 2)
+            self.assertIn("%23100%25", urls[0])
+            self.assertIn("immutable=1", urls[1])
+
+            # Corrupt JSON state/queue files recover to empty without crashing
+            st_path = art_dir / "scratch" / ".auto_compact_state.json"
+            st_path.parent.mkdir(parents=True, exist_ok=True)
+            st_path.write_text("{not json", encoding="utf-8")
+            self.assertEqual(ac.load_state(st_path), {})
+            ac.save_state(st_path, {cid: {"lastOutcome": "ok"}})
+            self.assertEqual(ac.load_state(st_path)[cid]["lastOutcome"], "ok")
+            qpath = app_dir / ".auto_compact_queue.json"
+            qpath.write_text("[1, 2", encoding="utf-8")
+            self.assertEqual(ac.load_queue(qpath), {})
+            self.assertFalse(ac.remove_from_queue(qpath, cid))
+            self.assertEqual(ac.clear_queue(qpath), 0)
+            self.assertEqual(ac.load_queue(qpath), {})
+            ac.enqueue_background_job(qpath, {"conversationId": cid}, 1.0, now=0.0)
+            self.assertEqual(ac.clear_queue(qpath), 1)
+            self.assertEqual(ac.load_queue(qpath), {})
+            hist = ac._history_file_path(app_dir)
+            hist.write_text('{"events": "nope"}', encoding="utf-8")
+            self.assertEqual(ac.load_history(app_dir), [])
+
+            # Corrupt SQLite file fails closed to None instead of raising
+            (app_dir / "conversations" / f"{cid}.db").write_bytes(b"this is not a sqlite file" * 50)
+            self.assertIsNone(ac.read_conversation_metrics(app_dir, cid))
+            self.assertIsNone(ac._open_readonly_sqlite(app_dir / "conversations" / f"{cid}.db"))
+
+    def test_trigger_off_does_not_collapse_account_switch_tier_floor(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            sw_dt = datetime.datetime.fromtimestamp(int(time.time()) - 900)
+            sw_ts = sw_dt.timestamp()
+            log_path = write_switch_log(tmp, sw_dt)
+            cid = "d0e1f2a3-0000-1111-2222-333344445555"
+            app_dir, art_dir = create_switch_env(tmp, cid, 220_000, int(sw_ts - 700))
+            res = ac.evaluate_pre_hook(
+                _pre_payload(cid, art_dir),
+                cfg=dict(ac.DEFAULT_CONFIG, trigger="off", accountSwitchGuard="guard", accountSwitchThreshold="40%"),
+                app_data_dir=app_dir,
+                now=sw_ts + 25.0,
+                ls_log_path=log_path,
+            )
+            self.assertEqual(res.get("terminationBehavior"), "terminate")
+            st = ac.load_state(art_dir / "scratch" / ".auto_compact_state.json")[cid]
+            # 43% >= 40% guard floor is "high", not "handoff" (handoff requires the compaction limit)
+            self.assertEqual(st["accountSwitchLastTier"], "high")
+
+            cid_ho = "e1f2a3b4-1111-2222-3333-444455556666"
+            app_dir_ho, art_dir_ho = create_switch_env(tmp, cid_ho, 220_000, int(sw_ts - 700), compactions=4)
+            res_ho = ac.evaluate_pre_hook(
+                _pre_payload(cid_ho, art_dir_ho),
+                cfg=dict(ac.DEFAULT_CONFIG, trigger="off", accountSwitchGuard="advise", accountSwitchThreshold="40%"),
+                app_data_dir=app_dir_ho,
+                now=sw_ts + 25.0,
+                ls_log_path=log_path,
+            )
+            self.assertNotIn("terminationBehavior", res_ho)
+            st_ho = ac.load_state(art_dir_ho / "scratch" / ".auto_compact_state.json")[cid_ho]
+            self.assertEqual(st_ho["accountSwitchLastTier"], "handoff")
+            self.assertEqual(st_ho["accountSwitchLastAction"], "advised")
 
 
 if __name__ == "__main__":
