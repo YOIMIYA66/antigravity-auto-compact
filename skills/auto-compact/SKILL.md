@@ -1,11 +1,24 @@
 ---
 name: auto-compact
-description: Configure, diagnose, and troubleshoot the Antigravity Auto-Compact plugin (--show, --set, --reset, --doctor, multi-conversation background queue, wait-for-focus polling, customizable noticeStyle & desktopToast, workspace/per-model thresholds, macOS Accessibility, and Web/Mobile Remote Control).
+description: Configure, diagnose, and troubleshoot the Antigravity Auto-Compact plugin (visual MCP App settings panel, --show, --set, --reset, --doctor, multi-conversation background queue, wait-for-focus polling, customizable noticeStyle & desktopToast, workspace/per-model thresholds, macOS Accessibility, and Web/Mobile Remote Control).
 ---
 
 # Auto-Compact Skill
 
-Manage the **Auto-Compact** plugin via `scripts/auto_compact.py` (resolved relative to the plugin directory).
+Manage the **Auto-Compact** plugin via the visual settings panel or `scripts/auto_compact.py` (resolved relative to the plugin directory).
+
+## Visual Settings Panel (MCP App, v1.4.0)
+Open the interactive settings panel from:
+- Left Sidebar **Plugins** full-page view (`global` entrypoint),
+- Side Panel **`+` menu** / **Overview > Plugins** (`aux_pane` entrypoint), or
+- The plugin detail page's **Suggested Prompts** chip (`Open Auto-Compact visual settings panel`).
+
+The `open_settings` tool opens `ui://auto-compact/settings.html`. Inside the panel you can configure:
+- Master `enabled`, `dryRun`, 4 `noticeStyle` cards with live preview, `desktopToast` + one-click test toast, and bilingual `中文 / English` UI.
+- Multi-conversation `backgroundQueue`, `backgroundWaitSeconds` presets, and live queued tabs management (remove one conversation or clear all).
+- Trigger/reset thresholds with live resolved token badges, cooldowns, 5 safety gates, per-model `thresholdsByModel` rows, and live `--doctor` diagnostics.
+
+App-only tools (`get_settings`, `save_settings`, `reset_settings`, `test_toast`, `manage_queue`) declare `_meta.ui.visibility: ["app"]`, so they stay hidden from the model in the Antigravity App. Prefer one of these tools or the panel when the user wants to change settings visually. To run with zero MCP processes, `agy mcp disable auto-compact_settings` keeps 100% of hook functionality intact.
 
 ## CLI Commands
 - Inspect effective config & 512k/200k resolved tokens: `python scripts/auto_compact.py --show [--cwd <workspace>]`

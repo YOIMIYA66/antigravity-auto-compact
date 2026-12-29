@@ -6,6 +6,7 @@
   <p>
     <a href="./README.md">English</a> ·
     <a href="#工作原理架构图">架构图</a> ·
+    <a href="#可视化设置面板mcp-app--v140">可视化设置</a> ·
     <a href="#实测拐点与默认阈值">实测默认阈值</a> ·
     <a href="#五重安全闸门windows--macos-完整对齐">五重安全闸门</a> ·
     <a href="#双插件协同对比">双插件对比</a> ·
@@ -27,7 +28,7 @@
 
 ## 为什么做 Auto-Compact？
 
-Google Antigravity 桌面端内置自动压缩要拖到 **`~495k–512k`（`~97%`）** 才触发。**Auto-Compact v1.3** 采用能实现真·自动压缩前提下风险最低的纯本地架构：
+Google Antigravity 桌面端内置自动压缩要拖到 **`~495k–512k`（`~97%`）** 才触发。**Auto-Compact v1.4** 采用能实现真·自动压缩前提下风险最低的纯本地架构：
 
 1. **绝不修改客户端二进制、绝不注入 Electron DOM、绝不调用未公开内部 RPC、绝不联网**。
 2. 借助官方 `Stop` + `PreInvocation` Hook 只读本地 SQLite（`?mode=ro`）。
@@ -46,6 +47,25 @@ Google Antigravity 桌面端内置自动压缩要拖到 **`~495k–512k`（`~97%
   <source media="(prefers-color-scheme: light)" srcset="./assets/architecture-light.svg" />
   <img src="./assets/architecture-light.svg" alt="Auto-Compact v1.3 多会话后台队列与五重安全闸门架构图" width="100%" />
 </picture>
+
+---
+
+## 可视化设置面板（MCP App） — v1.4.0
+
+Auto-Compact v1.4.0 内置零外部依赖的 **Antigravity MCP App** 可视化设置面板，可通过以下入口打开：
+1. **左侧边栏 → 插件（Plugins）** 全页视图（`global` 入口）；
+2. **侧边面板 `+` 菜单 → 概览（Overview）→ 插件**（`aux_pane` 入口）；
+3. 插件详情页的 **Suggested Prompts** 快捷提示（**Open Auto-Compact visual settings panel**）。
+
+所有配置均可视化完成：
+- 总开关 `enabled`、`dryRun` 演练模式、4 种 `noticeStyle`（`card` / `compact` / `detailed` / `off`）带**实时预览**、`desktopToast` 与一键**发送测试通知**按钮，支持 `中文 / English` 双语界面。
+- 多会话 `backgroundQueue`、`backgroundWaitSeconds` 快捷预设，以及**实时队列面板**（可移除单个会话或一键清空）。
+- 触发/重置阈值（实时显示 `≈ 282K / 512K` 换算徽章）、冷却时间与五重安全闸门。
+- 可视化的按模型 `thresholdsByModel` 规则编辑，以及实时 `--doctor` 诊断（桌面探测、配置层级、Compact Guard 检测、近期会话）。
+
+面板以本地 stdio MCP 服务运行（`mcp_config.json` → `scripts/mcp_launcher.mjs` → `scripts/settings_mcp.py`，仅用 Python 3 标准库与 Node.js 内置模块）。仅应用可见的工具（`get_settings`、`save_settings`、`reset_settings`、`test_toast`、`manage_queue`）声明了 `_meta.ui.visibility: ["app"]`，在 Antigravity App 中对模型隐藏。设置界面为单文件自包含 HTML（`assets/settings-ui.html`），不含任何外部脚本、字体或 CDN 链接。
+
+**零 MCP 进程方案**：Hook 与触发器 Worker 完全未改动，也不依赖 MCP 服务。如果你不希望常驻额外 MCP 进程，可执行 `agy mcp disable auto-compact_settings`，所有 Hook 功能仍然 100% 正常工作，CLI `--set` / `--doctor` 同样可用。
 
 ---
 

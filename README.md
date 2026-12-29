@@ -6,6 +6,7 @@
   <p>
     <a href="./README_zh.md">中文文档</a> ·
     <a href="#architecture">Architecture</a> ·
+    <a href="#visual-settings-panel-mcp-app--v140">Visual Settings</a> ·
     <a href="#empirical-defaults-512k-replay">Empirical Defaults</a> ·
     <a href="#the-5-safety-gates">5 Safety Gates</a> ·
     <a href="#auto-compact-vs-compact-guard">Plugin Matrix</a> ·
@@ -29,7 +30,7 @@
 
 Google Antigravity Desktop's built-in auto-compaction only fires near **`~495k–512k` (`~97%`)**, and desktop App hooks currently cannot invoke `/compact` natively inside the executor loop.
 
-**Auto-Compact v1.3** bridges that gap using the **lowest-risk local architecture possible**:
+**Auto-Compact v1.4** bridges that gap using the **lowest-risk local architecture possible**:
 1. **Zero client binary patching, zero Electron DOM injection, zero undocumented internal RPCs, zero network calls.**
 2. **Official `Stop` + `PreInvocation` lifecycle hooks** read local SQLite strictly read-only (`?mode=ro`).
 3. **Persistent Multi-Conversation Background Queue (`backgroundQueue: true`, `backgroundWaitSeconds: 1800`)**: send a prompt in Conversation A, switch to Conversation B or C for 5–20 minutes, and come back later — a single lightweight shared watcher tracks all queued conversations without stealing focus or touching your clipboard, auto-prunes stale entries if SQLite advances or you send a new message, and compacts each queued conversation cleanly the instant you switch back to its tab and pause `idleSeconds`.
@@ -47,6 +48,25 @@ Google Antigravity Desktop's built-in auto-compaction only fires near **`~495k�
   <source media="(prefers-color-scheme: light)" srcset="./assets/architecture-light.svg" />
   <img src="./assets/architecture-light.svg" alt="Auto-Compact v1.3 Background Queue and 5-Gate Pipeline" width="100%" />
 </picture>
+
+---
+
+## Visual Settings Panel (MCP App) — v1.4.0
+
+Auto-Compact v1.4.0 ships a zero-external-dependency **Antigravity MCP App** visual settings panel. Open it from:
+1. **Left Sidebar → Plugins** (full-page `global` entrypoint),
+2. **Side Panel `+` menu → Overview → Plugins** (`aux_pane` entrypoint), or
+3. The plugin detail page's **Suggested Prompts** chip (**Open Auto-Compact visual settings panel**).
+
+Everything is configurable in one place:
+- Master `enabled` switch, `dryRun` simulation, 4 `noticeStyle` cards (`card` / `compact` / `detailed` / `off`) with **live preview**, `desktopToast` with a one-click **Send Test Toast** button, and a bilingual `中文 / English` UI.
+- Multi-conversation `backgroundQueue`, `backgroundWaitSeconds` presets, and a **live queue panel** to remove or clear queued conversations.
+- Trigger/reset thresholds with live resolved token badges (`≈ 282K / 512K`), cooldowns, and all 5 safety gates.
+- Editable per-model `thresholdsByModel` rules and live `--doctor` diagnostics (desktop probe, config layers, sibling Compact Guard detection, recent conversations).
+
+The panel runs as a local stdio MCP server (`mcp_config.json` → `scripts/mcp_launcher.mjs` → `scripts/settings_mcp.py`; Python 3 stdlib only, Node.js built-ins only). App-only tools (`get_settings`, `save_settings`, `reset_settings`, `test_toast`, `manage_queue`) declare `_meta.ui.visibility: ["app"]`, so they stay hidden from the model inside the Antigravity App. The UI is a single self-contained HTML file (`assets/settings-ui.html`) with zero external scripts, fonts, or CDN links.
+
+**Zero-MCP option**: hooks and the trigger worker are 100% unchanged and never depend on the MCP server. If you prefer zero extra MCP processes, run `agy mcp disable auto-compact_settings` — every hook feature keeps working, and CLI `--set` / `--doctor` remain available.
 
 ---
 

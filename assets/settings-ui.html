@@ -1,0 +1,1697 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Auto-Compact Settings</title>
+<style>
+:root{
+  color-scheme: light;
+  --ac-bg: var(--color-background-primary, #ffffff);
+  --ac-panel: var(--color-background-secondary, #f7f8fa);
+  --ac-panel-2: var(--color-background-tertiary, #eef0f4);
+  --ac-text: var(--color-text-primary, #111827);
+  --ac-muted: var(--color-text-secondary, #5b6472);
+  --ac-border: var(--color-border-secondary, var(--color-border-tertiary, #e3e6ec));
+  --ac-accent: var(--color-ring-primary, #6366f1);
+  --ac-accent-soft: rgba(99,102,241,.12);
+  --ac-ok: #059669;
+  --ac-ok-soft: rgba(5,150,105,.12);
+  --ac-warn: #b45309;
+  --ac-warn-soft: rgba(180,83,9,.12);
+  --ac-danger: #dc2626;
+  --ac-danger-soft: rgba(220,38,38,.1);
+  --ac-radius: 12px;
+  --ac-font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif);
+  --ac-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+[data-theme="dark"]{
+  color-scheme: dark;
+  --ac-bg: var(--color-background-primary, #0f1115);
+  --ac-panel: var(--color-background-secondary, #161920);
+  --ac-panel-2: var(--color-background-tertiary, #1e222b);
+  --ac-text: var(--color-text-primary, #e8ebf0);
+  --ac-muted: var(--color-text-secondary, #9aa3b2);
+  --ac-border: var(--color-border-secondary, var(--color-border-tertiary, #2a2f3a));
+  --ac-accent: var(--color-ring-primary, #818cf8);
+  --ac-accent-soft: rgba(129,140,248,.16);
+  --ac-ok: #34d399;
+  --ac-ok-soft: rgba(52,211,153,.14);
+  --ac-warn: #fbbf24;
+  --ac-warn-soft: rgba(251,191,36,.14);
+  --ac-danger: #f87171;
+  --ac-danger-soft: rgba(248,113,113,.14);
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--ac-bg);color:var(--ac-text);font-family:var(--ac-font);font-size:13.5px;line-height:1.45}
+body{overflow-x:hidden}
+.app{max-width:980px;margin:0 auto;padding:10px 14px 104px}
+.hidden{display:none !important}
+code{font-family:var(--ac-mono);font-size:12px}
+.topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 4px 12px;margin-bottom:10px;background:var(--ac-bg);border-bottom:1px solid var(--ac-border)}
+.brand{display:flex;align-items:center;gap:10px;min-width:0}
+.brand-mark{width:34px;height:34px;flex:0 0 auto;display:block}
+.brand-text{min-width:0}
+.brand-title-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.brand-title-row h1{margin:0;font-size:17px;font-weight:650;letter-spacing:-0.01em}
+.brand-sub{font-size:11.5px;color:var(--ac-muted);margin-top:1px}
+.badge{display:inline-flex;align-items:center;font-family:var(--ac-mono);font-size:11px;font-weight:600;padding:2px 7px;border-radius:999px;background:var(--ac-accent-soft);color:var(--ac-accent);border:1px solid color-mix(in srgb, var(--ac-accent) 26%, transparent)}
+.topbar-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.lang-toggle{display:inline-flex;border:1px solid var(--ac-border);border-radius:8px;overflow:hidden;background:var(--ac-panel)}
+.lang-btn{border:0;background:transparent;color:var(--ac-muted);font:inherit;font-size:11.5px;font-weight:600;padding:4px 9px;cursor:pointer}
+.lang-btn.active{background:var(--ac-accent);color:#fff}
+.banner{margin:0 0 12px;padding:9px 12px;border-radius:10px;border:1px solid color-mix(in srgb, var(--ac-warn) 40%, transparent);background:var(--ac-warn-soft);color:var(--ac-warn);font-size:12.5px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.banner code{background:var(--ac-panel);color:var(--ac-text);padding:1px 5px;border-radius:5px}
+.card{background:var(--ac-panel);border:1px solid var(--ac-border);border-radius:var(--ac-radius);margin-bottom:12px;overflow:hidden}
+.card-head{padding:13px 15px 0}
+.card-head h2{margin:0;font-size:14.5px;font-weight:650;letter-spacing:-0.005em}
+.card-head p{margin:3px 0 0;font-size:12px;color:var(--ac-muted)}
+.card-body{padding:11px 15px 14px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px solid var(--ac-border)}
+.row:first-child{border-top:0;padding-top:2px}
+.row-text{min-width:0;flex:1 1 auto}
+.row-label{font-weight:600;font-size:13px}
+.row-hint{font-size:11.5px;color:var(--ac-muted);margin-top:2px}
+.row-controls{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+.switch{position:relative;width:40px;height:23px;border-radius:999px;border:1px solid var(--ac-border);background:var(--ac-panel-2);cursor:pointer;padding:0;flex:0 0 auto;transition:background .15s ease,border-color .15s ease}
+.switch .knob{position:absolute;top:2px;left:2px;width:17px;height:17px;border-radius:50%;background:var(--ac-bg);border:1px solid var(--ac-border);box-shadow:0 1px 2px rgba(0,0,0,.18);transition:transform .15s ease,background .15s ease}
+.switch.on{background:var(--ac-accent);border-color:var(--ac-accent)}
+.switch.on .knob{transform:translateX(17px);background:#fff;border-color:#fff}
+.switch:focus-visible,.btn:focus-visible,input:focus-visible,select:focus-visible,.style-card:focus-visible{outline:2px solid var(--ac-accent);outline-offset:2px}
+.group-label{font-weight:600;font-size:13px;margin:12px 0 7px;display:flex;flex-wrap:wrap;align-items:baseline;gap:6px}
+.group-hint{font-weight:400;font-size:11.5px;color:var(--ac-muted);display:block}
+.style-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.style-card{display:flex;flex-direction:column;align-items:flex-start;gap:3px;text-align:left;padding:9px 10px;border-radius:10px;border:1px solid var(--ac-border);background:var(--ac-bg);color:var(--ac-text);font:inherit;cursor:pointer;transition:border-color .12s ease,box-shadow .12s ease}
+.style-card:hover{border-color:color-mix(in srgb, var(--ac-accent) 55%, var(--ac-border))}
+.style-card.selected{border-color:var(--ac-accent);box-shadow:0 0 0 2px var(--ac-accent-soft);background:var(--ac-accent-soft)}
+.style-name{font-weight:650;font-size:12.5px}
+.style-desc{font-size:10.5px;color:var(--ac-muted);line-height:1.35}
+.preview-wrap{margin:10px 0 4px;border:1px solid var(--ac-border);border-radius:10px;background:var(--ac-bg);overflow:hidden}
+.preview-head{display:flex;align-items:center;justify-content:space-between;padding:6px 10px;font-size:11.5px;font-weight:600;color:var(--ac-muted);border-bottom:1px solid var(--ac-border);background:var(--ac-panel-2)}
+.preview-tag{font-family:var(--ac-mono);font-size:10.5px}
+.preview-box{padding:11px 12px;min-height:46px;display:flex;align-items:center}
+.preview-card{border-left:4px solid var(--ac-accent)}
+.preview-compact{border-left:4px solid var(--ac-accent)}
+.preview-detailed{border-left:4px solid var(--ac-ok)}
+.preview-rendered{width:100%;display:flex;flex-direction:column;gap:4px;font-size:12.5px;line-height:1.5;color:var(--ac-text)}
+.preview-badge{display:inline-flex;align-items:center;font-size:10.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--ac-accent)}
+.preview-line{margin:0;word-break:break-word}
+.preview-line strong{font-weight:650}
+.preview-line code{font-family:var(--ac-mono);font-size:11.5px;background:var(--ac-panel-2);padding:1px 5px;border-radius:4px}
+.preview-empty{font-size:12px;color:var(--ac-muted);font-style:italic}
+.grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px;margin-top:10px}
+.grid-3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 12px;margin-top:10px}
+.field{display:flex;flex-direction:column;gap:4px;min-width:0}
+.field-label{font-size:12px;font-weight:600;color:var(--ac-text)}
+.field-hint{font-size:11px;color:var(--ac-muted);line-height:1.35}
+.input-wrap{display:flex;align-items:center;gap:6px}
+input[type="number"],input[type="text"],select{width:100%;min-width:0;padding:6px 8px;border-radius:8px;border:1px solid var(--ac-border);background:var(--ac-bg);color:var(--ac-text);font:inherit;font-size:12.5px}
+input[type="number"]{font-variant-numeric:tabular-nums}
+.suffix{font-size:11px;color:var(--ac-muted);flex:0 0 auto}
+.token-badge{font-family:var(--ac-mono);font-size:11px;color:var(--ac-accent);background:var(--ac-accent-soft);border-radius:6px;padding:2px 6px;align-self:flex-start}
+.token-badge.badge-off{color:var(--ac-muted);background:var(--ac-panel-2)}
+.preset-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px}
+.preset{border:1px solid var(--ac-border);background:var(--ac-bg);color:var(--ac-text);border-radius:8px;font:inherit;font-size:12px;font-weight:600;padding:5px 10px;cursor:pointer}
+.preset.selected{border-color:var(--ac-accent);background:var(--ac-accent-soft);color:var(--ac-accent)}
+.custom-wait{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--ac-muted);margin-left:4px}
+.custom-wait input{width:96px}
+.queue-panel{margin-top:12px;border:1px solid var(--ac-border);border-radius:10px;background:var(--ac-bg);overflow:hidden}
+.queue-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;border-bottom:1px solid var(--ac-border);background:var(--ac-panel-2)}
+.panel-title{font-size:12px;font-weight:650}
+.queue-count{font-size:11.5px;color:var(--ac-muted);margin-right:auto}
+.queue-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 10px;border-top:1px solid var(--ac-border)}
+.queue-item:first-of-type{border-top:0}
+.queue-main{min-width:0}
+.queue-title{font-weight:600;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:520px}
+.queue-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--ac-muted);margin-top:3px}
+.empty{padding:12px 10px;font-size:12px;color:var(--ac-muted)}
+.pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid transparent;white-space:nowrap}
+.pill-ok{background:var(--ac-ok-soft);color:var(--ac-ok);border-color:color-mix(in srgb, var(--ac-ok) 30%, transparent)}
+.pill-muted{background:var(--ac-panel-2);color:var(--ac-muted);border-color:var(--ac-border)}
+.pill-info{background:var(--ac-accent-soft);color:var(--ac-accent);border-color:color-mix(in srgb, var(--ac-accent) 26%, transparent)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:8px;border:1px solid var(--ac-border);font:inherit;font-size:12.5px;font-weight:600;padding:6px 11px;cursor:pointer;background:var(--ac-bg);color:var(--ac-text);white-space:nowrap}
+.btn:disabled{opacity:.42;cursor:not-allowed}
+.btn-small{padding:4px 9px;font-size:11.5px}
+.btn-primary{background:var(--ac-accent);border-color:var(--ac-accent);color:#fff}
+.btn-secondary{background:var(--ac-panel-2)}
+.btn-ghost{background:transparent}
+.btn-danger-text{color:var(--ac-danger)}
+.btn-danger-ghost{background:transparent;color:var(--ac-danger);border-color:color-mix(in srgb, var(--ac-danger) 32%, var(--ac-border))}
+.btn-danger-text.armed{background:var(--ac-danger);color:#fff;border-color:var(--ac-danger)}
+.models-list{display:flex;flex-direction:column;gap:10px;margin-bottom:10px}
+.model-row{border:1px solid var(--ac-border);border-radius:10px;background:var(--ac-bg);padding:10px}
+.model-head{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;margin-bottom:8px}
+.model-pattern-wrap{display:flex;flex-direction:column;gap:3px;flex:1 1 auto;max-width:320px}
+.model-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 10px}
+.model-field{display:flex;flex-direction:column;gap:3px;min-width:0}
+.mono-input{font-family:var(--ac-mono)}
+.diag-block{padding:9px 0;border-top:1px solid var(--ac-border)}
+.diag-block:first-child{border-top:0;padding-top:2px}
+.block-title{font-size:12px;font-weight:650;margin-bottom:6px}
+.diag-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:3px 0;font-size:12px}
+.diag-row>span:first-child{color:var(--ac-muted);flex:0 0 auto}
+.diag-row code,.layer-val{min-width:0;overflow-wrap:anywhere;text-align:right}
+.layer-val{font-size:11.5px;color:var(--ac-text);display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.recent-item{padding:6px 0}
+.recent-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;margin-bottom:4px}
+.recent-meta{color:var(--ac-muted);font-size:11px}
+.mini-bar{height:6px;border-radius:999px;background:var(--ac-panel-2);overflow:hidden}
+.mini-fill{height:100%;border-radius:999px;background:var(--ac-accent)}
+.footer{position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(--ac-bg);border-top:1px solid var(--ac-border)}
+.footer-inner{max-width:980px;margin:0 auto;padding:9px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.footer-status{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:12px;min-width:0}
+.dirty-dot{width:8px;height:8px;border-radius:50%;background:var(--ac-ok);flex:0 0 auto}
+.dirty-dot.dirty{background:var(--ac-warn)}
+.footer-actions{display:flex;align-items:center;gap:7px}
+.save-status{font-size:11.5px;color:var(--ac-muted);overflow-wrap:anywhere}
+.save-status.status-ok{color:var(--ac-ok)}
+.save-status.status-err{color:var(--ac-danger)}
+.save-status.status-warn{color:var(--ac-warn)}
+.save-status.status-info{color:var(--ac-muted)}
+.loading{padding:26px 12px;text-align:center;color:var(--ac-muted);font-size:12.5px}
+@media (max-width:720px){
+  .style-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .grid-3{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .model-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:460px){
+  .app{padding:8px 10px 112px}
+  .card-head,.card-body{padding-left:11px;padding-right:11px}
+  .grid-2,.grid-3,.model-grid{grid-template-columns:minmax(0,1fr)}
+  .style-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .topbar-actions{gap:5px}
+  .footer-inner{padding:8px 10px}
+  .queue-title{max-width:200px}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="34" height="34" role="img" aria-label="Auto-Compact Logo">
+        <defs>
+          <linearGradient id="acTop" x1="18" y1="84" x2="104" y2="24" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#7C3AED"/>
+            <stop offset="60%" stop-color="#6366F1"/>
+            <stop offset="100%" stop-color="#38BDF8"/>
+          </linearGradient>
+          <linearGradient id="acBot" x1="110" y1="44" x2="24" y2="104" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#10B981"/>
+            <stop offset="55%" stop-color="#06B6D4"/>
+            <stop offset="100%" stop-color="#3B82F6"/>
+          </linearGradient>
+          <linearGradient id="acBoltU" x1="48" y1="32" x2="78" y2="66" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#38BDF8"/>
+            <stop offset="100%" stop-color="#6366F1"/>
+          </linearGradient>
+          <linearGradient id="acBoltL" x1="50" y1="62" x2="80" y2="96" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#34D399"/>
+            <stop offset="100%" stop-color="#0EA5E9"/>
+          </linearGradient>
+        </defs>
+        <path d="M 14.01 78.33 A 52.00 52.00 0 0 1 98.79 25.36 L 101.36 20.27 L 105.16 41.45 L 85.30 38.10 L 90.10 35.02 A 39.00 39.00 0 0 0 26.51 74.75 A 6.50 6.50 0 0 1 14.01 78.33 Z" fill="url(#acTop)"/>
+        <path d="M 113.99 49.67 A 52.00 52.00 0 0 1 29.21 102.64 L 26.64 107.73 L 22.84 86.55 L 42.70 89.90 L 37.90 92.98 A 39.00 39.00 0 0 0 101.49 53.25 A 6.50 6.50 0 0 1 113.99 49.67 Z" fill="url(#acBot)"/>
+        <path d="M 71 33 L 45 67 L 63 67 L 67 61 Z" fill="url(#acBoltU)"/>
+        <path d="M 67 61 L 83 61 L 57 95 L 61 67 Z" fill="url(#acBoltL)"/>
+        <polygon points="61,67 67,61 63,67" fill="#38BDF8"/>
+      </svg>
+      <div class="brand-text">
+        <div class="brand-title-row">
+          <h1 id="hdr-title">Auto-Compact Settings</h1>
+          <span class="badge" id="hdr-version">v1.4.0</span>
+        </div>
+        <div class="brand-sub" id="hdr-sub">Antigravity MCP App · v1.4.0</div>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span class="pill pill-ok" id="hdr-enabled">Enabled</span>
+      <div class="lang-toggle" role="group" aria-label="Language">
+        <button type="button" class="lang-btn" id="ui-lang-zh" data-action="lang-toggle" data-ui-lang="zh">中</button>
+        <button type="button" class="lang-btn" id="ui-lang-en" data-action="lang-toggle" data-ui-lang="en">EN</button>
+      </div>
+      <button type="button" class="btn btn-ghost btn-small" id="btn-refresh" data-action="refresh">Refresh</button>
+      <button type="button" class="btn btn-ghost btn-small btn-danger-text" id="btn-reset" data-action="reset-defaults">Reset to Defaults</button>
+    </div>
+  </header>
+  <div id="env-banner" class="banner hidden"></div>
+  <main id="content"><div class="loading">Loading settings...</div></main>
+</div>
+<footer class="footer" id="footer">
+  <div class="footer-inner">
+    <div class="footer-status">
+      <span class="dirty-dot" id="dirty-dot"></span>
+      <span id="dirty-text">Loading settings...</span>
+      <span id="save-status" class="save-status" role="status"></span>
+    </div>
+    <div class="footer-actions">
+      <button type="button" class="btn btn-ghost" id="btn-discard" data-action="discard">Discard</button>
+      <button type="button" class="btn btn-primary" id="btn-save" data-action="save">Save Settings</button>
+    </div>
+  </div>
+</footer>
+<script>
+(function () {
+  "use strict";
+
+  var APP_URI = "ui://auto-compact/settings.html";
+  var UI_VERSION = "1.4.0";
+  var NOTICE_STYLES = ["card", "compact", "detailed", "off"];
+  var MODEL_KEYS = ["trigger", "resetBelow", "cooldownSeconds", "minCallsSinceCompact", "maxAutoCompactions", "waitForFocusSeconds", "backgroundWaitSeconds"];
+  var DEFAULT_CFG = {
+    enabled: true,
+    trigger: "55%",
+    resetBelow: "25%",
+    cooldownSeconds: 900,
+    softSkipRetrySeconds: 90,
+    minCallsSinceCompact: 12,
+    maxAutoCompactions: 4,
+    settleDelaySeconds: 1.5,
+    waitForFocusSeconds: 180,
+    backgroundQueue: true,
+    backgroundWaitSeconds: 1800,
+    focusPollSeconds: 2.0,
+    idleSeconds: 2.5,
+    requireForeground: true,
+    requireTitleMatch: true,
+    strictDraftCheck: true,
+    skipSubagents: true,
+    commandText: "/compact ",
+    notifyOnSkip: true,
+    noticeStyle: "card",
+    desktopToast: false,
+    deduplicateWithCompactGuard: true,
+    dryRun: false,
+    language: "auto",
+    thresholdsByModel: {}
+  };
+
+  var I18N = {
+    en: {
+      appTitle: "Auto-Compact Settings",
+      subtitle: "Antigravity MCP App · v1.4.0",
+      statusOn: "Enabled",
+      statusOff: "Paused",
+      refresh: "Refresh",
+      reset: "Reset to Defaults",
+      resetConfirm: "Click again to confirm",
+      resetDone: "Reset to bundled defaults.",
+      resetFailed: "Reset failed",
+      refreshFailed: "Refresh failed",
+      envBanner: "Environment overrides are active and take precedence over saved settings:",
+      connecting: "Loading settings...",
+      coreTitle: "Core Switches & Notices",
+      coreSub: "Master switch, dry-run simulation, inline notice style with live preview, and desktop toast.",
+      master: "Master enabled",
+      masterHint: "Turn Auto-Compact hooks on or off.",
+      dryRun: "Dry-run simulation",
+      dryRunHint: "Run all 5 safety gates without sending any keystrokes.",
+      noticeStyle: "Notice style",
+      noticeStyleHint: "Inline chat notice used after a safety gate holds or at the handoff limit.",
+      styleCard: "Card",
+      styleCompact: "Compact",
+      styleDetailed: "Detailed",
+      styleOff: "Off",
+      hintCard: "2-line native GitHub alert callout",
+      hintCompact: "Single-line blockquote pill",
+      hintDetailed: "Multi-line explanatory notice",
+      hintOff: "No inline notice",
+      preview: "Live preview",
+      previewOffMsg: "Inline notice is turned off. Desktop toast still fires if enabled.",
+      toast: "Desktop toast",
+      toastHint: "Native OS notification on trigger, skip, or handoff limit.",
+      testToast: "Send Test Toast",
+      toastSent: "Test toast sent",
+      toastFailed: "This system could not send a desktop toast",
+      toastFailedErr: "Toast test failed",
+      notifySkip: "Notify on safety-gate skip",
+      notifySkipHint: "Show the notice card after a gate holds.",
+      language: "Notice language",
+      languageHint: "Auto follows your conversation language.",
+      langAuto: "Auto",
+      langZh: "中文",
+      langEn: "English",
+      queueTitle: "Multi-Conversation Background Queue",
+      queueSub: "One shared watcher tracks queued conversations across tabs without stealing focus.",
+      bgQueue: "Background queue",
+      bgQueueHint: "Enable the persistent multi-conversation queue (recommended).",
+      bgWait: "Queue wait window",
+      bgWaitHint: "How long a conversation stays queued (seconds).",
+      preset15: "15 min",
+      preset30: "30 min",
+      preset60: "60 min",
+      customWait: "Custom (s)",
+      waitFocus: "Wait for focus",
+      waitFocusHint: "Single-job fallback wait when the background queue is off (seconds).",
+      focusPoll: "Focus poll interval",
+      focusPollHint: "Polling cadence while waiting (seconds).",
+      queuePanel: "Live queue",
+      watcher: "Watcher",
+      active: "Active",
+      watcherIdle: "Idle",
+      queuedCount: "queued",
+      clearQueue: "Clear all",
+      queueEmpty: "No conversations are currently queued.",
+      expiresIn: "expires in",
+      remove: "Remove",
+      thresholdsTitle: "Trigger Thresholds & Cooldowns",
+      thresholdsSub: "Percentages resolve against the live context window (preview below on 512K).",
+      trigger: "Trigger threshold",
+      triggerHint: "Compact once usage reaches this point (e.g. 55%, 280k, or off).",
+      resetBelow: "Reset threshold",
+      resetBelowHint: "Below this level a new compaction cycle can start (e.g. 25%).",
+      cooldown: "Cooldown",
+      cooldownHint: "Minimum seconds between trigger attempts.",
+      softRetry: "Soft-skip retry",
+      softRetryHint: "Retry interval after a soft safety-gate hold (seconds).",
+      minCalls: "Min calls since compact",
+      minCallsHint: "Anti-bounce guard: model calls required after a compaction.",
+      maxCompactions: "Max auto-compactions",
+      maxCompactionsHint: "Pause automatic compaction after this many compactions (0 = unlimited).",
+      safetyTitle: "5 Safety Gates & Input Hygiene",
+      safetySub: "Auto-Compact sends zero keystrokes unless every enabled gate passes.",
+      gateForeground: "Gate 2 · Foreground window",
+      gateForegroundHint: "Only act when Antigravity is the foreground app (never steals focus).",
+      gateTitle: "Gate 3 · Active tab title match",
+      gateTitleHint: "Only compact when the active tab matches the conversation title.",
+      gateDraft: "Gate 5 · Draft & clipboard guard",
+      gateDraftHint: "Preserve unsent drafts and non-text clipboards before compacting.",
+      skipSubagents: "Skip subagent conversations",
+      skipSubagentsHint: "Ignore nested subagent sessions.",
+      dedup: "Deduplicate with Compact Guard",
+      dedupHint: "Suppress duplicate notices when sibling Compact Guard already notified.",
+      idle: "User idle threshold",
+      idleHint: "Required keyboard/mouse idle time (seconds).",
+      settle: "Settle delay",
+      settleHint: "Pause after focusing before sending keystrokes (seconds).",
+      commandText: "Command text",
+      commandTextHint: "Text typed into the composer (keep the trailing space if needed).",
+      modelsTitle: "Per-Model Overrides",
+      modelsSub: "Longest case-insensitive substring match wins. Leave a field empty to inherit.",
+      modelPattern: "Model pattern",
+      addModel: "Add model rule",
+      noModels: "No model-specific overrides configured.",
+      modelTrigger: "Trigger",
+      modelReset: "Reset below",
+      modelCooldown: "Cooldown (s)",
+      modelMinCalls: "Min calls",
+      modelMaxComp: "Max compactions",
+      modelWaitFocus: "Wait focus (s)",
+      modelBgWait: "Queue wait (s)",
+      doctorTitle: "Live Diagnostics (--doctor)",
+      doctorSub: "Read-only desktop probe, config layers, and recent conversation telemetry.",
+      probe: "Desktop probe",
+      probeProcess: "Foreground process",
+      probeWindow: "Window title",
+      probeForeground: "Antigravity foreground",
+      probeIdle: "Idle seconds",
+      probeUnsupported: "Not supported on this OS",
+      yes: "Yes",
+      no: "No",
+      unknown: "Unknown",
+      guardLabel: "Compact Guard",
+      guardDetected: "Compact Guard detected (cross-plugin dedup available)",
+      guardNot: "No sibling Compact Guard detected",
+      layers: "Config layers",
+      layerBundled: "Bundled config",
+      layerWorkspace: "Workspace override",
+      layerPluginData: "Plugin data config",
+      layerUser: "User persistent config",
+      layerEnv: "Environment overrides",
+      loaded: "loaded",
+      notLoaded: "not loaded",
+      none: "none",
+      recent: "Recent conversations",
+      noRecent: "No recent Auto-Compact state found.",
+      compactionsShort: "compactions",
+      unsaved: "Unsaved changes",
+      allSaved: "All changes saved",
+      discard: "Discard",
+      save: "Save Settings",
+      saving: "Saving...",
+      saved: "Settings saved",
+      saveFailed: "Save failed",
+      noChanges: "No changes to save",
+      queueFailed: "Queue update failed",
+      queueRemoved: "Queue updated",
+      offShort: "off",
+      duplicateModel: "A rule with this model pattern already exists"
+    },
+    zh: {
+      appTitle: "Auto-Compact 设置",
+      subtitle: "Antigravity MCP App · v1.4.0",
+      statusOn: "已启用",
+      statusOff: "已暂停",
+      refresh: "刷新",
+      reset: "恢复默认",
+      resetConfirm: "再次点击确认",
+      resetDone: "已恢复内置默认配置。",
+      resetFailed: "重置失败",
+      refreshFailed: "刷新失败",
+      envBanner: "当前环境变量覆盖生效中，优先级高于已保存设置：",
+      connecting: "正在加载设置...",
+      coreTitle: "核心开关与提醒",
+      coreSub: "总开关、演练模式、内联提醒样式（带实时预览）与桌面通知。",
+      master: "总开关",
+      masterHint: "开启或关闭 Auto-Compact Hook。",
+      dryRun: "Dry-Run 演练模式",
+      dryRunHint: "完整跑通 5 道安全闸门但不发送真实按键。",
+      noticeStyle: "提醒样式",
+      noticeStyleHint: "安全闸门拦截或达到 handoff 上限时显示的内联卡片样式。",
+      styleCard: "卡片",
+      styleCompact: "紧凑",
+      styleDetailed: "详细",
+      styleOff: "关闭",
+      hintCard: "两行原生 GitHub 提示卡片",
+      hintCompact: "单行引用胶囊",
+      hintDetailed: "多行完整说明",
+      hintOff: "不显示内联提醒",
+      preview: "实时预览",
+      previewOffMsg: "已关闭内联提醒；若开启桌面通知仍会照常弹出。",
+      toast: "桌面通知",
+      toastHint: "触发成功、闸门拦截或 handoff 上限时发送系统原生通知。",
+      testToast: "发送测试通知",
+      toastSent: "测试通知已发送",
+      toastFailed: "当前系统无法发送桌面通知",
+      toastFailedErr: "测试通知失败",
+      notifySkip: "闸门拦截时提醒",
+      notifySkipHint: "安全闸门拦截后显示提醒卡片。",
+      language: "通知语言",
+      languageHint: "自动模式会跟随对话文本语言。",
+      langAuto: "自动",
+      langZh: "中文",
+      langEn: "English",
+      queueTitle: "多会话后台队列",
+      queueSub: "单个共享 Watcher 跨标签页守护排队会话，绝不抢焦点。",
+      bgQueue: "后台队列",
+      bgQueueHint: "开启多会话持久化后台队列（推荐）。",
+      bgWait: "队列等待窗口",
+      bgWaitHint: "会话在队列中的最长等待时间（秒）。",
+      preset15: "15 分钟",
+      preset30: "30 分钟",
+      preset60: "60 分钟",
+      customWait: "自定义（秒）",
+      waitFocus: "聚焦等待",
+      waitFocusHint: "关闭后台队列时单任务模式的等待时长（秒）。",
+      focusPoll: "轮询间隔",
+      focusPollHint: "等待期间检查前台窗口的间隔（秒）。",
+      queuePanel: "当前队列",
+      watcher: "Watcher",
+      active: "运行中",
+      watcherIdle: "空闲",
+      queuedCount: "个排队",
+      clearQueue: "全部清空",
+      queueEmpty: "当前没有排队中的会话。",
+      expiresIn: "剩余",
+      remove: "移除",
+      thresholdsTitle: "触发阈值与冷却",
+      thresholdsSub: "百分比按当前上下文窗口换算（以下按 512K 预览）。",
+      trigger: "触发阈值",
+      triggerHint: "上下文达到该值时自动压缩（支持 55%、280k 或 off）。",
+      resetBelow: "重置阈值",
+      resetBelowHint: "低于该值后可开始新一轮自动压缩（如 25%）。",
+      cooldown: "冷却时间",
+      cooldownHint: "两次触发尝试之间的最小间隔（秒）。",
+      softRetry: "软拦截重试",
+      softRetryHint: "被软安全闸门拦截后的重试间隔（秒）。",
+      minCalls: "距上次压缩最少调用数",
+      minCallsHint: "防回弹保护：压缩后至少需完成这么多次模型调用。",
+      maxCompactions: "最大自动压缩次数",
+      maxCompactionsHint: "达到该次数后暂停自动压缩（0 为不限制）。",
+      safetyTitle: "五重安全闸门与输入保护",
+      safetySub: "任意启用的闸门未通过时，绝不发送任何按键。",
+      gateForeground: "闸门 2 · 前台窗口核验",
+      gateForegroundHint: "仅当 Antigravity 在前台时执行（绝不抢焦点）。",
+      gateTitle: "闸门 3 · 当前标签页标题匹配",
+      gateTitleHint: "仅当当前标签页标题与会话匹配时才压缩。",
+      gateDraft: "闸门 5 · 草稿与剪贴板保护",
+      gateDraftHint: "压缩前保护未发送草稿与非文本剪贴板。",
+      skipSubagents: "跳过子代理会话",
+      skipSubagentsHint: "忽略嵌套子代理会话。",
+      dedup: "与 Compact Guard 去重",
+      dedupHint: "若姊妹插件 Compact Guard 已提醒则不再重复弹卡片。",
+      idle: "键鼠空闲阈值",
+      idleHint: "要求键盘/鼠标空闲的时长（秒）。",
+      settle: "稳定延迟",
+      settleHint: "聚焦完成后等待再发送按键的时间（秒）。",
+      commandText: "命令文本",
+      commandTextHint: "输入到输入框的文本（如需要请保留末尾空格）。",
+      modelsTitle: "按模型覆盖阈值",
+      modelsSub: "按模型名不区分大小写最长子串匹配；留空表示继承全局值。",
+      modelPattern: "模型匹配模式",
+      addModel: "添加模型规则",
+      noModels: "尚未配置按模型覆盖。",
+      modelTrigger: "触发阈值",
+      modelReset: "重置阈值",
+      modelCooldown: "冷却（秒）",
+      modelMinCalls: "最少调用",
+      modelMaxComp: "最大次数",
+      modelWaitFocus: "聚焦等待（秒）",
+      modelBgWait: "队列等待（秒）",
+      doctorTitle: "实时诊断（--doctor）",
+      doctorSub: "只读桌面探测、配置层级与近期会话遥测。",
+      probe: "桌面探测",
+      probeProcess: "前台进程",
+      probeWindow: "窗口标题",
+      probeForeground: "Antigravity 在前台",
+      probeIdle: "空闲秒数",
+      probeUnsupported: "当前系统不支持",
+      yes: "是",
+      no: "否",
+      unknown: "未知",
+      guardLabel: "Compact Guard",
+      guardDetected: "已检测到 Compact Guard（可跨插件去重）",
+      guardNot: "未检测到姊妹插件 Compact Guard",
+      layers: "配置层级",
+      layerBundled: "内置配置",
+      layerWorkspace: "工作区覆盖",
+      layerPluginData: "插件数据配置",
+      layerUser: "个人持久配置",
+      layerEnv: "环境变量覆盖",
+      loaded: "已加载",
+      notLoaded: "未加载",
+      none: "无",
+      recent: "近期会话",
+      noRecent: "未发现近期 Auto-Compact 状态记录。",
+      compactionsShort: "次压缩",
+      unsaved: "有未保存更改",
+      allSaved: "所有更改已保存",
+      discard: "放弃更改",
+      save: "保存设置",
+      saving: "保存中...",
+      saved: "设置已保存",
+      saveFailed: "保存失败",
+      noChanges: "没有需要保存的更改",
+      queueFailed: "队列更新失败",
+      queueRemoved: "队列已更新",
+      offShort: "已关闭",
+      duplicateModel: "已存在同名模型规则"
+    }
+  };
+
+  var state = null;
+  var baseline = null;
+  var draft = null;
+  var uiLang = "en";
+  var hostLocale = "";
+  var userLangChosen = false;
+  var busy = null;
+  var resetArmed = false;
+  var nextId = 1;
+  var pending = new Map();
+  var gotToolResult = false;
+  var bridgeStarted = false;
+  var sizeTimer = null;
+
+  function t(key) {
+    var table = I18N[uiLang] || I18N.en;
+    if (Object.prototype.hasOwnProperty.call(table, key)) return table[key];
+    if (Object.prototype.hasOwnProperty.call(I18N.en, key)) return I18N.en[key];
+    return key;
+  }
+
+  function esc(value) {
+    return String(value === null || value === undefined ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function parseThresholdLocal(value, cap) {
+    cap = cap || 512000;
+    if (value === null || value === undefined || value === false) return null;
+    if (typeof value === "number") {
+      if (!isFinite(value) || value <= 0) return null;
+      if (value <= 100) return Math.max(1, Math.round(cap * (value / 100)));
+      return Math.round(value);
+    }
+    var text = String(value).trim();
+    if (!text) return null;
+    var low = text.toLowerCase();
+    if (low === "off" || low === "none" || low === "null" || low === "false" || low === "0") return null;
+    var m = text.match(/^\s*([0-9]+(?:\.[0-9]+)?)\s*(%|k|m)?\s*$/i);
+    if (!m) return null;
+    var num = parseFloat(m[1]);
+    var unit = (m[2] || "").toLowerCase();
+    if (!isFinite(num) || num <= 0) return null;
+    if (unit === "%") return Math.max(1, Math.round(cap * (Math.min(num, 100) / 100)));
+    if (unit === "k") return Math.round(num * 1000);
+    if (unit === "m") return Math.round(num * 1000000);
+    if (num <= 100) return Math.max(1, Math.round(cap * (num / 100)));
+    return Math.round(num);
+  }
+
+  function formatThresholdLocal(raw, tokens, cap) {
+    cap = cap || 512000;
+    if (tokens === null || tokens === undefined) return "off";
+    var pct = Math.round((tokens / Math.max(1, cap)) * 100);
+    var tokK = (tokens / 1000).toFixed(0) + "k";
+    var rawStr = String(raw === null || raw === undefined ? "" : raw).trim().toLowerCase();
+    if (rawStr.slice(-1) === "k" || rawStr.slice(-1) === "m") return tokK + " (" + pct + "%)";
+    return pct + "% (~" + tokK + ")";
+  }
+
+  function localPreview(lang, style) {
+    if (style === "off") return "";
+    var bar = "▰▰▰▰▰▰▱▱▱▱";
+    var pct = 55;
+    var used = "282.0k";
+    var cap = "512k";
+    if (style === "card") {
+      return lang === "zh"
+        ? "> [!NOTE]\n> **Auto-Compact · 安全闸门已拦截** · `" + bar + "` **" + pct + "%** (`" + used + " / " + cap + "`) · Antigravity 不在前台（未抢焦点）  \n> 如需压缩请直接输入 `/compact <下一步>`（`0` Token 注入 · 零改动原内容）"
+        : "> [!NOTE]\n> **Auto-Compact · Safety Gate Held** · `" + bar + "` **" + pct + "%** (`" + used + " / " + cap + "`) · Antigravity was not the foreground window (refused to steal focus)  \n> Run `/compact <next-step>` manually when ready (`0` tokens injected · content untouched)";
+    }
+    if (style === "compact") {
+      return lang === "zh"
+        ? "> ⚡ **Auto-Compact** · `" + bar + "` **" + pct + "%** (`" + used + "/" + cap + "`) · 窗口不在前台 · 手动 `/compact`"
+        : "> ⚡ **Auto-Compact** · `" + bar + "` **" + pct + "%** (`" + used + "/" + cap + "`) · not foreground · manual `/compact`";
+    }
+    return lang === "zh"
+      ? "**[Auto-Compact] 上轮未自动压缩（安全闸门已拦截）**\n- 原因：Antigravity 不在前台（未抢焦点）\n- 当前上下文：`" + used + " / " + cap + "`（**" + pct + "%**）· 如需压缩，直接输入 `/compact <下一步>` 即可。（零 Token 注入）"
+      : "**[Auto-Compact] Skipped auto-compact on last turn (safety gate held)**\n- Reason: Antigravity was not the foreground window (refused to steal focus)\n- Current context: `" + used + " / " + cap + "` (**" + pct + "%**) — run `/compact <next-step>` manually when ready. *(0 tokens injected.)*";
+  }
+
+  function buildFallbackState() {
+    var defaults = JSON.parse(JSON.stringify(DEFAULT_CFG));
+    var previews = { zh: {}, en: {} };
+    ["zh", "en"].forEach(function (lang) {
+      NOTICE_STYLES.forEach(function (style) {
+        previews[lang][style] = localPreview(lang, style);
+      });
+    });
+    var triggerTok = parseThresholdLocal(defaults.trigger, 512000);
+    var resetTok = parseThresholdLocal(defaults.resetBelow, 512000);
+    return {
+      version: UI_VERSION,
+      cwd: null,
+      effectiveConfig: JSON.parse(JSON.stringify(defaults)),
+      defaults: defaults,
+      userConfig: {},
+      userConfigPath: "(standalone preview)",
+      sources: {
+        pluginBundled: [],
+        workspace: { path: null, loaded: false },
+        pluginData: { path: null, loaded: false },
+        userGlobal: { path: "", loaded: false },
+        envOverrides: []
+      },
+      envOverrides: [],
+      resolvedAt512k: {
+        trigger: { raw: defaults.trigger, tokens: triggerTok, label: formatThresholdLocal(defaults.trigger, triggerTok, 512000) },
+        resetBelow: { raw: defaults.resetBelow, tokens: resetTok, label: formatThresholdLocal(defaults.resetBelow, resetTok, 512000) }
+      },
+      validNoticeStyles: NOTICE_STYLES.slice(),
+      modelOverrideKeys: MODEL_KEYS.slice(),
+      doctor: {
+        liveProbe: { supported: false, reason: "standalone-preview" },
+        liveDesktopProbe: { supported: false, reason: "standalone-preview" },
+        siblingCompactGuardDetected: false,
+        configSources: {
+          pluginBundled: [],
+          workspace: { path: null, loaded: false },
+          pluginData: { path: null, loaded: false },
+          userGlobal: { path: "", loaded: false },
+          envOverrides: []
+        },
+        backgroundQueueStatus: { watcherActive: false, queuedCount: 0, queuedConversations: [] },
+        recentConversations: []
+      },
+      noticePreviews: previews
+    };
+  }
+
+  function resolveLang() {
+    var cfgLang = state && state.effectiveConfig ? state.effectiveConfig.language : null;
+    if (userLangChosen) {
+      // keep explicit UI toggle
+    } else if (cfgLang === "zh" || cfgLang === "en") {
+      uiLang = cfgLang;
+    } else {
+      var loc = String(hostLocale || navigator.language || "en").toLowerCase();
+      uiLang = loc.indexOf("zh") === 0 ? "zh" : "en";
+    }
+    document.documentElement.setAttribute("lang", uiLang === "zh" ? "zh-CN" : "en");
+  }
+
+  function stableValue(value) {
+    if (Array.isArray(value)) return value.map(stableValue);
+    if (value && typeof value === "object") {
+      var out = {};
+      Object.keys(value).sort().forEach(function (k) { out[k] = stableValue(value[k]); });
+      return out;
+    }
+    return value;
+  }
+  function stableString(value) {
+    return JSON.stringify(stableValue(value));
+  }
+  function isDirty() {
+    return !!draft && !!baseline && stableString(draft) !== stableString(baseline);
+  }
+  function computeUpdates() {
+    var updates = {};
+    var keys = {};
+    Object.keys(draft).forEach(function (k) { keys[k] = true; });
+    Object.keys(baseline).forEach(function (k) { keys[k] = true; });
+    Object.keys(keys).forEach(function (k) {
+      if (stableString(draft[k]) !== stableString(baseline[k])) updates[k] = draft[k];
+    });
+    return updates;
+  }
+
+  function applyState(snap, opts) {
+    if (!snap || typeof snap !== "object" || !snap.effectiveConfig) return;
+    opts = opts || {};
+    state = snap;
+    if (opts.preserveDraft && draft && baseline) {
+      // keep in-progress edits while refreshing diagnostics
+    } else {
+      baseline = JSON.parse(JSON.stringify(snap.effectiveConfig));
+      draft = JSON.parse(JSON.stringify(snap.effectiveConfig));
+      if (!opts.keepLang) resolveLang();
+    }
+    renderApp();
+  }
+
+  function setStatus(text, kind) {
+    var el = document.getElementById("save-status");
+    if (!el) return;
+    el.textContent = text || "";
+    el.className = "save-status" + (kind ? " status-" + kind : "");
+  }
+
+  function toggleRow(key, label, hint, extra) {
+    var on = !!draft[key];
+    return '<div class="row">' +
+      '<div class="row-text"><div class="row-label">' + esc(label) + '</div>' +
+      (hint ? '<div class="row-hint">' + esc(hint) + '</div>' : '') + '</div>' +
+      '<div class="row-controls">' + (extra || '') +
+      '<button type="button" class="switch' + (on ? ' on' : '') + '" role="switch" aria-checked="' + (on ? 'true' : 'false') + '" aria-label="' + esc(label) + '" data-action="toggle-key" data-key="' + esc(key) + '"><span class="knob"></span></button>' +
+      '</div></div>';
+  }
+
+  function card(id, title, sub, body) {
+    return '<section class="card" id="' + id + '">' +
+      '<div class="card-head"><h2>' + esc(title) + '</h2>' + (sub ? '<p>' + esc(sub) + '</p>' : '') + '</div>' +
+      '<div class="card-body">' + body + '</div></section>';
+  }
+
+  function numField(key, label, hint, opts) {
+    opts = opts || {};
+    var step = opts.step || (opts.float ? "0.1" : "1");
+    return '<label class="field">' +
+      '<span class="field-label">' + esc(label) + '</span>' +
+      '<span class="input-wrap"><input type="number" inputmode="decimal" data-bind="' + esc(key) + '" data-kind="' + (opts.float ? 'float' : 'int') + '" value="' + esc(draft[key]) + '" min="0" step="' + step + '" />' +
+      (opts.suffix ? '<span class="suffix">' + esc(opts.suffix) + '</span>' : '') + '</span>' +
+      (hint ? '<span class="field-hint">' + esc(hint) + '</span>' : '') + '</label>';
+  }
+
+  function thresholdField(key, label, hint) {
+    var val = draft[key] === null || draft[key] === undefined ? "off" : draft[key];
+    return '<label class="field">' +
+      '<span class="field-label">' + esc(label) + '</span>' +
+      '<input type="text" data-bind="' + esc(key) + '" data-kind="threshold" value="' + esc(val) + '" placeholder="55% / 280k / off" />' +
+      '<span class="token-badge" id="badge-' + esc(key) + '"></span>' +
+      (hint ? '<span class="field-hint">' + esc(hint) + '</span>' : '') + '</label>';
+  }
+
+  function langField() {
+    var options = [["auto", t("langAuto")], ["zh", t("langZh")], ["en", t("langEn")]];
+    return '<label class="field"><span class="field-label">' + esc(t("language")) + '</span>' +
+      '<select data-bind="language" data-kind="select">' +
+      options.map(function (o) {
+        return '<option value="' + o[0] + '"' + (draft.language === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
+      }).join("") +
+      '</select><span class="field-hint">' + esc(t("languageHint")) + '</span></label>';
+  }
+
+  function renderCore() {
+    var styles = (state.validNoticeStyles && state.validNoticeStyles.length) ? state.validNoticeStyles : NOTICE_STYLES;
+    var names = { card: t("styleCard"), compact: t("styleCompact"), detailed: t("styleDetailed"), off: t("styleOff") };
+    var hints = { card: t("hintCard"), compact: t("hintCompact"), detailed: t("hintDetailed"), off: t("hintOff") };
+    var styleCards = styles.map(function (st) {
+      var active = draft.noticeStyle === st;
+      return '<button type="button" class="style-card' + (active ? ' selected' : '') + '" data-action="set-style" data-style="' + esc(st) + '" aria-pressed="' + (active ? 'true' : 'false') + '">' +
+        '<span class="style-name">' + esc(names[st] || st) + '</span>' +
+        '<span class="style-desc">' + esc(hints[st] || "") + '</span></button>';
+    }).join("");
+    var body =
+      toggleRow("enabled", t("master"), t("masterHint")) +
+      toggleRow("dryRun", t("dryRun"), t("dryRunHint")) +
+      '<div class="group-label">' + esc(t("noticeStyle")) + '<span class="group-hint">' + esc(t("noticeStyleHint")) + '</span></div>' +
+      '<div class="style-grid">' + styleCards + '</div>' +
+      '<div class="preview-wrap"><div class="preview-head"><span>' + esc(t("preview")) + '</span><span class="preview-tag">' + esc(uiLang === "zh" ? "中文" : "EN") + '</span></div>' +
+      '<div id="preview-box" class="preview-box"></div></div>' +
+      toggleRow("desktopToast", t("toast"), t("toastHint"),
+        '<button type="button" class="btn btn-secondary btn-small" data-action="test-toast"' + (busy === "toast" ? ' disabled' : '') + '>' + esc(t("testToast")) + '</button>') +
+      toggleRow("notifyOnSkip", t("notifySkip"), t("notifySkipHint")) +
+      '<div class="grid-2">' + langField() + '</div>';
+    return card("section-core", t("coreTitle"), t("coreSub"), body);
+  }
+
+  function previewText(style) {
+    var previews = state && state.noticePreviews;
+    var langMap = previews && previews[uiLang] ? previews[uiLang] : ((previews && previews.en) || {});
+    if (typeof langMap[style] === "string") return langMap[style];
+    return localPreview(uiLang, style);
+  }
+
+  function appendInlineFormatted(parent, text) {
+    var re = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+    var last = 0;
+    var m;
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > last) {
+        parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+      }
+      var tok = m[0];
+      if (tok.slice(0, 2) === "**") {
+        var strong = document.createElement("strong");
+        strong.textContent = tok.slice(2, -2);
+        parent.appendChild(strong);
+      } else {
+        var code = document.createElement("code");
+        code.textContent = tok.slice(1, -1);
+        parent.appendChild(code);
+      }
+      last = m.index + tok.length;
+    }
+    if (last < text.length) {
+      parent.appendChild(document.createTextNode(text.slice(last)));
+    }
+  }
+
+  function updatePreview() {
+    var box = document.getElementById("preview-box");
+    if (!box || !draft) return;
+    var style = draft.noticeStyle || "card";
+    box.className = "preview-box preview-" + style;
+    box.textContent = "";
+    if (style === "off") {
+      var p = document.createElement("span");
+      p.className = "preview-empty";
+      p.textContent = t("previewOffMsg");
+      box.appendChild(p);
+      return;
+    }
+    var raw = String(previewText(style) || "");
+    var wrap = document.createElement("div");
+    wrap.className = "preview-rendered";
+    var lines = raw.split(/\r?\n/);
+    lines.forEach(function (line) {
+      var clean = line.replace(/^>\s?/, "").trim();
+      if (!clean) return;
+      var alertMatch = clean.match(/^\[!(NOTE|IMPORTANT|TIP|WARNING)\]$/i);
+      if (alertMatch) {
+        var badge = document.createElement("span");
+        badge.className = "preview-badge";
+        badge.textContent = alertMatch[1].toUpperCase();
+        wrap.appendChild(badge);
+        return;
+      }
+      var row = document.createElement("p");
+      row.className = "preview-line";
+      appendInlineFormatted(row, clean);
+      wrap.appendChild(row);
+    });
+    box.appendChild(wrap);
+  }
+
+  function updateThresholdBadges() {
+    if (!draft) return;
+    ["trigger", "resetBelow"].forEach(function (key) {
+      var el = document.getElementById("badge-" + key);
+      if (!el) return;
+      var tokens = parseThresholdLocal(draft[key], 512000);
+      if (tokens === null) {
+        el.textContent = t("offShort");
+        el.classList.add("badge-off");
+      } else {
+        el.textContent = "≈ " + Math.round(tokens / 1000) + "K / 512K · " + formatThresholdLocal(draft[key], tokens, 512000);
+        el.classList.remove("badge-off");
+      }
+    });
+  }
+
+  function formatRemaining(sec) {
+    var s = Math.max(0, Number(sec) || 0);
+    if (s < 60) return Math.round(s) + "s";
+    var m = Math.round(s / 60);
+    if (m < 60) return m + "m";
+    var h = Math.floor(m / 60);
+    var rem = m % 60;
+    return rem ? h + "h " + rem + "m" : h + "h";
+  }
+
+  function renderQueue() {
+    var bg = (state.doctor && state.doctor.backgroundQueueStatus) || {};
+    var items = bg.queuedConversations || [];
+    var watcherActive = !!bg.watcherActive;
+    var bgWait = Number(draft.backgroundWaitSeconds);
+    var presets = [[900, t("preset15")], [1800, t("preset30")], [3600, t("preset60")]];
+    var presetBtns = presets.map(function (p) {
+      return '<button type="button" class="preset' + (bgWait === p[0] ? ' selected' : '') + '" data-action="bg-preset" data-sec="' + p[0] + '">' + esc(p[1]) + '</button>';
+    }).join("");
+    var queueRows = items.length ? items.map(function (item) {
+      var title = item.title || item.conversationId || item.cidPrefix || "conversation";
+      var pct = item.pct !== null && item.pct !== undefined ? Math.round(Number(item.pct)) + "%" : "";
+      var cid = item.conversationId || "";
+      return '<div class="queue-item">' +
+        '<div class="queue-main"><div class="queue-title">' + esc(title) + '</div>' +
+        '<div class="queue-meta">' + (pct ? '<span class="pill pill-info">' + esc(pct) + '</span>' : '') +
+        '<span>' + esc(t("expiresIn")) + ' ' + esc(formatRemaining(item.expiresInSeconds)) + '</span></div></div>' +
+        '<button type="button" class="btn btn-danger-ghost btn-small" data-action="queue-remove" data-cid="' + esc(cid) + '"' + (busy === "queue" || !cid ? ' disabled' : '') + '>' + esc(t("remove")) + '</button>' +
+        '</div>';
+    }).join("") : '<div class="empty">' + esc(t("queueEmpty")) + '</div>';
+    var body =
+      toggleRow("backgroundQueue", t("bgQueue"), t("bgQueueHint")) +
+      '<div class="field"><span class="field-label">' + esc(t("bgWait")) + '<span class="group-hint">' + esc(t("bgWaitHint")) + '</span></span>' +
+      '<div class="preset-row">' + presetBtns +
+      '<label class="custom-wait"><span>' + esc(t("customWait")) + '</span><input type="number" min="0" max="86400" step="60" data-bind="backgroundWaitSeconds" data-kind="int" value="' + esc(draft.backgroundWaitSeconds) + '" /></label>' +
+      '</div></div>' +
+      '<div class="grid-2">' +
+      numField("waitForFocusSeconds", t("waitFocus"), t("waitFocusHint"), { suffix: "s" }) +
+      numField("focusPollSeconds", t("focusPoll"), t("focusPollHint"), { float: true, step: "0.1", suffix: "s" }) +
+      '</div>' +
+      '<div class="queue-panel"><div class="queue-head">' +
+      '<span class="panel-title">' + esc(t("queuePanel")) + '</span>' +
+      '<span class="pill ' + (watcherActive ? 'pill-ok' : 'pill-muted') + '">' + esc(t("watcher")) + ' ' + esc(watcherActive ? t("active") : t("watcherIdle")) + '</span>' +
+      '<span class="queue-count">' + esc(items.length + " " + t("queuedCount")) + '</span>' +
+      '<button type="button" class="btn btn-ghost btn-small" data-action="queue-clear"' + (items.length && busy !== "queue" ? '' : ' disabled') + '>' + esc(t("clearQueue")) + '</button>' +
+      '</div>' + queueRows + '</div>';
+    return card("section-queue", t("queueTitle"), t("queueSub"), body);
+  }
+
+  function renderThresholds() {
+    var body =
+      '<div class="grid-2">' +
+      thresholdField("trigger", t("trigger"), t("triggerHint")) +
+      thresholdField("resetBelow", t("resetBelow"), t("resetBelowHint")) +
+      '</div><div class="grid-2">' +
+      numField("cooldownSeconds", t("cooldown"), t("cooldownHint"), { suffix: "s" }) +
+      numField("softSkipRetrySeconds", t("softRetry"), t("softRetryHint"), { suffix: "s" }) +
+      numField("minCallsSinceCompact", t("minCalls"), t("minCallsHint"), {}) +
+      numField("maxAutoCompactions", t("maxCompactions"), t("maxCompactionsHint"), {}) +
+      '</div>';
+    return card("section-thresholds", t("thresholdsTitle"), t("thresholdsSub"), body);
+  }
+
+  function renderSafety() {
+    var body =
+      toggleRow("requireForeground", t("gateForeground"), t("gateForegroundHint")) +
+      toggleRow("requireTitleMatch", t("gateTitle"), t("gateTitleHint")) +
+      toggleRow("strictDraftCheck", t("gateDraft"), t("gateDraftHint")) +
+      toggleRow("skipSubagents", t("skipSubagents"), t("skipSubagentsHint")) +
+      toggleRow("deduplicateWithCompactGuard", t("dedup"), t("dedupHint")) +
+      '<div class="grid-3">' +
+      numField("idleSeconds", t("idle"), t("idleHint"), { float: true, step: "0.1", suffix: "s" }) +
+      numField("settleDelaySeconds", t("settle"), t("settleHint"), { float: true, step: "0.1", suffix: "s" }) +
+      '<label class="field"><span class="field-label">' + esc(t("commandText")) + '</span>' +
+      '<input type="text" class="mono-input" data-bind="commandText" data-kind="text" value="' + esc(draft.commandText) + '" />' +
+      '<span class="field-hint">' + esc(t("commandTextHint")) + '</span></label>' +
+      '</div>';
+    return card("section-safety", t("safetyTitle"), t("safetySub"), body);
+  }
+
+  function modelField(pattern, override, key, label, placeholder, numeric) {
+    var value = override && override[key] !== undefined && override[key] !== null ? override[key] : "";
+    return '<label class="model-field"><span class="field-label">' + esc(label) + '</span>' +
+      '<input type="' + (numeric ? "number" : "text") + '"' + (numeric ? ' min="0" step="1"' : '') +
+      ' data-model-field="' + esc(key) + '" data-pattern="' + esc(pattern) + '" value="' + esc(value) + '" placeholder="' + esc(placeholder || "") + '" /></label>';
+  }
+
+  function renderModels() {
+    var tbm = draft.thresholdsByModel && typeof draft.thresholdsByModel === "object" ? draft.thresholdsByModel : {};
+    var entries = Object.keys(tbm).map(function (pat) {
+      return [pat, (tbm[pat] && typeof tbm[pat] === "object") ? tbm[pat] : {}];
+    });
+    var rows = entries.length ? entries.map(function (pair) {
+      var pat = pair[0];
+      var ov = pair[1];
+      return '<div class="model-row">' +
+        '<div class="model-head">' +
+        '<label class="model-pattern-wrap"><span class="field-label">' + esc(t("modelPattern")) + '</span>' +
+        '<input type="text" class="mono-input" data-model-pattern-input="1" data-old-pattern="' + esc(pat) + '" value="' + esc(pat) + '" /></label>' +
+        '<button type="button" class="btn btn-danger-ghost btn-small" data-action="remove-model" data-pattern="' + esc(pat) + '">' + esc(t("remove")) + '</button>' +
+        '</div>' +
+        '<div class="model-grid">' +
+        modelField(pat, ov, "trigger", t("modelTrigger"), "50%", false) +
+        modelField(pat, ov, "resetBelow", t("modelReset"), "20%", false) +
+        modelField(pat, ov, "cooldownSeconds", t("modelCooldown"), "", true) +
+        modelField(pat, ov, "minCallsSinceCompact", t("modelMinCalls"), "", true) +
+        modelField(pat, ov, "maxAutoCompactions", t("modelMaxComp"), "", true) +
+        modelField(pat, ov, "waitForFocusSeconds", t("modelWaitFocus"), "", true) +
+        modelField(pat, ov, "backgroundWaitSeconds", t("modelBgWait"), "", true) +
+        '</div></div>';
+    }).join("") : '<div class="empty">' + esc(t("noModels")) + '</div>';
+    var body = '<div class="models-list">' + rows + '</div>' +
+      '<button type="button" class="btn btn-secondary" data-action="add-model">' + esc(t("addModel")) + '</button>';
+    return card("section-models", t("modelsTitle"), t("modelsSub"), body);
+  }
+
+  function renderDoctor() {
+    var doc = state.doctor || {};
+    var probe = doc.liveProbe || doc.liveDesktopProbe || {};
+    var sources = doc.configSources || state.sources || {};
+    var recent = doc.recentConversations || [];
+    var yn = function (v) { return v ? t("yes") : t("no"); };
+    var probeBody;
+    if (probe.supported === false) {
+      probeBody = '<div class="diag-row"><span>' + esc(t("probe")) + '</span><span class="pill pill-muted">' +
+        esc(t("probeUnsupported")) + (probe.reason ? ' · ' + esc(probe.reason) : '') + '</span></div>';
+    } else {
+      probeBody =
+        '<div class="diag-row"><span>' + esc(t("probeProcess")) + '</span><code>' + esc(probe.processName || t("unknown")) + '</code></div>' +
+        '<div class="diag-row"><span>' + esc(t("probeWindow")) + '</span><code>' + esc(probe.windowTitle || "—") + '</code></div>' +
+        '<div class="diag-row"><span>' + esc(t("probeForeground")) + '</span><span class="pill ' + (probe.isAntigravityForeground ? 'pill-ok' : 'pill-muted') + '">' + esc(yn(probe.isAntigravityForeground)) + '</span></div>' +
+        '<div class="diag-row"><span>' + esc(t("probeIdle")) + '</span><code>' + esc(probe.idleSeconds !== undefined && probe.idleSeconds !== null ? probe.idleSeconds : "—") + '</code></div>' +
+        (probe.error ? '<div class="diag-row"><span>error</span><code>' + esc(probe.error) + '</code></div>' : '');
+    }
+    var workspacePath = sources.workspace && sources.workspace.path ? sources.workspace.path : "";
+    var pluginDataPath = sources.pluginData && sources.pluginData.path ? sources.pluginData.path : "";
+    var userPath = (sources.userGlobal && sources.userGlobal.path) || state.userConfigPath || "";
+    var bundled = (sources.pluginBundled || []).length;
+    var envList = sources.envOverrides || [];
+    var wsLoaded = !!(sources.workspace && sources.workspace.loaded);
+    var pdLoaded = !!(sources.pluginData && sources.pluginData.loaded);
+    var userLoaded = !!(sources.userGlobal && sources.userGlobal.loaded);
+    var layerRows =
+      '<div class="diag-row"><span>' + esc(t("layerBundled")) + '</span><span class="pill pill-muted">' + esc(bundled + " · " + (bundled ? t("loaded") : t("notLoaded"))) + '</span></div>' +
+      '<div class="diag-row"><span>' + esc(t("layerWorkspace")) + '</span><span class="layer-val">' + esc(workspacePath || "—") + ' <span class="pill ' + (wsLoaded ? 'pill-ok' : 'pill-muted') + '">' + esc(wsLoaded ? t("loaded") : t("notLoaded")) + '</span></span></div>' +
+      '<div class="diag-row"><span>' + esc(t("layerPluginData")) + '</span><span class="layer-val">' + esc(pluginDataPath || "—") + ' <span class="pill ' + (pdLoaded ? 'pill-ok' : 'pill-muted') + '">' + esc(pdLoaded ? t("loaded") : t("notLoaded")) + '</span></span></div>' +
+      '<div class="diag-row"><span>' + esc(t("layerUser")) + '</span><span class="layer-val"><code>' + esc(userPath || "—") + '</code> <span class="pill ' + (userLoaded ? 'pill-ok' : 'pill-muted') + '">' + esc(userLoaded ? t("loaded") : t("notLoaded")) + '</span></span></div>' +
+      '<div class="diag-row"><span>' + esc(t("layerEnv")) + '</span><span class="layer-val">' +
+      (envList.length ? envList.map(function (e) { return '<code>' + esc(e) + '</code>'; }).join(" ") : '<span class="pill pill-muted">' + esc(t("none")) + '</span>') +
+      '</span></div>';
+    var recentRows = recent.length ? recent.map(function (c) {
+      var pct = Number(c.lastPct);
+      var hasPct = c.lastPct !== null && c.lastPct !== undefined && isFinite(pct);
+      var width = hasPct ? Math.max(0, Math.min(100, pct)) : 0;
+      var outcome = c.lastOutcome ? ' · ' + c.lastOutcome : "";
+      return '<div class="recent-item">' +
+        '<div class="recent-head"><code>' + esc(c.cidPrefix || "") + '</code>' +
+        '<span class="recent-meta">' + (hasPct ? Math.round(pct) + '%' : '—') + ' · ' + esc(c.compactionCount || 0) + ' ' + esc(t("compactionsShort")) + esc(outcome) + '</span></div>' +
+        '<div class="mini-bar"><div class="mini-fill" style="width:' + width + '%"></div></div></div>';
+    }).join("") : '<div class="empty">' + esc(t("noRecent")) + '</div>';
+    var body =
+      '<div class="diag-block"><div class="block-title">' + esc(t("probe")) + '</div>' + probeBody + '</div>' +
+      '<div class="diag-block"><div class="block-title">' + esc(t("guardLabel")) + '</div><span class="pill ' + (doc.siblingCompactGuardDetected ? 'pill-ok' : 'pill-muted') + '">' +
+      esc(doc.siblingCompactGuardDetected ? t("guardDetected") : t("guardNot")) + '</span></div>' +
+      '<div class="diag-block"><div class="block-title">' + esc(t("layers")) + '</div>' + layerRows + '</div>' +
+      '<div class="diag-block"><div class="block-title">' + esc(t("recent")) + '</div>' + recentRows + '</div>';
+    return card("section-doctor", t("doctorTitle"), t("doctorSub"), body);
+  }
+
+  function renderBanner() {
+    var banner = document.getElementById("env-banner");
+    if (!banner) return;
+    var env = (state && state.envOverrides && state.envOverrides.length) ? state.envOverrides : ((state && state.sources && state.sources.envOverrides) || []);
+    if (state && env.length) {
+      banner.classList.remove("hidden");
+      banner.innerHTML = '<strong>' + esc(t("envBanner")) + '</strong> ' +
+        env.map(function (e) { return '<code>' + esc(e) + '</code>'; }).join(" ");
+    } else {
+      banner.classList.add("hidden");
+      banner.innerHTML = "";
+    }
+  }
+
+  function syncChrome() {
+    var setText = function (id, text) {
+      var el = document.getElementById(id);
+      if (el) el.textContent = text;
+    };
+    setText("hdr-title", t("appTitle"));
+    setText("hdr-sub", t("subtitle"));
+    setText("hdr-version", "v" + ((state && state.version) || UI_VERSION));
+    var pill = document.getElementById("hdr-enabled");
+    if (pill && draft) {
+      var on = !!draft.enabled;
+      pill.textContent = on ? t("statusOn") : t("statusOff");
+      pill.className = "pill " + (on ? "pill-ok" : "pill-muted");
+    }
+    var zhBtn = document.getElementById("ui-lang-zh");
+    var enBtn = document.getElementById("ui-lang-en");
+    if (zhBtn) zhBtn.classList.toggle("active", uiLang === "zh");
+    if (enBtn) enBtn.classList.toggle("active", uiLang === "en");
+    setText("btn-refresh", t("refresh"));
+    var resetBtn = document.getElementById("btn-reset");
+    if (resetBtn) {
+      resetBtn.textContent = resetArmed ? t("resetConfirm") : t("reset");
+      resetBtn.classList.toggle("armed", resetArmed);
+    }
+    setText("btn-discard", t("discard"));
+    var saveBtn = document.getElementById("btn-save");
+    if (saveBtn) saveBtn.textContent = busy === "save" ? t("saving") : t("save");
+    document.title = t("appTitle");
+    document.documentElement.setAttribute("lang", uiLang === "zh" ? "zh-CN" : "en");
+  }
+
+  function updateFooter() {
+    if (!draft || !baseline) return;
+    var dirty = isDirty();
+    var dot = document.getElementById("dirty-dot");
+    var text = document.getElementById("dirty-text");
+    if (dot) dot.classList.toggle("dirty", dirty);
+    if (text) text.textContent = dirty ? t("unsaved") : t("allSaved");
+    var discardBtn = document.getElementById("btn-discard");
+    var saveBtn = document.getElementById("btn-save");
+    if (discardBtn) discardBtn.disabled = !dirty || busy === "save";
+    if (saveBtn) {
+      saveBtn.disabled = !dirty || busy === "save";
+      saveBtn.textContent = busy === "save" ? t("saving") : t("save");
+    }
+  }
+
+  function renderApp() {
+    if (!state || !draft) return;
+    renderBanner();
+    var content = document.getElementById("content");
+    content.innerHTML =
+      renderCore() +
+      renderQueue() +
+      renderThresholds() +
+      renderSafety() +
+      renderModels() +
+      renderDoctor();
+    updatePreview();
+    updateThresholdBadges();
+    syncChrome();
+    updateFooter();
+    reportSize();
+  }
+
+  function renderInitialChrome() {
+    var setText = function (id, text) {
+      var el = document.getElementById(id);
+      if (el) el.textContent = text;
+    };
+    setText("hdr-title", t("appTitle"));
+    setText("hdr-sub", t("subtitle"));
+    setText("btn-refresh", t("refresh"));
+    setText("btn-reset", t("reset"));
+    setText("btn-discard", t("discard"));
+    setText("btn-save", t("save"));
+    setText("dirty-text", t("connecting"));
+    var zhBtn = document.getElementById("ui-lang-zh");
+    var enBtn = document.getElementById("ui-lang-en");
+    if (zhBtn) zhBtn.classList.toggle("active", uiLang === "zh");
+    if (enBtn) enBtn.classList.toggle("active", uiLang === "en");
+    var content = document.getElementById("content");
+    if (content && !state) content.innerHTML = '<div class="loading">' + esc(t("connecting")) + '</div>';
+  }
+
+  // -----------------------------------------------------------------------
+  // SEP-1865 MCP Apps postMessage bridge
+  // -----------------------------------------------------------------------
+
+  function postToHost(msg) {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(msg, "*");
+    }
+  }
+
+  function request(method, params, timeoutMs) {
+    return new Promise(function (resolve, reject) {
+      var id = nextId++;
+      var timer = setTimeout(function () {
+        pending.delete(id);
+        reject(new Error("Request timeout: " + method));
+      }, timeoutMs || 15000);
+      pending.set(id, { resolve: resolve, reject: reject, timer: timer });
+      postToHost({ jsonrpc: "2.0", id: id, method: method, params: params || {} });
+    });
+  }
+
+  function notifyHost(method, params) {
+    postToHost({ jsonrpc: "2.0", method: method, params: params || {} });
+  }
+
+  function callServerTool(name, args) {
+    return request("tools/call", { name: name, arguments: args || {} }, 20000).then(function (res) {
+      if (res && res.error) throw new Error(res.error.message || "Tool call failed");
+      return (res && res.result !== undefined) ? res.result : res;
+    });
+  }
+
+  function extractToolResult(payload) {
+    if (!payload || typeof payload !== "object") return null;
+    if (payload.structuredContent) return payload.structuredContent;
+    if (payload.result && payload.result.structuredContent) return payload.result.structuredContent;
+    if (payload.toolResult && payload.toolResult.structuredContent) return payload.toolResult.structuredContent;
+    if (Array.isArray(payload.content)) {
+      for (var i = 0; i < payload.content.length; i++) {
+        var item = payload.content[i];
+        if (item && typeof item.text === "string") {
+          try {
+            var parsed = JSON.parse(item.text);
+            if (parsed && parsed.effectiveConfig) return parsed;
+          } catch (e) {
+            // plain text content
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  function applyHostContext(ctx) {
+    if (!ctx || typeof ctx !== "object") return;
+    if (ctx.theme === "dark" || ctx.theme === "light") {
+      document.documentElement.setAttribute("data-theme", ctx.theme);
+    }
+    var vars = ctx.styles && ctx.styles.variables;
+    if (vars && typeof vars === "object") {
+      var root = document.documentElement;
+      Object.keys(vars).forEach(function (k) {
+        if (k.indexOf("--") === 0 && vars[k] !== null && vars[k] !== undefined) {
+          root.style.setProperty(k, String(vars[k]));
+        }
+      });
+    }
+    if (typeof ctx.locale === "string" && ctx.locale) {
+      hostLocale = ctx.locale;
+      if (state && !userLangChosen) {
+        resolveLang();
+        renderApp();
+      }
+    }
+  }
+
+  function reportSize() {
+    if (window.parent === window) return;
+    clearTimeout(sizeTimer);
+    sizeTimer = setTimeout(function () {
+      var height = Math.ceil(Math.max(
+        document.documentElement.scrollHeight || 0,
+        document.body ? document.body.scrollHeight : 0
+      ));
+      var width = Math.ceil(document.documentElement.clientWidth || window.innerWidth || 380);
+      notifyHost("ui/notifications/size-changed", { width: width, height: height });
+    }, 80);
+  }
+
+  function refreshSettings(opts) {
+    opts = opts || {};
+    if (busy) return Promise.resolve();
+    busy = "refresh";
+    if (!opts.silent) syncChrome();
+    var args = {};
+    if (state && state.cwd) args.cwd = state.cwd;
+    return callServerTool("get_settings", args).then(function (res) {
+      var sc = extractToolResult(res);
+      if (!sc || !sc.effectiveConfig) throw new Error("Empty settings snapshot");
+      gotToolResult = true;
+      applyState(sc);
+      if (!opts.silent) setStatus(t("refresh") + " · " + t("allSaved"), "info");
+    }).catch(function (err) {
+      if (!opts.silent) setStatus(t("refreshFailed") + ": " + (err && err.message ? err.message : String(err)), "err");
+    }).finally(function () {
+      busy = null;
+      if (!opts.silent && state && draft) {
+        syncChrome();
+        updateFooter();
+      }
+    });
+  }
+
+  function saveSettings() {
+    if (busy) return;
+    var updates = computeUpdates();
+    if (!Object.keys(updates).length) {
+      setStatus(t("noChanges"), "info");
+      return;
+    }
+    busy = "save";
+    syncChrome();
+    updateFooter();
+    var args = { updates: updates };
+    if (state.cwd) args.cwd = state.cwd;
+    callServerTool("save_settings", args).then(function (res) {
+      var sc = extractToolResult(res);
+      if (res && res.isError) {
+        throw new Error((sc && sc.error) || (res.content && res.content[0] && res.content[0].text) || "save_settings failed");
+      }
+      if (!sc || sc.ok === false) throw new Error((sc && sc.error) || "save_settings failed");
+      if (sc.state) applyState(sc.state, { keepLang: false });
+      setStatus(t("saved"), "ok");
+    }).catch(function (err) {
+      setStatus(t("saveFailed") + ": " + (err && err.message ? err.message : String(err)), "err");
+    }).finally(function () {
+      busy = null;
+      if (state && draft) {
+        syncChrome();
+        updateFooter();
+      }
+    });
+  }
+
+  function resetToDefaults() {
+    if (busy) return;
+    if (!resetArmed) {
+      resetArmed = true;
+      syncChrome();
+      setTimeout(function () {
+        if (resetArmed) {
+          resetArmed = false;
+          syncChrome();
+        }
+      }, 3500);
+      return;
+    }
+    resetArmed = false;
+    syncChrome();
+    busy = "reset";
+    var args = {};
+    if (state.cwd) args.cwd = state.cwd;
+    callServerTool("reset_settings", args).then(function (res) {
+      var sc = extractToolResult(res);
+      if (res && res.isError) throw new Error((sc && sc.error) || "reset_settings failed");
+      if (sc && sc.ok === false) throw new Error(sc.error || "reset_settings failed");
+      if (sc && sc.state) applyState(sc.state);
+      setStatus(t("resetDone"), "ok");
+    }).catch(function (err) {
+      setStatus(t("resetFailed") + ": " + (err && err.message ? err.message : String(err)), "err");
+    }).finally(function () {
+      busy = null;
+      if (state && draft) {
+        syncChrome();
+        updateFooter();
+      }
+    });
+  }
+
+  function runTestToast() {
+    if (busy) return;
+    busy = "toast";
+    renderApp();
+    var lang = draft.language === "auto" ? uiLang : draft.language;
+    var args = { language: lang };
+    if (state.cwd) args.cwd = state.cwd;
+    callServerTool("test_toast", args).then(function (res) {
+      var sc = extractToolResult(res);
+      if (res && res.isError) throw new Error((sc && sc.error) || "test_toast failed");
+      if (sc && sc.sent) setStatus(t("toastSent") + " · " + sc.title, "ok");
+      else setStatus(t("toastFailed"), "warn");
+    }).catch(function (err) {
+      setStatus(t("toastFailedErr") + ": " + (err && err.message ? err.message : String(err)), "err");
+    }).finally(function () {
+      busy = null;
+      if (state && draft) renderApp();
+    });
+  }
+
+  function runManageQueue(payload) {
+    if (busy) return;
+    busy = "queue";
+    renderApp();
+    var args = {};
+    Object.keys(payload).forEach(function (k) { args[k] = payload[k]; });
+    if (state.cwd) args.cwd = state.cwd;
+    callServerTool("manage_queue", args).then(function (res) {
+      var sc = extractToolResult(res);
+      if (res && res.isError) throw new Error((sc && sc.error) || "manage_queue failed");
+      if (sc && sc.ok === false) throw new Error(sc.error || "manage_queue failed");
+      if (sc && sc.state) {
+        applyState(sc.state, { preserveDraft: true, keepLang: true });
+        setStatus(t("queueRemoved") + " (-" + (sc.removedCount || 0) + ")", "ok");
+      }
+    }).catch(function (err) {
+      setStatus(t("queueFailed") + ": " + (err && err.message ? err.message : String(err)), "err");
+    }).finally(function () {
+      busy = null;
+      if (state && draft) renderApp();
+    });
+  }
+
+  function focusLastModelPattern() {
+    var inputs = document.querySelectorAll("[data-model-pattern-input]");
+    if (inputs && inputs.length) {
+      var last = inputs[inputs.length - 1];
+      if (last.focus) {
+        last.focus();
+        if (last.select) last.select();
+      }
+    }
+  }
+
+  function addModelRow() {
+    if (!draft) return;
+    if (!draft.thresholdsByModel || typeof draft.thresholdsByModel !== "object") draft.thresholdsByModel = {};
+    var base = "model";
+    var name = base;
+    var idx = 2;
+    while (Object.prototype.hasOwnProperty.call(draft.thresholdsByModel, name)) {
+      name = base + "-" + idx;
+      idx += 1;
+    }
+    draft.thresholdsByModel[name] = {};
+    setStatus("", "");
+    renderApp();
+    focusLastModelPattern();
+  }
+
+  function attachEvents() {
+    document.addEventListener("click", function (ev) {
+      var target = ev.target && ev.target.closest ? ev.target.closest("[data-action]") : null;
+      if (!target) return;
+      var action = target.getAttribute("data-action");
+      if (action === "lang-toggle") {
+        var lang = target.getAttribute("data-ui-lang");
+        if (lang === "zh" || lang === "en") {
+          uiLang = lang;
+          userLangChosen = true;
+          renderApp();
+        }
+        return;
+      }
+      if (action === "toggle-key") {
+        var key = target.getAttribute("data-key");
+        if (key && draft) {
+          draft[key] = !draft[key];
+          setStatus("", "");
+          renderApp();
+        }
+        return;
+      }
+      if (action === "set-style") {
+        var style = target.getAttribute("data-style");
+        if (style && draft) {
+          draft.noticeStyle = style;
+          setStatus("", "");
+          renderApp();
+        }
+        return;
+      }
+      if (action === "bg-preset") {
+        var sec = parseInt(target.getAttribute("data-sec"), 10);
+        if (isFinite(sec) && draft) {
+          draft.backgroundWaitSeconds = sec;
+          setStatus("", "");
+          renderApp();
+        }
+        return;
+      }
+      if (action === "test-toast") { runTestToast(); return; }
+      if (action === "queue-remove") { runManageQueue({ action: "remove", conversationId: target.getAttribute("data-cid") || "" }); return; }
+      if (action === "queue-clear") { runManageQueue({ action: "clear" }); return; }
+      if (action === "add-model") { addModelRow(); return; }
+      if (action === "remove-model") {
+        var pat = target.getAttribute("data-pattern");
+        if (pat !== null && draft && draft.thresholdsByModel) {
+          delete draft.thresholdsByModel[pat];
+          setStatus("", "");
+          renderApp();
+        }
+        return;
+      }
+      if (action === "refresh") { refreshSettings(); return; }
+      if (action === "reset-defaults") { resetToDefaults(); return; }
+      if (action === "discard") {
+        if (draft && baseline) {
+          draft = JSON.parse(JSON.stringify(baseline));
+          setStatus("", "");
+          renderApp();
+        }
+        return;
+      }
+      if (action === "save") { saveSettings(); return; }
+    });
+
+    document.addEventListener("input", function (ev) {
+      var el = ev.target;
+      if (!el || !draft) return;
+      if (el.hasAttribute && el.hasAttribute("data-model-field")) {
+        var pat = el.getAttribute("data-pattern");
+        var field = el.getAttribute("data-model-field");
+        if (!pat || !field || !draft.thresholdsByModel) return;
+        if (!draft.thresholdsByModel[pat] || typeof draft.thresholdsByModel[pat] !== "object") {
+          draft.thresholdsByModel[pat] = {};
+        }
+        var raw = el.value.trim();
+        if (raw === "") {
+          delete draft.thresholdsByModel[pat][field];
+        } else if (field === "trigger" || field === "resetBelow") {
+          draft.thresholdsByModel[pat][field] = raw;
+        } else {
+          var mnum = Number(raw);
+          draft.thresholdsByModel[pat][field] = isFinite(mnum) ? mnum : raw;
+        }
+        setStatus("", "");
+        updateFooter();
+        return;
+      }
+      if (el.hasAttribute && el.hasAttribute("data-bind")) {
+        var key = el.getAttribute("data-bind");
+        var kind = el.getAttribute("data-kind");
+        if (!key) return;
+        if (kind === "int" || kind === "float") {
+          var rawVal = el.value.trim();
+          if (rawVal === "") {
+            draft[key] = rawVal;
+          } else {
+            var num = Number(rawVal);
+            draft[key] = isFinite(num) ? num : rawVal;
+          }
+        } else {
+          draft[key] = el.value;
+        }
+        setStatus("", "");
+        if (key === "trigger" || key === "resetBelow") updateThresholdBadges();
+        updateFooter();
+      }
+    });
+
+    document.addEventListener("change", function (ev) {
+      var el = ev.target;
+      if (!el || !draft) return;
+      if (el.hasAttribute && el.hasAttribute("data-model-pattern-input")) {
+        var oldPat = el.getAttribute("data-old-pattern");
+        var newPat = el.value.trim();
+        if (!newPat || newPat === oldPat) {
+          el.value = oldPat;
+          return;
+        }
+        var tbm = draft.thresholdsByModel || {};
+        if (Object.prototype.hasOwnProperty.call(tbm, newPat)) {
+          setStatus(t("duplicateModel"), "err");
+          el.value = oldPat;
+          return;
+        }
+        var rebuilt = {};
+        Object.keys(tbm).forEach(function (k) {
+          if (k === oldPat) rebuilt[newPat] = tbm[k];
+          else rebuilt[k] = tbm[k];
+        });
+        draft.thresholdsByModel = rebuilt;
+        setStatus("", "");
+        renderApp();
+        return;
+      }
+      if (el.hasAttribute && el.hasAttribute("data-bind")) {
+        var key = el.getAttribute("data-bind");
+        if (key === "language" && typeof el.value === "string") {
+          draft.language = el.value;
+          setStatus("", "");
+          updateFooter();
+        }
+      }
+    });
+  }
+
+  function startHostBridge() {
+    if (bridgeStarted) return;
+    bridgeStarted = true;
+    if (window.parent === window) {
+      applyState(buildFallbackState());
+      return;
+    }
+    request("ui/initialize", {
+      protocolVersion: "2026-01-26",
+      appInfo: { name: "Auto-Compact Settings", version: "1.4.0" },
+      appCapabilities: {}
+    }, 5000).then(function (result) {
+      if (result && result.hostContext) applyHostContext(result.hostContext);
+      notifyHost("ui/notifications/initialized", {});
+      if (!gotToolResult) refreshSettings({ silent: true });
+    }).catch(function () {
+      if (!gotToolResult) {
+        callServerTool("get_settings", {}).then(function (res) {
+          var sc = extractToolResult(res);
+          if (sc && sc.effectiveConfig) {
+            gotToolResult = true;
+            applyState(sc);
+          }
+        }).catch(function () {
+          if (!state) applyState(buildFallbackState());
+        });
+      }
+    });
+    setTimeout(function () {
+      if (!state) applyState(buildFallbackState());
+    }, 4000);
+  }
+
+  window.addEventListener("message", function (event) {
+    if (window.parent && window.parent !== window && event.source !== window.parent) return;
+    var msg = event.data;
+    if (typeof msg === "string") {
+      try { msg = JSON.parse(msg); } catch (e) { return; }
+    }
+    if (!msg || typeof msg !== "object") return;
+    if (msg.id !== undefined && pending.has(msg.id) && (msg.result !== undefined || msg.error !== undefined)) {
+      var entry = pending.get(msg.id);
+      pending.delete(msg.id);
+      clearTimeout(entry.timer);
+      if (msg.error) entry.reject(new Error(msg.error.message || "RPC error"));
+      else entry.resolve(msg.result);
+      return;
+    }
+    if (msg.method === "ping") {
+      if (msg.id !== undefined) postToHost({ jsonrpc: "2.0", id: msg.id, result: {} });
+      return;
+    }
+    if (msg.method === "ui/notifications/host-context-changed") {
+      applyHostContext(msg.params);
+      return;
+    }
+    if (msg.method === "ui/notifications/tool-result") {
+      var sc = extractToolResult(msg.params);
+      if (sc && sc.effectiveConfig) {
+        gotToolResult = true;
+        applyState(sc);
+      }
+      return;
+    }
+    if (msg.result && msg.result.structuredContent && msg.result.structuredContent.effectiveConfig) {
+      gotToolResult = true;
+      applyState(msg.result.structuredContent);
+    }
+  });
+
+  function boot() {
+    resolveLang();
+    renderInitialChrome();
+    attachEvents();
+    if (typeof ResizeObserver !== "undefined") {
+      var ro = new ResizeObserver(function () { reportSize(); });
+      ro.observe(document.documentElement);
+      if (document.body) ro.observe(document.body);
+    } else {
+      window.addEventListener("resize", reportSize);
+    }
+    startHostBridge();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
+  }
+})();
+</script>
+</body>
+</html>

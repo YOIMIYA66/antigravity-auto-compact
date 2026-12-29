@@ -1,0 +1,803 @@
+#!/usr/bin/env python3
+"""Auto-Compact v1.4.0 visual settings panel MCP App server (stdlib only).
+
+Implements:
+- MCP 2025-03-26 stdio JSON-RPC (newline-delimited UTF-8)
+- MCP Apps SEP-1865 (`2026-01-26`) UI resource `ui://auto-compact/settings.html`
+- Antigravity UI entrypoints (`aux_pane` + `global`) on `open_settings`
+- App-only tools hidden from the model via `_meta.ui.visibility: ["app"]`
+
+Reuses config loading, threshold parsing, queue management, toast delivery and
+diagnostics from `scripts/auto_compact.py` without duplicating any core logic.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import auto_compact as ac  # noqa: E402
+
+SERVER_NAME = "auto-compact-settings"
+VERSION = "1.4.0"
+PROTOCOL_VERSION = "2025-03-26"
+UI_PROTOCOL_VERSION = "2026-01-26"
+APP_URI = "ui://auto-compact/settings.html"
+APP_MIME = "text/html;profile=mcp-app"
+
+_VALID_LANGUAGES = ("auto", "zh", "en")
+_MAX_BG_WAIT = 86400
+
+_BOOL_KEYS = frozenset({
+    "enabled",
+    "backgroundQueue",
+    "requireForeground",
+    "requireTitleMatch",
+    "strictDraftCheck",
+    "skipSubagents",
+    "notifyOnSkip",
+    "desktopToast",
+    "deduplicateWithCompactGuard",
+    "dryRun",
+})
+_INT_KEYS = frozenset({
+    "cooldownSeconds",
+    "softSkipRetrySeconds",
+    "minCallsSinceCompact",
+    "maxAutoCompactions",
+    "waitForFocusSeconds",
+    "backgroundWaitSeconds",
+})
+_FLOAT_KEYS = frozenset({
+    "settleDelaySeconds",
+    "focusPollSeconds",
+    "idleSeconds",
+})
+_THRESHOLD_KEYS = frozenset({"trigger", "resetBelow"})
+
+
+# ---------------------------------------------------------------------------
+# Validation helpers
+# ---------------------------------------------------------------------------
+
+def _is_number(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
+
+
+def _validate_bool(key: str, value: Any) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{key} must be a boolean")
+    return value
+
+
+def _validate_int(key: str, value: Any, max_value: Optional[int] = None) -> int:
+    if not _is_number(value):
+        raise ValueError(f"{key} must be a non-negative number")
+    num = float(value)
+    if num < 0:
+        raise ValueError(f"{key} must be non-negative")
+    if num != int(num):
+        raise ValueError(f"{key} must be an integer")
+    result = int(num)
+    if max_value is not None and result > max_value:
+        raise ValueError(f"{key} must be <= {max_value}")
+    return result
+
+
+def _validate_float(key: str, value: Any) -> float:
+    if not _is_number(value):
+        raise ValueError(f"{key} must be a non-negative number")
+    num = float(value)
+    if num < 0:
+        raise ValueError(f"{key} must be non-negative")
+    return num
+
+
+def _validate_threshold(key: str, value: Any) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"{key} must be a percentage, token count, or 'off'")
+    if _is_number(value):
+        num = float(value)
+        if num <= 0:
+            raise ValueError(f"{key} must be positive or 'off'")
+        return int(num) if num == int(num) else num
+    if isinstance(value, str):
+        text = value.strip()
+        low = text.lower()
+        if low in ("off", "none", "null", "false"):
+            return "off"
+        match = ac._THRESH_RE.match(text)
+        if not match or float(match.group(1)) <= 0:
+            raise ValueError(f"{key} must look like '55%', '280k', '512000', or 'off'")
+        return text
+    raise ValueError(f"{key} must be a percentage, token count, or 'off'")
+
+
+def _validate_model_overrides(value: Any) -> Dict[str, Dict[str, Any]]:
+    if not isinstance(value, dict):
+        raise ValueError("thresholdsByModel must be an object")
+    cleaned: Dict[str, Dict[str, Any]] = {}
+    for pattern, override in value.items():
+        if not isinstance(pattern, str) or not pattern.strip():
+            raise ValueError("thresholdsByModel keys must be non-empty model patterns")
+        if not isinstance(override, dict):
+            raise ValueError(f"thresholdsByModel['{pattern}'] must be an object")
+        clean_override: Dict[str, Any] = {}
+        for raw_key, raw_val in override.items():
+            key = ac._LEGACY_KEY_MAP.get(str(raw_key), str(raw_key))
+            if key not in ac._MODEL_OVERRIDE_KEYS:
+                raise ValueError(
+                    f"thresholdsByModel['{pattern}'] has unknown key '{raw_key}'. "
+                    f"Allowed: {', '.join(ac._MODEL_OVERRIDE_KEYS)}"
+                )
+            field_name = f"thresholdsByModel.{pattern}.{key}"
+            if key in _THRESHOLD_KEYS:
+                clean_override[key] = _validate_threshold(field_name, raw_val)
+            elif key == "backgroundWaitSeconds":
+                clean_override[key] = _validate_int(field_name, raw_val, max_value=_MAX_BG_WAIT)
+            else:
+                clean_override[key] = _validate_int(field_name, raw_val)
+        cleaned[pattern.strip()] = clean_override
+    return cleaned
+
+
+def _validate_config_value(key: str, value: Any) -> Any:
+    if key in _BOOL_KEYS:
+        return _validate_bool(key, value)
+    if key in _INT_KEYS:
+        max_value = _MAX_BG_WAIT if key == "backgroundWaitSeconds" else None
+        return _validate_int(key, value, max_value=max_value)
+    if key in _FLOAT_KEYS:
+        return _validate_float(key, value)
+    if key in _THRESHOLD_KEYS:
+        return _validate_threshold(key, value)
+    if key == "noticeStyle":
+        if not isinstance(value, str) or value.strip().lower() not in ac._VALID_NOTICE_STYLES:
+            raise ValueError(f"noticeStyle must be one of: {', '.join(ac._VALID_NOTICE_STYLES)}")
+        return value.strip().lower()
+    if key == "language":
+        if not isinstance(value, str) or value.strip().lower() not in _VALID_LANGUAGES:
+            raise ValueError("language must be one of: auto, zh, en")
+        return value.strip().lower()
+    if key == "commandText":
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("commandText must be a non-empty string")
+        return value
+    if key == "thresholdsByModel":
+        return _validate_model_overrides(value)
+    raise ValueError(f"Unknown config key '{key}'")
+
+
+def _validate_updates(updates: Any) -> Dict[str, Any]:
+    if not isinstance(updates, dict):
+        raise ValueError("updates must be an object")
+    cleaned: Dict[str, Any] = {}
+    for raw_key, raw_val in updates.items():
+        key = ac._LEGACY_KEY_MAP.get(str(raw_key), str(raw_key))
+        if key not in ac.DEFAULT_CONFIG:
+            raise ValueError(
+                f"Unknown config key '{raw_key}'. Valid keys: {', '.join(ac.DEFAULT_CONFIG.keys())}"
+            )
+        cleaned[key] = _validate_config_value(key, raw_val)
+    return cleaned
+
+
+def _validate_remove_keys(remove_keys: Any) -> List[str]:
+    if remove_keys is None:
+        return []
+    if not isinstance(remove_keys, list):
+        raise ValueError("removeKeys must be an array of config keys")
+    cleaned: List[str] = []
+    for raw_key in remove_keys:
+        if not isinstance(raw_key, str):
+            raise ValueError("removeKeys entries must be strings")
+        key = ac._LEGACY_KEY_MAP.get(raw_key.strip(), raw_key.strip())
+        if key not in ac.DEFAULT_CONFIG:
+            raise ValueError(f"Unknown config key in removeKeys: '{raw_key}'")
+        if key not in cleaned:
+            cleaned.append(key)
+    return cleaned
+
+
+# ---------------------------------------------------------------------------
+# Config file + state snapshot
+# ---------------------------------------------------------------------------
+
+def _read_user_config(ufile: Path) -> Dict[str, Any]:
+    if not ufile.is_file():
+        return {}
+    try:
+        data = json.loads(ufile.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _workspace_from_args(args: Dict[str, Any]) -> Optional[Path]:
+    cwd = args.get("cwd")
+    if isinstance(cwd, str) and cwd.strip():
+        return Path(cwd.strip())
+    return None
+
+
+def build_state_snapshot(cwd: Optional[Any] = None) -> Dict[str, Any]:
+    plugin_root = SCRIPT_DIR.parent
+    workspace_dir: Optional[Path] = None
+    if isinstance(cwd, Path):
+        workspace_dir = cwd
+    elif isinstance(cwd, str) and cwd.strip():
+        workspace_dir = Path(cwd.strip())
+
+    ufile = ac.user_config_path()
+    cfg, sources = ac._load_config_with_sources(
+        plugin_root=plugin_root,
+        workspace_dir=workspace_dir,
+        user_cfg_file=ufile,
+    )
+    user_config = _read_user_config(ufile)
+
+    resolved_512k: Dict[str, Dict[str, Any]] = {}
+    for key in ("trigger", "resetBelow"):
+        raw = cfg.get(key)
+        tokens = ac.parse_threshold(raw, 512_000)
+        resolved_512k[key] = {
+            "raw": raw,
+            "tokens": tokens,
+            "label": ac.format_threshold_label(raw, tokens, 512_000),
+            "pct": int(round((tokens / 512_000) * 100.0)) if tokens else None,
+        }
+
+    doctor = ac.run_doctor(
+        workspace_dir=workspace_dir,
+        plugin_root=plugin_root,
+        user_cfg_file=ufile,
+        live_probe=True,
+    )
+    if "liveProbe" not in doctor:
+        doctor["liveProbe"] = doctor.get("liveDesktopProbe")
+
+    try:
+        queue_path = ac.queue_file_path(Path.home() / ".gemini" / "antigravity")
+        raw_queue = ac.load_queue(queue_path)
+        bg_status = doctor.get("backgroundQueueStatus") or {}
+        queued_items = bg_status.get("queuedConversations") or []
+        raw_items = [
+            (str(qcid), entry)
+            for qcid, entry in raw_queue.items()
+            if isinstance(entry, dict)
+        ]
+        used_qcids = set()
+        for item in queued_items:
+            prefix = str(item.get("cidPrefix", ""))
+            if not prefix:
+                continue
+            item_title = item.get("title")
+            item_enqueued = item.get("enqueuedAt")
+            best_qcid = None
+            for qcid, entry in raw_items:
+                if qcid in used_qcids or qcid[:12] != prefix:
+                    continue
+                if entry.get("enqueuedAt") == item_enqueued and entry.get("title") == item_title:
+                    best_qcid = qcid
+                    break
+                if best_qcid is None:
+                    best_qcid = qcid
+            if best_qcid is not None:
+                used_qcids.add(best_qcid)
+                item["conversationId"] = best_qcid
+    except Exception:
+        pass
+
+    preview_info = {
+        "totalInput": 282_000,
+        "ctxCap": 512_000,
+        "pct": 55.1,
+        "compactionCount": 1,
+        "skipReason": "not_foreground",
+    }
+    notice_previews: Dict[str, Dict[str, str]] = {"zh": {}, "en": {}}
+    for lang in ("zh", "en"):
+        for style in ac._VALID_NOTICE_STYLES:
+            notice_previews[lang][style] = ac._build_pre_notice(
+                "skip", preview_info, lang, style=style
+            )
+
+    return {
+        "version": VERSION,
+        "cwd": str(workspace_dir) if workspace_dir is not None else None,
+        "effectiveConfig": cfg,
+        "defaults": dict(ac.DEFAULT_CONFIG),
+        "userConfig": user_config,
+        "userConfigPath": str(ufile),
+        "sources": sources,
+        "envOverrides": list(sources.get("envOverrides") or []),
+        "resolvedAt512k": resolved_512k,
+        "validNoticeStyles": list(ac._VALID_NOTICE_STYLES),
+        "modelOverrideKeys": list(ac._MODEL_OVERRIDE_KEYS),
+        "doctor": doctor,
+        "noticePreviews": notice_previews,
+    }
+
+
+def _snapshot_summary(snap: Dict[str, Any]) -> str:
+    cfg = snap.get("effectiveConfig", {})
+    resolved = snap.get("resolvedAt512k", {})
+    trigger_label = resolved.get("trigger", {}).get("label", cfg.get("trigger"))
+    reset_label = resolved.get("resetBelow", {}).get("label", cfg.get("resetBelow"))
+    return (
+        f"Auto-Compact v{snap.get('version', VERSION)} settings: "
+        f"enabled={cfg.get('enabled')}, dryRun={cfg.get('dryRun')}, "
+        f"trigger={trigger_label}, resetBelow={reset_label}, "
+        f"noticeStyle={cfg.get('noticeStyle')}, desktopToast={cfg.get('desktopToast')}, "
+        f"backgroundQueue={cfg.get('backgroundQueue')} "
+        f"(wait={cfg.get('backgroundWaitSeconds')}s)."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Tool definitions
+# ---------------------------------------------------------------------------
+
+APP_ONLY_META = {"ui": {"visibility": ["app"]}}
+
+
+def _tool_def(
+    name: str,
+    title: str,
+    description: str,
+    input_schema: Dict[str, Any],
+    meta: Dict[str, Any],
+) -> Dict[str, Any]:
+    return {
+        "name": name,
+        "title": title,
+        "description": description,
+        "inputSchema": input_schema,
+        "_meta": meta,
+    }
+
+
+_CWD_PROP = {
+    "type": "string",
+    "description": "Optional workspace directory path for reading workspace-level overrides.",
+}
+
+OPEN_SETTINGS_TOOL = _tool_def(
+    "open_settings",
+    "Auto-Compact Settings",
+    "Open the Auto-Compact v1.4.0 visual settings panel (master switch, live notice style preview, desktop toast test, background queue, thresholds, 5 safety gates, per-model overrides, and --doctor diagnostics).",
+    {
+        "type": "object",
+        "properties": {"cwd": _CWD_PROP},
+        "additionalProperties": False,
+    },
+    {
+        "ui": {"resourceUri": APP_URI},
+        "com.google.antigravity/ui": {
+            "entrypoints": [
+                {
+                    "type": "aux_pane",
+                    "title": "Auto-Compact Settings",
+                    "tabKey": "resourceUri",
+                },
+                {"type": "global", "title": "Auto-Compact Settings"},
+            ]
+        },
+    },
+)
+
+GET_SETTINGS_TOOL = _tool_def(
+    "get_settings",
+    "Get Auto-Compact Settings",
+    "Return a fresh full Auto-Compact state snapshot (effective config, defaults, user config, sources, resolved thresholds, doctor diagnostics, and notice previews).",
+    {
+        "type": "object",
+        "properties": {"cwd": _CWD_PROP},
+        "additionalProperties": False,
+    },
+    APP_ONLY_META,
+)
+
+SAVE_SETTINGS_TOOL = _tool_def(
+    "save_settings",
+    "Save Auto-Compact Settings",
+    "Validate and atomically persist updated Auto-Compact keys into the user config file.",
+    {
+        "type": "object",
+        "properties": {
+            "updates": {
+                "type": "object",
+                "description": "Top-level config keys from DEFAULT_CONFIG to persist.",
+            },
+            "thresholdsByModel": {
+                "type": "object",
+                "description": "Complete per-model override map (model pattern -> override keys).",
+            },
+            "removeKeys": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Top-level keys to remove from the user config file.",
+            },
+            "cwd": _CWD_PROP,
+        },
+        "additionalProperties": False,
+    },
+    APP_ONLY_META,
+)
+
+RESET_SETTINGS_TOOL = _tool_def(
+    "reset_settings",
+    "Reset Auto-Compact Settings",
+    "Delete the user persistent config file so Auto-Compact returns to bundled defaults.",
+    {
+        "type": "object",
+        "properties": {"cwd": _CWD_PROP},
+        "additionalProperties": False,
+    },
+    APP_ONLY_META,
+)
+
+TEST_TOAST_TOOL = _tool_def(
+    "test_toast",
+    "Send Auto-Compact Test Toast",
+    "Send a live preview desktop toast respecting the configured language (zh or en).",
+    {
+        "type": "object",
+        "properties": {
+            "language": {
+                "type": "string",
+                "enum": list(_VALID_LANGUAGES),
+                "description": "Optional language override for the preview toast.",
+            },
+            "cwd": _CWD_PROP,
+        },
+        "additionalProperties": False,
+    },
+    APP_ONLY_META,
+)
+
+MANAGE_QUEUE_TOOL = _tool_def(
+    "manage_queue",
+    "Manage Auto-Compact Queue",
+    "Manage the persistent background queue: remove one conversation or clear all queued conversations.",
+    {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["remove", "clear"]},
+            "conversationId": {"type": "string"},
+            "cwd": _CWD_PROP,
+        },
+        "required": ["action"],
+        "additionalProperties": False,
+    },
+    APP_ONLY_META,
+)
+
+TOOLS = [
+    OPEN_SETTINGS_TOOL,
+    GET_SETTINGS_TOOL,
+    SAVE_SETTINGS_TOOL,
+    RESET_SETTINGS_TOOL,
+    TEST_TOAST_TOOL,
+    MANAGE_QUEUE_TOOL,
+]
+
+RESOURCE_DEF = {
+    "uri": APP_URI,
+    "name": "Auto-Compact Settings UI",
+    "description": "Interactive visual settings panel for Auto-Compact v1.4.0.",
+    "mimeType": APP_MIME,
+    "_meta": {"ui": {"prefersBorder": False}},
+}
+
+
+# ---------------------------------------------------------------------------
+# Tool handlers
+# ---------------------------------------------------------------------------
+
+def _tool_result(text: str, structured: Dict[str, Any], is_error: bool = False) -> Dict[str, Any]:
+    result: Dict[str, Any] = {
+        "content": [{"type": "text", "text": text}],
+        "structuredContent": structured,
+    }
+    if is_error:
+        result["isError"] = True
+    return result
+
+
+def _tool_error(message: str) -> Dict[str, Any]:
+    return _tool_result(f"Error: {message}", {"ok": False, "error": message}, is_error=True)
+
+
+def _handle_save_settings(args: Dict[str, Any]) -> Dict[str, Any]:
+    workspace_dir = _workspace_from_args(args)
+    updates = _validate_updates(args.get("updates", {}))
+    if args.get("thresholdsByModel") is not None:
+        updates["thresholdsByModel"] = _validate_model_overrides(args["thresholdsByModel"])
+    remove_keys = _validate_remove_keys(args.get("removeKeys"))
+
+    ufile = ac.user_config_path()
+    existing = _read_user_config(ufile)
+    for key in remove_keys:
+        existing.pop(key, None)
+    for key, value in updates.items():
+        existing[key] = value
+    ac._atomic_write_json(ufile, existing)
+
+    updated_keys = list(updates.keys())
+    snapshot = build_state_snapshot(workspace_dir)
+    text = (
+        f"Saved Auto-Compact settings: {len(updated_keys)} updated "
+        f"({', '.join(updated_keys) if updated_keys else 'none'}), "
+        f"{len(remove_keys)} removed "
+        f"({', '.join(remove_keys) if remove_keys else 'none'})."
+    )
+    return _tool_result(
+        text,
+        {
+            "ok": True,
+            "updatedKeys": updated_keys,
+            "removedKeys": remove_keys,
+            "state": snapshot,
+        },
+    )
+
+
+def _handle_reset_settings(args: Dict[str, Any]) -> Dict[str, Any]:
+    workspace_dir = _workspace_from_args(args)
+    ufile = ac.user_config_path()
+    existed = ufile.is_file()
+    if existed:
+        ufile.unlink()
+    snapshot = build_state_snapshot(workspace_dir)
+    return _tool_result(
+        "Reset Auto-Compact user settings to bundled defaults."
+        if existed
+        else "No user settings file existed; already at bundled defaults.",
+        {
+            "ok": True,
+            "removedUserConfig": existed,
+            "state": snapshot,
+        },
+    )
+
+
+def _resolve_toast_language(cfg: Dict[str, Any], args: Dict[str, Any]) -> str:
+    raw = args.get("language")
+    if raw is None:
+        raw = cfg.get("language", "auto")
+    lang_cfg = str(raw).strip().lower()
+    if lang_cfg in ("auto", "zh", "en"):
+        if lang_cfg == "zh":
+            return "zh"
+        if lang_cfg == "en":
+            return "en"
+    elif lang_cfg not in _VALID_LANGUAGES:
+        raise ValueError("language must be one of: auto, zh, en")
+    locale_hint = " ".join(
+        filter(
+            None,
+            [
+                os.environ.get("LC_ALL", ""),
+                os.environ.get("LC_MESSAGES", ""),
+                os.environ.get("LANG", ""),
+                os.environ.get("LANGUAGE", ""),
+            ],
+        )
+    ).lower()
+    return "zh" if "zh" in locale_hint else "en"
+
+
+def _handle_test_toast(args: Dict[str, Any]) -> Dict[str, Any]:
+    workspace_dir = _workspace_from_args(args)
+    cfg = ac.load_config(workspace_dir=workspace_dir)
+    lang = _resolve_toast_language(cfg, args)
+    trigger_label = ac.format_threshold_label(
+        cfg.get("trigger"), ac.parse_threshold(cfg.get("trigger"), 512_000), 512_000
+    )
+    if lang == "zh":
+        title = "Auto-Compact · 测试通知"
+        body = f"桌面通知工作正常 · 触发阈值 {trigger_label}"
+    else:
+        title = "Auto-Compact · Test Toast"
+        body = f"Desktop notifications are working · trigger {trigger_label}"
+    sent = bool(ac.send_desktop_toast(title, body))
+    return _tool_result(
+        f"Desktop toast {'sent' if sent else 'not sent'} ({lang}): {title} — {body}",
+        {"ok": True, "sent": sent, "title": title, "body": body, "language": lang},
+    )
+
+
+def _handle_manage_queue(args: Dict[str, Any]) -> Dict[str, Any]:
+    workspace_dir = _workspace_from_args(args)
+    action = args.get("action")
+    qpath = ac.queue_file_path(Path.home() / ".gemini" / "antigravity")
+    if action == "remove":
+        cid = args.get("conversationId")
+        if not isinstance(cid, str) or not cid.strip():
+            raise ValueError("conversationId is required for action 'remove'")
+        removed = 1 if ac.remove_from_queue(qpath, cid.strip()) else 0
+    elif action == "clear":
+        queue = ac.load_queue(qpath)
+        removed = len(queue)
+        if removed:
+            ac.save_queue(qpath, {})
+    else:
+        raise ValueError("action must be 'remove' or 'clear'")
+
+    snapshot = build_state_snapshot(workspace_dir)
+    return _tool_result(
+        f"Background queue {action}: removed {removed} conversation(s).",
+        {"ok": True, "removedCount": removed, "state": snapshot},
+    )
+
+
+def _dispatch_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        if name == "open_settings":
+            snap = build_state_snapshot(_workspace_from_args(args))
+            return _tool_result(_snapshot_summary(snap), snap)
+        if name == "get_settings":
+            snap = build_state_snapshot(_workspace_from_args(args))
+            return _tool_result(_snapshot_summary(snap), snap)
+        if name == "save_settings":
+            return _handle_save_settings(args)
+        if name == "reset_settings":
+            return _handle_reset_settings(args)
+        if name == "test_toast":
+            return _handle_test_toast(args)
+        if name == "manage_queue":
+            return _handle_manage_queue(args)
+        return _tool_error(f"Unknown tool: {name}")
+    except ValueError as exc:
+        return _tool_error(str(exc))
+
+
+# ---------------------------------------------------------------------------
+# UI resource loading + JSON-RPC dispatch
+# ---------------------------------------------------------------------------
+
+def _load_ui_html() -> str:
+    candidates: List[Path] = []
+    env_html = os.environ.get("AUTO_COMPACT_UI_HTML")
+    if env_html and env_html.strip():
+        candidates.append(Path(env_html.strip()))
+    candidates.append(SCRIPT_DIR.parent / "assets" / "settings-ui.html")
+    for path in candidates:
+        try:
+            if path.is_file():
+                return path.read_text(encoding="utf-8")
+        except Exception:
+            continue
+    return (
+        "<!doctype html><html><body>"
+        "<p>Auto-Compact Settings UI asset not found.</p>"
+        "</body></html>"
+    )
+
+
+def _ok_response(req_id: Any, result: Dict[str, Any]) -> Dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+
+def _error_response(req_id: Any, code: int, message: str) -> Dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
+
+
+def handle_request(msg: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(msg, dict):
+        return _error_response(None, -32600, "Invalid Request")
+    if "id" not in msg or msg.get("id") is None:
+        return None
+    req_id = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params")
+    if params is None:
+        params = {}
+    if not isinstance(method, str):
+        return _error_response(req_id, -32600, "Invalid Request: missing method")
+
+    try:
+        if method == "initialize":
+            pv = params.get("protocolVersion") if isinstance(params, dict) else None
+            if not isinstance(pv, str) or not pv.strip():
+                pv = PROTOCOL_VERSION
+            return _ok_response(
+                req_id,
+                {
+                    "protocolVersion": pv,
+                    "capabilities": {"tools": {}, "resources": {}},
+                    "serverInfo": {"name": SERVER_NAME, "version": VERSION},
+                },
+            )
+        if method == "ping":
+            return _ok_response(req_id, {})
+        if method == "tools/list":
+            return _ok_response(req_id, {"tools": TOOLS})
+        if method == "tools/call":
+            if not isinstance(params, dict):
+                return _error_response(req_id, -32602, "Invalid params")
+            name = params.get("name")
+            args = params.get("arguments")
+            if args is None:
+                args = {}
+            if not isinstance(args, dict):
+                return _error_response(req_id, -32602, "arguments must be an object")
+            known = {tool["name"] for tool in TOOLS}
+            if name not in known:
+                return _error_response(req_id, -32602, f"Unknown tool: {name}")
+            return _ok_response(req_id, _dispatch_tool(str(name), args))
+        if method == "resources/list":
+            return _ok_response(req_id, {"resources": [RESOURCE_DEF]})
+        if method == "resources/templates/list":
+            return _ok_response(req_id, {"resourceTemplates": []})
+        if method == "resources/read":
+            if not isinstance(params, dict):
+                return _error_response(req_id, -32602, "Invalid params")
+            uri = params.get("uri")
+            if uri != APP_URI:
+                return _error_response(req_id, -32002, f"Unknown resource: {uri}")
+            return _ok_response(
+                req_id,
+                {
+                    "contents": [
+                        {
+                            "uri": APP_URI,
+                            "mimeType": APP_MIME,
+                            "text": _load_ui_html(),
+                            "_meta": {"ui": {"prefersBorder": False}},
+                        }
+                    ]
+                },
+            )
+        return _error_response(req_id, -32601, f"Method not found: {method}")
+    except Exception as exc:
+        return _error_response(req_id, -32603, f"Internal error: {exc}")
+
+
+def _write_response(stdout: Any, response: Dict[str, Any]) -> None:
+    payload = (json.dumps(response, ensure_ascii=False) + "\n").encode("utf-8")
+    stdout.write(payload)
+    stdout.flush()
+
+
+def main() -> int:
+    stdin = sys.stdin.buffer
+    stdout = sys.stdout.buffer
+    for raw_line in stdin:
+        line = raw_line.decode("utf-8", errors="replace").strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except Exception as exc:
+            _write_response(stdout, _error_response(None, -32700, f"Parse error: {exc}"))
+            continue
+        try:
+            response = handle_request(msg)
+        except Exception as exc:
+            sys.stderr.write(f"[settings_mcp] internal error: {exc}\n")
+            sys.stderr.flush()
+            req_id = msg.get("id") if isinstance(msg, dict) else None
+            response = _error_response(req_id, -32603, f"Internal error: {exc}")
+        if response is not None:
+            _write_response(stdout, response)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

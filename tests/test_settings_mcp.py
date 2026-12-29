@@ -1,0 +1,596 @@
+"""Unit tests for Auto-Compact v1.4.0 visual settings panel (MCP App)."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import auto_compact as ac  # noqa: E402
+import settings_mcp as sm  # noqa: E402
+
+
+def _call(method: str, params=None, req_id=1):
+    msg = {"jsonrpc": "2.0", "id": req_id, "method": method}
+    if params is not None:
+        msg["params"] = params
+    return sm.handle_request(msg)
+
+
+def _tool(name: str, args=None, req_id=1):
+    resp = _call("tools/call", {"name": name, "arguments": args or {}}, req_id=req_id)
+    assert "result" in resp, resp
+    return resp["result"]
+
+
+class SettingsMcpTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self._old_env = dict(os.environ)
+        for key in list(os.environ.keys()):
+            if key.startswith("AUTO_COMPACT_") or key in ("PLUGIN_ROOT", "PLUGIN_DATA"):
+                del os.environ[key]
+        self.user_cfg = self.tmp / "user-config.json"
+        self.queue_file = self.tmp / "queue.json"
+        os.environ["AUTO_COMPACT_CONFIG"] = str(self.user_cfg)
+        os.environ["AUTO_COMPACT_QUEUE_PATH"] = str(self.queue_file)
+        probe = mock.patch.object(
+            ac,
+            "probe_live_desktop",
+            return_value={"supported": False, "reason": "unit-test"},
+        )
+        probe.start()
+        self.addCleanup(probe.stop)
+
+    def tearDown(self) -> None:
+        os.environ.clear()
+        os.environ.update(self._old_env)
+        self._tmp.cleanup()
+
+    # ------------------------------------------------------------------
+    # Protocol basics
+    # ------------------------------------------------------------------
+
+    def test_initialize_ping_and_notifications(self) -> None:
+        resp = _call("initialize", {"protocolVersion": "2025-06-18"})
+        self.assertEqual(resp["result"]["protocolVersion"], "2025-06-18")
+        self.assertEqual(
+            resp["result"]["serverInfo"],
+            {"name": "auto-compact-settings", "version": "1.4.0"},
+        )
+        self.assertEqual(resp["result"]["capabilities"], {"tools": {}, "resources": {}})
+
+        default_resp = _call("initialize", {})
+        self.assertEqual(default_resp["result"]["protocolVersion"], "2025-03-26")
+
+        self.assertEqual(_call("ping")["result"], {})
+
+        self.assertIsNone(sm.handle_request({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        self.assertIsNone(sm.handle_request({"jsonrpc": "2.0", "method": "notifications/anything"}))
+        self.assertEqual(_call("unknown/method")["error"]["code"], -32601)
+
+    def test_tools_list_metadata(self) -> None:
+        tools = _call("tools/list")["result"]["tools"]
+        by_name = {t["name"]: t for t in tools}
+        self.assertEqual(
+            list(by_name.keys()),
+            [
+                "open_settings",
+                "get_settings",
+                "save_settings",
+                "reset_settings",
+                "test_toast",
+                "manage_queue",
+            ],
+        )
+        open_tool = by_name["open_settings"]
+        self.assertEqual(open_tool["title"], "Auto-Compact Settings")
+        self.assertEqual(
+            open_tool["inputSchema"],
+            {
+                "type": "object",
+                "properties": {
+                    "cwd": {
+                        "type": "string",
+                        "description": "Optional workspace directory path for reading workspace-level overrides.",
+                    }
+                },
+                "additionalProperties": False,
+            },
+        )
+        meta = open_tool["_meta"]
+        self.assertEqual(meta["ui"]["resourceUri"], sm.APP_URI)
+        entrypoints = meta["com.google.antigravity/ui"]["entrypoints"]
+        self.assertEqual([e["type"] for e in entrypoints], ["aux_pane", "global"])
+        self.assertEqual(entrypoints[0]["tabKey"], "resourceUri")
+        self.assertEqual(entrypoints[0]["title"], "Auto-Compact Settings")
+        self.assertEqual(entrypoints[1]["title"], "Auto-Compact Settings")
+
+        for name in ("get_settings", "save_settings", "reset_settings", "test_toast", "manage_queue"):
+            self.assertEqual(by_name[name]["_meta"], {"ui": {"visibility": ["app"]}}, name)
+
+        unknown = _call("tools/call", {"name": "not_a_tool", "arguments": {}})
+        self.assertEqual(unknown["error"]["code"], -32602)
+
+    def test_resources_list_templates_and_read(self) -> None:
+        resources = _call("resources/list")["result"]["resources"]
+        self.assertEqual(len(resources), 1)
+        res_def = resources[0]
+        self.assertEqual(res_def["uri"], sm.APP_URI)
+        self.assertEqual(res_def["mimeType"], "text/html;profile=mcp-app")
+        self.assertEqual(res_def["_meta"], {"ui": {"prefersBorder": False}})
+
+        templates = _call("resources/templates/list")["result"]
+        self.assertEqual(templates, {"resourceTemplates": []})
+
+        read_resp = _call("resources/read", {"uri": sm.APP_URI})["result"]
+        contents = read_resp["contents"]
+        self.assertEqual(len(contents), 1)
+        self.assertEqual(contents[0]["uri"], sm.APP_URI)
+        self.assertEqual(contents[0]["mimeType"], "text/html;profile=mcp-app")
+        self.assertEqual(contents[0]["_meta"], {"ui": {"prefersBorder": False}})
+        self.assertIn("ui/initialize", contents[0]["text"])
+
+        unknown = _call("resources/read", {"uri": "ui://auto-compact/missing.html"})
+        self.assertEqual(unknown["error"]["code"], -32002)
+
+        custom_html = self.tmp / "custom-ui.html"
+        custom_html.write_text("<!doctype html><p>custom-ui-sentinel</p>", encoding="utf-8")
+        os.environ["AUTO_COMPACT_UI_HTML"] = str(custom_html)
+        try:
+            custom = _call("resources/read", {"uri": sm.APP_URI})["result"]["contents"][0]["text"]
+            self.assertIn("custom-ui-sentinel", custom)
+        finally:
+            os.environ.pop("AUTO_COMPACT_UI_HTML", None)
+
+    # ------------------------------------------------------------------
+    # Snapshot + persistent config tools
+    # ------------------------------------------------------------------
+
+    def test_open_and_get_settings_snapshot(self) -> None:
+        for tool_name in ("open_settings", "get_settings"):
+            res = _tool(tool_name, {})
+            self.assertFalse(res.get("isError", False))
+            self.assertEqual(res["content"][0]["type"], "text")
+            self.assertTrue(res["content"][0]["text"].strip())
+            snap = res["structuredContent"]
+            self.assertEqual(snap["version"], "1.4.0")
+            self.assertEqual(snap["effectiveConfig"]["trigger"], "55%")
+            self.assertEqual(snap["defaults"]["trigger"], "55%")
+            self.assertEqual(snap["defaults"]["noticeStyle"], "card")
+            self.assertEqual(snap["userConfig"], {})
+            self.assertEqual(snap["userConfigPath"], str(self.user_cfg))
+            self.assertEqual(snap["envOverrides"], [])
+            self.assertEqual(snap["sources"]["envOverrides"], [])
+            self.assertEqual(snap["resolvedAt512k"]["trigger"]["tokens"], 281_600)
+            self.assertEqual(snap["resolvedAt512k"]["resetBelow"]["tokens"], 128_000)
+            self.assertIn("55%", snap["resolvedAt512k"]["trigger"]["label"])
+            self.assertEqual(snap["validNoticeStyles"], ["card", "compact", "detailed", "off"])
+            self.assertEqual(
+                snap["modelOverrideKeys"],
+                [
+                    "trigger",
+                    "resetBelow",
+                    "cooldownSeconds",
+                    "minCallsSinceCompact",
+                    "maxAutoCompactions",
+                    "waitForFocusSeconds",
+                    "backgroundWaitSeconds",
+                ],
+            )
+            doctor = snap["doctor"]
+            for key in (
+                "backgroundQueueStatus",
+                "siblingCompactGuardDetected",
+                "recentConversations",
+                "liveProbe",
+                "configSources",
+            ):
+                self.assertIn(key, doctor)
+            self.assertIn("watcherActive", doctor["backgroundQueueStatus"])
+            self.assertIn("queuedConversations", doctor["backgroundQueueStatus"])
+            previews = snap["noticePreviews"]
+            for lang in ("zh", "en"):
+                for style in ("card", "compact", "detailed", "off"):
+                    self.assertIn(style, previews[lang])
+            self.assertEqual(previews["en"]["off"], "")
+            self.assertEqual(previews["zh"]["off"], "")
+            self.assertIn("[!NOTE]", previews["en"]["card"])
+            self.assertIn("安全闸门", previews["zh"]["card"])
+            self.assertIn("Safety Gate Held", previews["en"]["card"])
+            self.assertTrue(previews["en"]["detailed"].startswith("**[Auto-Compact]"))
+            self.assertTrue(previews["zh"]["compact"].startswith("> "))
+
+    def test_snapshot_respects_workspace_override_and_env_overrides(self) -> None:
+        ws = self.tmp / "workspace"
+        agents = ws / ".agents"
+        agents.mkdir(parents=True)
+        (agents / "auto-compact.json").write_text(
+            json.dumps({"trigger": "60%", "noticeStyle": "compact"}), encoding="utf-8"
+        )
+        snap = _tool("get_settings", {"cwd": str(ws)})["structuredContent"]
+        self.assertEqual(snap["effectiveConfig"]["trigger"], "60%")
+        self.assertEqual(snap["effectiveConfig"]["noticeStyle"], "compact")
+        self.assertEqual(snap["resolvedAt512k"]["trigger"]["tokens"], 307_200)
+        self.assertTrue(snap["sources"]["workspace"]["loaded"])
+        self.assertEqual(snap["sources"]["workspace"]["path"], str(agents / "auto-compact.json"))
+
+        os.environ["AUTO_COMPACT_TRIGGER"] = "50%"
+        try:
+            env_snap = _tool("get_settings", {"cwd": str(ws)})["structuredContent"]
+            self.assertEqual(env_snap["effectiveConfig"]["trigger"], "50%")
+            self.assertIn("AUTO_COMPACT_TRIGGER", env_snap["envOverrides"])
+            self.assertIn("AUTO_COMPACT_TRIGGER", env_snap["sources"]["envOverrides"])
+        finally:
+            os.environ.pop("AUTO_COMPACT_TRIGGER", None)
+
+    def test_save_settings_atomic_persistence_and_thresholds_by_model(self) -> None:
+        res = _tool(
+            "save_settings",
+            {
+                "updates": {
+                    "enabled": False,
+                    "dryRun": True,
+                    "noticeStyle": "detailed",
+                    "desktopToast": True,
+                    "language": "zh",
+                    "trigger": "50%",
+                    "resetBelow": "off",
+                    "cooldownSeconds": 600,
+                    "settleDelaySeconds": 2.0,
+                    "commandText": "/compact now ",
+                },
+                "thresholdsByModel": {
+                    "claude": {
+                        "trigger": "50%",
+                        "resetBelow": "20%",
+                        "cooldownSeconds": 600,
+                        "minCallsSinceCompact": 8,
+                        "maxAutoCompactions": 3,
+                        "waitForFocusSeconds": 120,
+                        "backgroundWaitSeconds": 900,
+                    }
+                },
+            },
+        )
+        self.assertFalse(res.get("isError", False))
+        sc = res["structuredContent"]
+        self.assertTrue(sc["ok"])
+        self.assertIn("trigger", sc["updatedKeys"])
+        self.assertIn("thresholdsByModel", sc["updatedKeys"])
+        snap = sc["state"]
+        self.assertFalse(snap["effectiveConfig"]["enabled"])
+        self.assertTrue(snap["effectiveConfig"]["dryRun"])
+        self.assertEqual(snap["effectiveConfig"]["noticeStyle"], "detailed")
+        self.assertTrue(snap["effectiveConfig"]["desktopToast"])
+        self.assertEqual(snap["effectiveConfig"]["language"], "zh")
+        self.assertEqual(snap["effectiveConfig"]["trigger"], "50%")
+        self.assertEqual(snap["effectiveConfig"]["resetBelow"], "off")
+        self.assertEqual(snap["effectiveConfig"]["cooldownSeconds"], 600)
+        self.assertEqual(snap["effectiveConfig"]["settleDelaySeconds"], 2.0)
+        self.assertEqual(snap["effectiveConfig"]["commandText"], "/compact now ")
+        self.assertEqual(snap["effectiveConfig"]["thresholdsByModel"]["claude"]["trigger"], "50%")
+        self.assertEqual(snap["resolvedAt512k"]["trigger"]["tokens"], 256_000)
+        self.assertIsNone(snap["resolvedAt512k"]["resetBelow"]["tokens"])
+
+        self.assertTrue(self.user_cfg.is_file())
+        persisted = json.loads(self.user_cfg.read_text(encoding="utf-8"))
+        self.assertEqual(persisted["trigger"], "50%")
+        self.assertEqual(persisted["desktopToast"], True)
+        self.assertEqual(persisted["thresholdsByModel"]["claude"]["backgroundWaitSeconds"], 900)
+        self.assertEqual(list(self.tmp.glob("*.tmp")), [])
+
+        # removeKeys clears individual keys from the user override file
+        res_remove = _tool("save_settings", {"removeKeys": ["desktopToast", "dryRun"]})
+        self.assertFalse(res_remove.get("isError", False))
+        sc_remove = res_remove["structuredContent"]
+        self.assertTrue(sc_remove["ok"])
+        self.assertEqual(sorted(sc_remove["removedKeys"]), ["desktopToast", "dryRun"])
+        self.assertFalse(sc_remove["state"]["effectiveConfig"]["desktopToast"])
+        self.assertFalse(sc_remove["state"]["effectiveConfig"]["dryRun"])
+        persisted_after = json.loads(self.user_cfg.read_text(encoding="utf-8"))
+        self.assertNotIn("desktopToast", persisted_after)
+        self.assertNotIn("dryRun", persisted_after)
+
+        # Explicit thresholdsByModel parameter replaces the whole map
+        res_tbm = _tool(
+            "save_settings",
+            {
+                "thresholdsByModel": {
+                    "gemini-4-neon": {"trigger": "62%", "backgroundWaitSeconds": 600}
+                }
+            },
+        )
+        sc_tbm = res_tbm["structuredContent"]
+        self.assertTrue(sc_tbm["ok"])
+        self.assertEqual(
+            sc_tbm["state"]["effectiveConfig"]["thresholdsByModel"],
+            {"gemini-4-neon": {"trigger": "62%", "backgroundWaitSeconds": 600}},
+        )
+        persisted_tbm = json.loads(self.user_cfg.read_text(encoding="utf-8"))
+        self.assertNotIn("claude", persisted_tbm["thresholdsByModel"])
+        self.assertIn("gemini-4-neon", persisted_tbm["thresholdsByModel"])
+
+        # removeKeys can drop thresholdsByModel entirely
+        res_drop = _tool("save_settings", {"removeKeys": ["thresholdsByModel"]})
+        self.assertTrue(res_drop["structuredContent"]["ok"])
+        self.assertEqual(res_drop["structuredContent"]["state"]["effectiveConfig"]["thresholdsByModel"], {})
+
+    def test_save_settings_validation_rejects_bad_values(self) -> None:
+        _tool("save_settings", {"updates": {"cooldownSeconds": 300}})
+        before = self.user_cfg.read_text(encoding="utf-8")
+        bad_cases = [
+            {"updates": {"noticeStyle": "fancy"}},
+            {"updates": {"language": "fr"}},
+            {"updates": {"bogusKey": 1}},
+            {"updates": {"trigger": "abc"}},
+            {"updates": {"trigger": "-5%"}},
+            {"updates": {"trigger": 0}},
+            {"updates": {"trigger": True}},
+            {"updates": {"commandText": ""}},
+            {"updates": {"commandText": "   "}},
+            {"updates": {"commandText": 123}},
+            {"updates": {"cooldownSeconds": -1}},
+            {"updates": {"waitForFocusSeconds": -10}},
+            {"updates": {"backgroundWaitSeconds": -5}},
+            {"updates": {"backgroundWaitSeconds": 90000}},
+            {"updates": {"settleDelaySeconds": -0.5}},
+            {"updates": {"enabled": "yes"}},
+            {"updates": {"desktopToast": 1}},
+            {"updates": {"thresholdsByModel": {"claude": {"bogus": 1}}}},
+            {"updates": {"thresholdsByModel": {"": {"trigger": "50%"}}}},
+            {"updates": {"thresholdsByModel": []}},
+            {"updates": {"thresholdsByModel": {"claude": {"trigger": "nope"}}}},
+            {"updates": "not-a-dict"},
+            {"thresholdsByModel": {"claude": "not-a-dict"}},
+            {"removeKeys": ["notAKey"]},
+            {"removeKeys": "notalist"},
+        ]
+        for args in bad_cases:
+            with self.subTest(args=args):
+                res = _tool("save_settings", args)
+                self.assertTrue(res.get("isError", False), res)
+                self.assertFalse(res["structuredContent"]["ok"])
+                self.assertTrue(res["structuredContent"]["error"])
+        self.assertEqual(self.user_cfg.read_text(encoding="utf-8"), before)
+
+    def test_reset_settings_removes_user_config(self) -> None:
+        _tool("save_settings", {"updates": {"enabled": False, "trigger": "60%"}})
+        self.assertTrue(self.user_cfg.is_file())
+        res = _tool("reset_settings", {})
+        self.assertFalse(res.get("isError", False))
+        sc = res["structuredContent"]
+        self.assertTrue(sc["ok"])
+        self.assertTrue(sc["removedUserConfig"])
+        self.assertFalse(self.user_cfg.is_file())
+        self.assertEqual(sc["state"]["userConfig"], {})
+        self.assertTrue(sc["state"]["effectiveConfig"]["enabled"])
+        self.assertEqual(sc["state"]["effectiveConfig"]["trigger"], "55%")
+
+        res_again = _tool("reset_settings", {})
+        self.assertFalse(res_again["structuredContent"]["removedUserConfig"])
+
+    # ------------------------------------------------------------------
+    # Toast + queue management
+    # ------------------------------------------------------------------
+
+    def test_test_toast_respects_language_and_mocks_os_toast(self) -> None:
+        with mock.patch.object(ac, "send_desktop_toast", return_value=True) as sender:
+            res_zh = _tool("test_toast", {"language": "zh"})
+            sc_zh = res_zh["structuredContent"]
+            self.assertTrue(sc_zh["ok"])
+            self.assertTrue(sc_zh["sent"])
+            self.assertEqual(sc_zh["language"], "zh")
+            self.assertIn("测试通知", sc_zh["title"])
+            self.assertIn("触发阈值", sc_zh["body"])
+            sender.assert_called_once_with(sc_zh["title"], sc_zh["body"])
+
+            res_en = _tool("test_toast", {"language": "en"})
+            sc_en = res_en["structuredContent"]
+            self.assertEqual(sc_en["language"], "en")
+            self.assertIn("Test Toast", sc_en["title"])
+            self.assertIn("Desktop notifications", sc_en["body"])
+
+            # No explicit language: falls back to saved config language
+            _tool("save_settings", {"updates": {"language": "zh"}})
+            res_saved = _tool("test_toast", {})
+            self.assertEqual(res_saved["structuredContent"]["language"], "zh")
+
+            # Invalid language rejected
+            bad = _tool("test_toast", {"language": "xx"})
+            self.assertTrue(bad.get("isError", False))
+
+        with mock.patch.object(ac, "send_desktop_toast", return_value=False):
+            res_fail = _tool("test_toast", {"language": "en"})
+            sc_fail = res_fail["structuredContent"]
+            self.assertTrue(sc_fail["ok"])
+            self.assertFalse(sc_fail["sent"])
+
+    def test_manage_queue_remove_and_clear(self) -> None:
+        qpath = Path(os.environ["AUTO_COMPACT_QUEUE_PATH"])
+        now = time.time()
+        cid_a = "conv-1234567890-aaa"
+        cid_b = "conv-1234567890-bbb"
+        ac.enqueue_background_job(
+            qpath,
+            {"conversationId": cid_a, "expectedTitle": "First tab", "pct": 58.2},
+            now + 1800,
+            now=now,
+        )
+        ac.enqueue_background_job(
+            qpath,
+            {"conversationId": cid_b, "expectedTitle": "Second tab", "pct": 61.0},
+            now + 1200,
+            now=now,
+        )
+
+        snap = _tool("get_settings", {})["structuredContent"]
+        bg = snap["doctor"]["backgroundQueueStatus"]
+        self.assertEqual(bg["queuedCount"], 2)
+        queued = {item["conversationId"]: item for item in bg["queuedConversations"]}
+        self.assertIn(cid_a, queued)
+        self.assertIn(cid_b, queued)
+        self.assertEqual(queued[cid_a]["title"], "First tab")
+
+        res_remove = _tool("manage_queue", {"action": "remove", "conversationId": cid_a})
+        self.assertFalse(res_remove.get("isError", False))
+        sc_remove = res_remove["structuredContent"]
+        self.assertTrue(sc_remove["ok"])
+        self.assertEqual(sc_remove["removedCount"], 1)
+        remaining = sc_remove["state"]["doctor"]["backgroundQueueStatus"]["queuedConversations"]
+        self.assertEqual([item["conversationId"] for item in remaining], [cid_b])
+        self.assertEqual(list(ac.load_queue(qpath).keys()), [cid_b])
+
+        res_missing = _tool("manage_queue", {"action": "remove", "conversationId": cid_a})
+        self.assertEqual(res_missing["structuredContent"]["removedCount"], 0)
+
+        res_no_cid = _tool("manage_queue", {"action": "remove"})
+        self.assertTrue(res_no_cid.get("isError", False))
+
+        res_bad_action = _tool("manage_queue", {"action": "explode"})
+        self.assertTrue(res_bad_action.get("isError", False))
+
+        res_clear = _tool("manage_queue", {"action": "clear"})
+        sc_clear = res_clear["structuredContent"]
+        self.assertTrue(sc_clear["ok"])
+        self.assertEqual(sc_clear["removedCount"], 1)
+        self.assertEqual(sc_clear["state"]["doctor"]["backgroundQueueStatus"]["queuedConversations"], [])
+        self.assertEqual(ac.load_queue(qpath), {})
+
+        res_clear_empty = _tool("manage_queue", {"action": "clear"})
+        self.assertEqual(res_clear_empty["structuredContent"]["removedCount"], 0)
+
+    # ------------------------------------------------------------------
+    # End-to-end stdio JSON-RPC piping
+    # ------------------------------------------------------------------
+
+    def test_stdio_subprocess_jsonrpc(self) -> None:
+        script = ROOT / "scripts" / "settings_mcp.py"
+        requests = [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-03-26", "clientInfo": {"name": "test", "version": "1"}},
+            },
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            {"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": sm.APP_URI}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "get_settings", "arguments": {}}},
+        ]
+        payload = ("\n".join(json.dumps(r) for r in requests) + "\n").encode("utf-8")
+        proc = subprocess.run(
+            [sys.executable, "-u", str(script)],
+            input=payload,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=dict(os.environ),
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+        lines = [ln for ln in proc.stdout.decode("utf-8").splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 4)
+        responses = [json.loads(ln) for ln in lines]
+        self.assertEqual([r["id"] for r in responses], [1, 2, 3, 4])
+        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.4.0")
+        self.assertEqual(
+            [t["name"] for t in responses[1]["result"]["tools"]],
+            ["open_settings", "get_settings", "save_settings", "reset_settings", "test_toast", "manage_queue"],
+        )
+        contents = responses[2]["result"]["contents"][0]
+        self.assertEqual(contents["mimeType"], "text/html;profile=mcp-app")
+        self.assertIn("ui/initialize", contents["text"])
+        snap = responses[3]["result"]["structuredContent"]
+        self.assertEqual(snap["version"], "1.4.0")
+        self.assertEqual(snap["effectiveConfig"]["trigger"], "55%")
+
+    def test_node_launcher_stdio_when_node_available(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        launcher = ROOT / "scripts" / "mcp_launcher.mjs"
+        env = dict(os.environ)
+        env["AUTO_COMPACT_PYTHON"] = sys.executable
+        requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        ]
+        payload = ("\n".join(json.dumps(r) for r in requests) + "\n").encode("utf-8")
+        proc = subprocess.run(
+            [node_bin, str(launcher)],
+            input=payload,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
+        lines = [ln for ln in proc.stdout.decode("utf-8").splitlines() if ln.strip()]
+        responses = [json.loads(ln) for ln in lines]
+        self.assertEqual(len(responses), 2)
+        self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "auto-compact-settings")
+        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.4.0")
+        self.assertEqual(len(responses[1]["result"]["tools"]), 6)
+
+    # ------------------------------------------------------------------
+    # Assets + manifest sanity
+    # ------------------------------------------------------------------
+
+    def test_html_sanity(self) -> None:
+        html = (ROOT / "assets" / "settings-ui.html").read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r'(?:src|href)\s*=\s*["\']https?://', html))
+        self.assertNotIn("<script src", html.lower())
+        self.assertNotIn("<link", html.lower())
+        self.assertNotIn("shields.io", html)
+        self.assertNotIn("window.confirm", html)
+        for marker in (
+            "ui/initialize",
+            "ui/notifications/initialized",
+            "ui/notifications/host-context-changed",
+            "ui/notifications/tool-result",
+            "ui/notifications/size-changed",
+            "tools/call",
+            "ui://auto-compact/settings.html",
+            "2026-01-26",
+            "appCapabilities",
+            "hostContext",
+            "acTop",
+        ):
+            self.assertIn(marker, html)
+        for url in re.findall(r"https?://[^\"'\s<>]+", html):
+            self.assertEqual(url, "http://www.w3.org/2000/svg")
+
+    def test_manifest_and_mcp_config(self) -> None:
+        mcp_cfg = json.loads((ROOT / "mcp_config.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            mcp_cfg,
+            {
+                "mcpServers": {
+                    "settings": {
+                        "command": "node",
+                        "args": ["${PLUGIN_ROOT}/scripts/mcp_launcher.mjs"],
+                    }
+                }
+            },
+        )
+        plugin = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(plugin["version"], "1.4.0")
+        prompts = plugin.get("suggestedPrompts", [])
+        self.assertEqual(len(prompts), 3)
+        self.assertIn("visual settings", prompts[0].lower())
+
+
+if __name__ == "__main__":
+    unittest.main()
