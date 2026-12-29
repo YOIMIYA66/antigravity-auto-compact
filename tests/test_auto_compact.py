@@ -1,4 +1,4 @@
-"""Unit tests for Antigravity Auto-Compact v1.2.0 5-gate plugin."""
+"""Unit tests for Antigravity Auto-Compact v1.3.0 5-gate plugin."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -228,9 +229,17 @@ class AutoCompactTests(unittest.TestCase):
                     "--set",
                     "waitForFocusSeconds=240",
                     "--set",
+                    "backgroundQueue=false",
+                    "--set",
+                    "backgroundWaitSeconds=3600",
+                    "--set",
                     "focusPollSeconds=1.5",
                     "--set",
-                    'thresholdsByModel={"claude":{"trigger":"45%","waitForFocusSeconds":90}}',
+                    "noticeStyle=compact",
+                    "--set",
+                    "desktopToast=true",
+                    "--set",
+                    'thresholdsByModel={"claude":{"trigger":"45%","waitForFocusSeconds":90,"backgroundWaitSeconds":2400}}',
                 ],
                 user_cfg_file=ufile,
             )
@@ -240,12 +249,21 @@ class AutoCompactTests(unittest.TestCase):
             self.assertEqual(loaded["cooldownSeconds"], 1200)
             self.assertEqual(loaded["maxAutoCompactions"], 0)
             self.assertEqual(loaded["waitForFocusSeconds"], 240)
+            self.assertFalse(loaded["backgroundQueue"])
+            self.assertEqual(loaded["backgroundWaitSeconds"], 3600)
             self.assertEqual(loaded["focusPollSeconds"], 1.5)
-            self.assertEqual(loaded["thresholdsByModel"], {"claude": {"trigger": "45%", "waitForFocusSeconds": 90}})
+            self.assertEqual(loaded["noticeStyle"], "compact")
+            self.assertTrue(loaded["desktopToast"])
+            self.assertEqual(
+                loaded["thresholdsByModel"],
+                {"claude": {"trigger": "45%", "waitForFocusSeconds": 90, "backgroundWaitSeconds": 2400}},
+            )
 
-            # Invalid JSON for thresholdsByModel fails cleanly with exit code 2
+            # Invalid JSON for thresholdsByModel or invalid noticeStyle fails cleanly with exit code 2
             rc_bad = ac.run_cli_config(["--set", "thresholdsByModel=not-json"], user_cfg_file=ufile)
             self.assertEqual(rc_bad, 2)
+            rc_bad_style = ac.run_cli_config(["--set", "noticeStyle=banner"], user_cfg_file=ufile)
+            self.assertEqual(rc_bad_style, 2)
 
             # Legacy key compatibility
             ufile.write_text(json.dumps({"triggerPct": 58}), encoding="utf-8")
@@ -396,6 +414,7 @@ class AutoCompactTests(unittest.TestCase):
             env = dict(os.environ)
             env["PYTHONIOENCODING"] = "cp936"
 
+            # 1) Default "card" style (native GFM [!NOTE] + Unicode progress bar + CJK)
             proc = subprocess.run(
                 [sys.executable, str(ROOT / "scripts" / "auto_compact.py"), "pre"],
                 input=json.dumps(pre_payload, ensure_ascii=False).encode("utf-8"),
@@ -411,8 +430,40 @@ class AutoCompactTests(unittest.TestCase):
             self.assertEqual(ascii_text, utf8_text)
             parsed = json.loads(utf8_text)
             md = parsed["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertIn("> [!NOTE]", md)
+            self.assertIn("▰", md)
             self.assertIn("另一个对话标签页", md)
-            self.assertIn("零 Token 注入", md)
+            self.assertIn("`0` Token 注入", md)
+
+            # 2) "compact" style (emoji ⚡ + Unicode bar + CJK) under cp936
+            tw.record_outcome(
+                {
+                    "conversationId": cid,
+                    "statePath": str(st_path),
+                    "totalInput": 290_000,
+                    "ctxCap": 512_000,
+                    "pct": 56.6,
+                    "expectedCompactions": 1,
+                },
+                False,
+                "different_tab",
+            )
+            env_compact = dict(env, AUTO_COMPACT_NOTICE_STYLE="compact")
+            proc2 = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "auto_compact.py"), "pre"],
+                input=json.dumps(pre_payload, ensure_ascii=False).encode("utf-8"),
+                capture_output=True,
+                env=env_compact,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(proc2.returncode, 0, msg=proc2.stderr.decode("utf-8", errors="replace"))
+            ascii_text2 = proc2.stdout.decode("ascii")
+            self.assertEqual(ascii_text2, proc2.stdout.decode("utf-8"))
+            md2 = json.loads(ascii_text2)["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertIn("⚡", md2)
+            self.assertIn("▰", md2)
+            self.assertIn("其他对话标签页", md2)
 
     def test_handoff_limit_pauses_auto_compact_and_notifies_once(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -687,7 +738,13 @@ class AutoCompactTests(unittest.TestCase):
             with mock.patch.object(ac, "is_pid_alive", return_value=True):
                 ac.evaluate_stop_hook(
                     stop_payload,
-                    cfg=dict(ac.DEFAULT_CONFIG, cooldownSeconds=0, minCallsSinceCompact=0, waitForFocusSeconds=180),
+                    cfg=dict(
+                        ac.DEFAULT_CONFIG,
+                        backgroundQueue=False,
+                        cooldownSeconds=0,
+                        minCallsSinceCompact=0,
+                        waitForFocusSeconds=180,
+                    ),
                     app_data_dir=app_dir,
                     now=1010.0,
                     launcher=launched.append,
@@ -876,6 +933,17 @@ class AutoCompactTests(unittest.TestCase):
             )
             ac.save_state(c1_scratch / ".compact_guard_state.json", {"conv-11111111-aaaa": {"notified": ["warn"]}})
 
+            qpath = ac.queue_file_path(app_dir)
+            ac.enqueue_background_job(
+                qpath,
+                {
+                    "conversationId": "conv-99999999-zzzz",
+                    "expectedTitle": "Pending refactor",
+                    "pct": 61.5,
+                },
+                expires_at=time.time() + 600.0,
+            )
+
             report = ac.run_doctor(
                 workspace_dir=ws_dir,
                 plugin_root=ROOT,
@@ -884,6 +952,16 @@ class AutoCompactTests(unittest.TestCase):
                 live_probe=False,
             )
             self.assertEqual(report["version"], ac.VERSION)
+            self.assertEqual(report["noticeStyle"], "card")
+            self.assertFalse(report["desktopToast"])
+            self.assertTrue(report["backgroundQueue"])
+            self.assertEqual(report["backgroundWaitSeconds"], 1800)
+            self.assertFalse(report["backgroundQueueStatus"]["watcherActive"])
+            self.assertEqual(report["backgroundQueueStatus"]["queuedCount"], 1)
+            self.assertEqual(
+                report["backgroundQueueStatus"]["queuedConversations"][0]["cidPrefix"],
+                "conv-9999999",
+            )
             self.assertTrue(report["configSources"]["workspace"]["loaded"])
             self.assertEqual(report["effectiveConfig"]["trigger"], "50%")
             self.assertIn("trigger", report["resolvedOn512k"])
@@ -911,6 +989,11 @@ class AutoCompactTests(unittest.TestCase):
                 "stdoutEncoding",
                 "platform",
                 "supportedDesktopTrigger",
+                "noticeStyle",
+                "desktopToast",
+                "backgroundQueue",
+                "backgroundWaitSeconds",
+                "backgroundQueueStatus",
                 "configSources",
                 "effectiveConfig",
                 "resolvedOn512k",
@@ -920,7 +1003,374 @@ class AutoCompactTests(unittest.TestCase):
                 "recentConversations",
             ):
                 self.assertIn(key, cli_report)
-            self.assertEqual(cli_report["version"], "1.2.1")
+            self.assertEqual(cli_report["version"], "1.3.0")
+
+    def test_multi_conversation_background_queue_end_to_end(self) -> None:
+        """Conversations A & B share one singleton watcher; switching B -> A compacts both and exits."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid_a = "aaaa1111-1111-1111-1111-111111111111"
+            cid_b = "bbbb2222-2222-2222-2222-222222222222"
+            app_dir, art_a = create_mock_env(
+                tmp, cid_a, 10_000, 290_000, title="Tab Alpha Refactor", gen_idx=4
+            )
+            _, art_b = create_mock_env(
+                tmp, cid_b, 12_000, 300_000, title="Tab Beta Benchmark", gen_idx=7
+            )
+            cfg = dict(
+                ac.DEFAULT_CONFIG,
+                minCallsSinceCompact=0,
+                backgroundQueue=True,
+                backgroundWaitSeconds=1800,
+                settleDelaySeconds=1.5,
+                focusPollSeconds=2.0,
+                desktopToast=True,
+            )
+            launched: list[dict] = []
+            qpath = ac.queue_file_path(app_dir)
+            bg_lock = ac.bg_watcher_lock_path(qpath)
+
+            payload_a = {
+                "conversationId": cid_a,
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "continuationActive": False,
+                "artifactDirectoryPath": str(art_a),
+                "lastUserInput": "Continue Alpha",
+            }
+            payload_b = {
+                "conversationId": cid_b,
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "continuationActive": False,
+                "artifactDirectoryPath": str(art_b),
+                "lastUserInput": "Continue Beta",
+            }
+
+            # 1) Stop A enqueues A and spawns the singleton background watcher ONCE
+            ac.evaluate_stop_hook(payload_a, cfg=cfg, app_data_dir=app_dir, now=1000.0, launcher=launched.append)
+            self.assertEqual(len(launched), 1)
+            self.assertEqual(launched[0]["mode"], "watch_queue")
+            self.assertEqual(launched[0]["queuePath"], str(qpath))
+            self.assertEqual(launched[0]["lockPath"], str(bg_lock))
+            st_a = ac.load_state(art_a / "scratch" / ".auto_compact_state.json")[cid_a]
+            self.assertEqual(st_a["queuedAt"], 1000.0)
+            self.assertEqual(st_a["lastTriggerAttemptAt"], 1000.0)
+
+            # Simulate watcher now holding active singleton lock
+            bg_lock.write_text(json.dumps({"pid": os.getpid(), "startedAt": 1000.0}), encoding="utf-8")
+
+            # 2) Stop B enqueues B into the same queue without spawning a duplicate watcher
+            with mock.patch.object(ac, "is_pid_alive", return_value=True):
+                ac.evaluate_stop_hook(payload_b, cfg=cfg, app_data_dir=app_dir, now=1005.0, launcher=launched.append)
+            self.assertEqual(len(launched), 1)
+            queued = ac.load_queue(qpath)
+            self.assertEqual(set(queued.keys()), {cid_a, cid_b})
+
+            # Remove simulated lock so run_queue_watcher acquires it cleanly
+            bg_lock.unlink()
+
+            # 3) Run shared watcher across ticks:
+            #    t=1010: Chrome foreground -> neither matches
+            #    t=1012: Tab Beta foreground, user_active soft gate -> B stays queued
+            #    t=1035: Tab Beta foreground -> triggers B (and refreshes lock heartbeat >20s!), A remains queued
+            #    t=1037: Tab Alpha foreground -> triggers A, queue becomes empty, watcher exits cleanly!
+            wall = [1010.0]
+            sleeps: list[float] = []
+            probes = iter([
+                ("chrome.exe", "GitHub Pull Requests"),
+                ("antigravity.exe", "Tab Beta Benchmark - Antigravity"),
+                ("antigravity.exe", "Tab Beta Benchmark - Antigravity"),
+                ("antigravity.exe", "Tab Alpha Refactor - Antigravity"),
+            ])
+            gate_calls: list[str] = []
+            gate_results = iter([
+                (False, "user_active"),
+                (True, "triggered"),
+                (True, "triggered"),
+            ])
+            toasts: list[tuple[str, str]] = []
+
+            def fake_sleep(dt: float) -> None:
+                sleeps.append(dt)
+                # Jump >20s on second sleep to verify heartbeat refresh
+                wall[0] += 23.0 if len(sleeps) == 2 else dt
+
+            def fake_gate(job: dict) -> tuple[bool, str]:
+                gate_calls.append(job["conversationId"])
+                return next(gate_results)
+
+            outcomes = tw.run_queue_watcher(
+                qpath,
+                bg_lock,
+                clock=lambda: wall[0],
+                now_wall=lambda: wall[0],
+                sleeper=fake_sleep,
+                foreground_probe=lambda: next(probes),
+                gate_runner=fake_gate,
+                toast_sender=lambda t, b: toasts.append((t, b)) or True,
+                lock_enabled=True,
+                pid_checker=lambda _pid: True,
+            )
+
+            self.assertEqual(outcomes, {cid_b: "triggered", cid_a: "triggered"})
+            self.assertEqual(gate_calls, [cid_b, cid_b, cid_a])
+            self.assertEqual(ac.load_queue(qpath), {})
+            self.assertFalse(bg_lock.exists())
+            self.assertEqual(len(toasts), 2)
+            self.assertIn("Tab Beta Benchmark", toasts[0][1])
+            self.assertIn("Tab Alpha Refactor", toasts[1][1])
+
+            st_a_final = ac.load_state(art_a / "scratch" / ".auto_compact_state.json")[cid_a]
+            st_b_final = ac.load_state(art_b / "scratch" / ".auto_compact_state.json")[cid_b]
+            self.assertTrue(st_a_final["triggeredInCycle"])
+            self.assertEqual(st_a_final["lastOutcome"], "triggered")
+            self.assertTrue(st_b_final["triggeredInCycle"])
+            self.assertEqual(st_b_final["lastOutcome"], "triggered")
+
+    def test_background_queue_pruning_on_db_change_manual_compact_and_expiry(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid_db = "1111aaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+            cid_pre = "2222bbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+            cid_exp = "3333cccc-cccc-cccc-cccc-cccccccccccc"
+
+            app_dir, art_db = create_mock_env(tmp, cid_db, 10_000, 290_000, title="DB Changed Tab", gen_idx=5)
+            _, art_pre = create_mock_env(tmp, cid_pre, 10_000, 290_000, title="Manual Compact Tab", gen_idx=5)
+            _, art_exp = create_mock_env(tmp, cid_exp, 10_000, 290_000, title="Expiring Tab", gen_idx=5)
+
+            qpath = ac.queue_file_path(app_dir)
+            bg_lock = ac.bg_watcher_lock_path(qpath)
+
+            for cid, art, title, exp in (
+                (cid_db, art_db, "DB Changed Tab", 2000.0),
+                (cid_pre, art_pre, "Manual Compact Tab", 2000.0),
+                (cid_exp, art_exp, "Expiring Tab", 1005.0),
+            ):
+                ac.enqueue_background_job(
+                    qpath,
+                    {
+                        "conversationId": cid,
+                        "appDataDir": str(app_dir),
+                        "statePath": str(art / "scratch" / ".auto_compact_state.json"),
+                        "expectedTitle": title,
+                        "expectedGenIdx": 5,
+                        "expectedCompactions": 0,
+                        "totalInput": 300_000,
+                        "ctxCap": 512_000,
+                        "pct": 58.6,
+                        "cfg": {"settleDelaySeconds": 0.0, "focusPollSeconds": 2.0},
+                    },
+                    expires_at=exp,
+                    now=1000.0,
+                )
+
+            # 1) PreInvocation (/compact or new prompt) immediately removes cid_pre from queue
+            ac.evaluate_pre_hook(
+                {
+                    "conversationId": cid_pre,
+                    "invocationNum": 0,
+                    "artifactDirectoryPath": str(art_pre),
+                    "lastUserInput": "/compact next step",
+                },
+                cfg=dict(ac.DEFAULT_CONFIG),
+                app_data_dir=app_dir,
+            )
+            self.assertNotIn(cid_pre, ac.load_queue(qpath))
+
+            # Also verify a normal new user message removes a queued conversation even with no prior state
+            ac.enqueue_background_job(
+                qpath,
+                {"conversationId": cid_pre, "expectedTitle": "Manual Compact Tab"},
+                expires_at=2000.0,
+                now=1000.0,
+            )
+            ac.evaluate_pre_hook(
+                {
+                    "conversationId": cid_pre,
+                    "invocationNum": 0,
+                    "artifactDirectoryPath": str(art_pre),
+                    "lastUserInput": "Please run tests instead",
+                },
+                cfg=dict(ac.DEFAULT_CONFIG),
+                app_data_dir=app_dir,
+            )
+            self.assertNotIn(cid_pre, ac.load_queue(qpath))
+
+            # 2) Live SQLite DB advances for cid_db -> watcher silently prunes without false skip notice
+            create_mock_env(tmp, cid_db, 5_000, 40_000, compactions=1, title="DB Changed Tab", gen_idx=6)
+
+            # 3) Watcher runs: prunes cid_db (db_changed), sees different_tab for cid_exp, then expires cid_exp
+            wall = [1002.0]
+
+            def fake_sleep(dt: float) -> None:
+                wall[0] += 4.0  # advances past expiresAt=1005.0
+
+            outcomes = tw.run_queue_watcher(
+                qpath,
+                bg_lock,
+                clock=lambda: wall[0],
+                now_wall=lambda: wall[0],
+                sleeper=fake_sleep,
+                foreground_probe=lambda: ("antigravity.exe", "Some Other Tab - Antigravity"),
+                gate_runner=lambda _j: (True, "triggered"),
+                lock_enabled=True,
+                pid_checker=lambda _pid: True,
+            )
+
+            self.assertEqual(outcomes, {cid_db: "db_changed", cid_exp: "different_tab"})
+            st_db = ac.load_state(art_db / "scratch" / ".auto_compact_state.json")[cid_db]
+            self.assertIsNone(st_db["pendingSkipNotice"])
+            st_exp = ac.load_state(art_exp / "scratch" / ".auto_compact_state.json")[cid_exp]
+            self.assertEqual(st_exp["pendingSkipNotice"]["skipReason"], "different_tab")
+            self.assertEqual(ac.load_queue(qpath), {})
+            self.assertFalse(bg_lock.exists())
+
+    def test_background_queue_disabled_falls_back_to_v12_single_job_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "5555eeee-eeee-eeee-eeee-eeeeeeeeeeee"
+            app_dir, art_dir = create_mock_env(tmp, cid, 10_000, 290_000, gen_idx=3)
+            cfg = dict(ac.DEFAULT_CONFIG, backgroundQueue=False, minCallsSinceCompact=0)
+            launched: list[dict] = []
+            stop_payload = {
+                "conversationId": cid,
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "continuationActive": False,
+                "artifactDirectoryPath": str(art_dir),
+                "lastUserInput": "Done",
+            }
+            ac.evaluate_stop_hook(stop_payload, cfg=cfg, app_data_dir=app_dir, now=1000.0, launcher=launched.append)
+            self.assertEqual(len(launched), 1)
+            self.assertNotIn("mode", launched[0])
+            self.assertEqual(launched[0]["conversationId"], cid)
+            self.assertFalse(ac.queue_file_path(app_dir).exists())
+
+    def test_notice_styles_all_four_modes_and_desktop_toast(self) -> None:
+        self.assertEqual(ac.render_progress_bar(0.0), "▱▱▱▱▱▱▱▱▱▱")
+        self.assertEqual(ac.render_progress_bar(50.0), "▰▰▰▰▰▱▱▱▱▱")
+        self.assertEqual(ac.render_progress_bar(57.0), "▰▰▰▰▰▰▱▱▱▱")
+        self.assertEqual(ac.render_progress_bar(100.0), "▰▰▰▰▰▰▰▰▰▰")
+
+        skip_info = {
+            "skipReason": "different_tab",
+            "totalInput": 290_000,
+            "ctxCap": 512_000,
+            "pct": 56.6,
+            "compactionCount": 1,
+        }
+        handoff_info = {
+            "totalInput": 300_000,
+            "ctxCap": 512_000,
+            "pct": 58.6,
+            "compactionCount": 4,
+        }
+
+        # 1) card style (native GFM alert callout + hard line break + 10-segment bar)
+        card_skip_zh = ac._build_pre_notice("skip", skip_info, "zh", style="card")
+        self.assertTrue(card_skip_zh.startswith("> [!NOTE]\n> **Auto-Compact · 安全闸门已拦截**"))
+        self.assertIn("`▰▰▰▰▰▰▱▱▱▱` **57%** (`290.0k / 512k`)", card_skip_zh)
+        self.assertIn("  \n> 如需压缩请直接输入 `/compact <下一步>`", card_skip_zh)
+
+        card_skip_en = ac._build_pre_notice("skip", skip_info, "en", style="card")
+        self.assertTrue(card_skip_en.startswith("> [!NOTE]\n> **Auto-Compact · Safety Gate Held**"))
+        self.assertIn("  \n> Run `/compact <next-step>` manually", card_skip_en)
+
+        card_handoff_zh = ac._build_pre_notice("handoff_limit", handoff_info, "zh", style="card")
+        self.assertTrue(card_handoff_zh.startswith("> [!IMPORTANT]\n> **Auto-Compact · 已暂停自动压缩**"))
+        self.assertIn("已压 `4` 次  \n> 已达 `4` 次自动压缩上限", card_handoff_zh)
+
+        card_handoff_en = ac._build_pre_notice("handoff_limit", handoff_info, "en", style="card")
+        self.assertTrue(card_handoff_en.startswith("> [!IMPORTANT]\n> **Auto-Compact · Auto-Compact Paused**"))
+        self.assertIn("4-compaction limit", card_handoff_en)
+
+        # 2) compact style (1-line blockquote pill)
+        for notice_type, info in (("skip", skip_info), ("handoff_limit", handoff_info)):
+            for lang in ("zh", "en"):
+                pill = ac._build_pre_notice(notice_type, info, lang, style="compact")
+                self.assertNotIn("\n", pill)
+                self.assertTrue(pill.startswith("> "))
+                self.assertIn("▰", pill)
+
+        # 3) detailed style (classic multi-line format)
+        det_skip_zh = ac._build_pre_notice("skip", skip_info, "zh", style="detailed")
+        self.assertIn("**[Auto-Compact] 上轮未自动压缩", det_skip_zh)
+        det_handoff_en = ac._build_pre_notice("handoff_limit", handoff_info, "en", style="detailed")
+        self.assertIn("**[Auto-Compact] Auto-compact paused at your 4-compaction limit**", det_handoff_en)
+
+        # 4) off style returns empty string & evaluate_pre_hook returns {} while STILL firing desktopToast
+        self.assertEqual(ac._build_pre_notice("skip", skip_info, "zh", style="off"), "")
+        self.assertEqual(ac._build_pre_notice("handoff_limit", handoff_info, "en", style="off"), "")
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "6666ffff-ffff-ffff-ffff-ffffffffffff"
+            app_dir, art_dir = create_mock_env(tmp, cid, 10_000, 290_000, compactions=1)
+            st_path = art_dir / "scratch" / ".auto_compact_state.json"
+            tw.record_outcome(
+                {
+                    "conversationId": cid,
+                    "statePath": str(st_path),
+                    "totalInput": 300_000,
+                    "ctxCap": 512_000,
+                    "pct": 58.6,
+                    "expectedCompactions": 1,
+                },
+                False,
+                "not_foreground",
+            )
+            pre_payload = {
+                "conversationId": cid,
+                "invocationNum": 0,
+                "artifactDirectoryPath": str(art_dir),
+                "lastUserInput": "Check status",
+            }
+            toasts: list[tuple[str, str]] = []
+            res_off = ac.evaluate_pre_hook(
+                pre_payload,
+                cfg=dict(ac.DEFAULT_CONFIG, noticeStyle="off", desktopToast=True),
+                app_data_dir=app_dir,
+                toast_sender=lambda t, b: toasts.append((t, b)) or True,
+            )
+            self.assertEqual(res_off, {})
+            self.assertEqual(len(toasts), 1)
+            self.assertIn("Safety Gate Held", toasts[0][0])
+
+            # Handoff limit with noticeStyle="off" + desktopToast=True
+            ac.save_state(
+                st_path,
+                {cid: {"handoffLimitReached": True, "handoffNotified": False, "compactionCount": 4}},
+            )
+            res_handoff_off = ac.evaluate_pre_hook(
+                dict(pre_payload, lastUserInput="继续工作"),
+                cfg=dict(ac.DEFAULT_CONFIG, noticeStyle="off", desktopToast=True),
+                app_data_dir=app_dir,
+                toast_sender=lambda t, b: toasts.append((t, b)) or True,
+            )
+            self.assertEqual(res_handoff_off, {})
+            self.assertEqual(len(toasts), 2)
+            self.assertIn("已暂停自动压缩", toasts[1][0])
+
+    def test_v13_env_vars_and_queue_path_override(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            custom_q = Path(td) / "custom_queue.json"
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "AUTO_COMPACT_BACKGROUND_QUEUE": "false",
+                    "AUTO_COMPACT_BACKGROUND_WAIT_SEC": "999999",
+                    "AUTO_COMPACT_NOTICE_STYLE": "detailed",
+                    "AUTO_COMPACT_DESKTOP_TOAST": "true",
+                    "AUTO_COMPACT_QUEUE_PATH": str(custom_q),
+                },
+            ):
+                cfg = ac.load_config(plugin_root=ROOT, user_cfg_file=Path(td) / "none.json")
+                self.assertFalse(cfg["backgroundQueue"])
+                self.assertEqual(cfg["backgroundWaitSeconds"], 86400)
+                self.assertEqual(cfg["noticeStyle"], "detailed")
+                self.assertTrue(cfg["desktopToast"])
+                self.assertEqual(ac.queue_file_path(Path(td) / "unused"), custom_q)
 
     def test_cli_fail_open_on_malformed_stdin(self) -> None:
         for mode, expected in (("stop", {"decision": "allow"}), ("pre", {})):

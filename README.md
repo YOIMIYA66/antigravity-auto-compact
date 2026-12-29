@@ -1,7 +1,7 @@
 <div align="center">
   <img src="./assets/logo.svg" width="128" height="128" alt="Auto-Compact Logo" />
   <h1>Auto-Compact</h1>
-  <p><strong>Low-Risk, Wait-for-Focus, 5-Gate Automatic <code>/compact</code> Plugin for Google Antigravity Desktop</strong></p>
+  <p><strong>Low-Risk, Multi-Conversation Background Queue, 5-Gate Automatic <code>/compact</code> Plugin for Google Antigravity Desktop</strong></p>
 
   <p>
     <a href="./README_zh.md">中文文档</a> ·
@@ -29,11 +29,12 @@
 
 Google Antigravity Desktop's built-in auto-compaction only fires near **`~495k–512k` (`~97%`)**, and desktop App hooks currently cannot invoke `/compact` natively inside the executor loop.
 
-**Auto-Compact v1.2** bridges that gap using the **lowest-risk local architecture possible**:
+**Auto-Compact v1.3** bridges that gap using the **lowest-risk local architecture possible**:
 1. **Zero client binary patching, zero Electron DOM injection, zero undocumented internal RPCs, zero network calls.**
 2. **Official `Stop` + `PreInvocation` lifecycle hooks** read local SQLite strictly read-only (`?mode=ro`).
-3. **Wait-for-Focus Window (`180s` default)**: if the agent finishes while you are in Chrome, VS Code, or another app, the single-instance detached worker gently polls every `2s` without stealing focus or touching your clipboard — aborting immediately if SQLite shows a new turn or manual `/compact`, and triggering cleanly the moment you return to that Antigravity tab.
+3. **Persistent Multi-Conversation Background Queue (`backgroundQueue: true`, `backgroundWaitSeconds: 1800`)**: send a prompt in Conversation A, switch to Conversation B or C for 5–20 minutes, and come back later — a single lightweight shared watcher tracks all queued conversations without stealing focus or touching your clipboard, auto-prunes stale entries if SQLite advances or you send a new message, and compacts each queued conversation cleanly the instant you switch back to its tab and pause `idleSeconds`.
 4. **Full 5-gate parity on both Windows and macOS** before sending Antigravity's official **`Ctrl/Cmd+I` → `/compact ` → `Enter`** sequence — identical to typing `/compact` by hand.
+5. **Customizable Notice Styles (`card` / `compact` / `detailed` / `off`) + Optional Native Desktop Toast (`desktopToast`)**: crisp 2-line native GitHub Alert Callout cards (`> [!NOTE]` / `> [!IMPORTANT]`) with a 10-segment visual progress bar (`▰`/`▱`), zero model token injection (`0` tokens), and optional OS toast notifications.
 
 > Pairs seamlessly with our 100% zero-automation reminder plugin **[Compact Guard](https://github.com/YOIMIYA66/antigravity-compact-guard)** (`48%` early heads-up → `55%` safe auto-compact → `62%` redline fallback, with automatic cross-plugin card deduplication!).
 
@@ -44,19 +45,21 @@ Google Antigravity Desktop's built-in auto-compaction only fires near **`~495k�
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/architecture-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="./assets/architecture-light.svg" />
-  <img src="./assets/architecture-light.svg" alt="Auto-Compact v1.2 Wait-for-Focus and 5-Gate Pipeline" width="100%" />
+  <img src="./assets/architecture-light.svg" alt="Auto-Compact v1.3 Background Queue and 5-Gate Pipeline" width="100%" />
 </picture>
 
 ---
 
-## What's New in v1.2.0
+## What's New in v1.3.0
 
-- **Deferred "Wait-for-Focus" Window (`waitForFocusSeconds: 180`, `focusPollSeconds: 2.0`) + Atomic Lockfile**: Eliminates `not_foreground` misses when you switch windows while the agent runs. Uses an atomic per-conversation worker lockfile (`O_CREAT | O_EXCL` + stale-PID reclamation) so concurrent `Stop` events never stack duplicate pollers.
-- **Cross-Locale & Remote Control (Web / Mobile) Fix**: Hook stdin is decoded strictly as UTF-8 bytes and hook stdout emits pure ASCII-escaped JSON (`ensure_ascii=True`), eliminating Windows `cp936`/CJK `protojson` UTF-8 rejections so zero-injection skip/handoff cards render reliably across **Desktop App, Web Remote Control, and Antigravity Mobile**.
-- **Full 5-Gate Parity on macOS**: Added `ioreg -c IOHIDSystem` (`HIDIdleTime`) idle verification plus non-destructive clipboard-safe draft checking via `osascript` `clipboard info` + `pbpaste`/`pbcopy` (preserving text clipboards and safely skipping images/files).
-- **4-Layer Configuration & Per-Model Overrides (`thresholdsByModel`)**: Supports workspace-level `.agents/auto-compact.json` plus per-model substring overrides (e.g., separate triggers/cooldowns for `"claude"` vs `"gemini"`).
-- **Dual-Plugin Deduplication**: Automatically coordinates with **[Compact Guard](https://github.com/YOIMIYA66/antigravity-compact-guard)** so duplicate `handoff` or same-turn skip cards are suppressed cleanly.
-- **Bundled Skill (`skills/auto-compact/SKILL.md`) & `--doctor` CLI**: Out-of-the-box chat prompts plus one-command diagnostics including read-only live foreground window/title probing and recent outcome history.
+- **Persistent Multi-Conversation Background Queue (`backgroundQueue: true`, `backgroundWaitSeconds: 1800`)**: Instead of timing out after 180s when you work across multiple tabs, a single shared background watcher (heartbeat-refreshed atomic lockfile) monitors all queued conversations for up to 30 minutes (configurable up to `86400s`, per-model overridable). Switching to Tab B compacts B while keeping A queued; switching back to Tab A later compacts A; once empty, the watcher exits cleanly. Any manual `/compact` or new prompt immediately prunes that conversation from the queue. Set `backgroundQueue: false` anytime for v1.2 single-job mode.
+- **Customizable Notice Styles (`noticeStyle`: `card` | `compact` | `detailed` | `off`)**:
+  - `card` *(default)*: 2-line native GitHub Alert Callout (`> [!NOTE]` / `> [!IMPORTANT]`) with a 10-segment progress bar (`▰▰▰▰▰▰▱▱▱▱`) that renders natively with colored borders and badges in Antigravity chat.
+  - `compact`: 1-line `>` blockquote pill for ultra-minimal or CLI TUI workflows.
+  - `detailed`: classic multi-line explanatory format.
+  - `off`: suppresses inline `metadata.user_markdown` cards completely.
+- **Optional Native Desktop Toast (`desktopToast: false`)**: Non-blocking, fail-open, zero-dependency OS notifications (Windows WinRT Toast, macOS `osascript`, Linux `notify-send`) on successful trigger, safety-gate skip, or handoff limit — even when `noticeStyle: "off"`.
+- **Enhanced `--doctor` Diagnostics**: Reports `noticeStyle`, `desktopToast`, `backgroundQueue`, `backgroundWaitSeconds`, live queued conversations, and whether the shared background watcher is currently active.
 
 ---
 
@@ -78,12 +81,12 @@ To further prevent back-to-back bounce compactions (e.g., pasting a huge file ri
 
 ## The 5 Safety Gates
 
-Auto-Compact refuses to send a single keystroke unless **all 5 gates pass** (polling gently up to `waitForFocusSeconds` before timing out):
+Auto-Compact refuses to send a single keystroke unless **all 5 gates pass** (monitoring queued tabs gently up to `backgroundWaitSeconds` without stealing focus):
 
 | Gate | Windows Implementation | macOS Implementation | If It Fails |
 | :--- | :--- | :--- | :--- |
 | **1. Idle Turn & Live DB Re-Check** | `Stop` (`NO_TOOL_CALL` + `fullyIdle`) + live SQLite re-check every poll | Identical | Aborts immediately (`db_changed`). |
-| **2. Foreground Window Check** | `GetForegroundWindow` + `QueryFullProcessImageNameW` (`antigravity.exe`) | `System Events` frontmost app (`Antigravity`) | Never steals focus; waits up to `180s`, then 0-token card. |
+| **2. Foreground Window Check** | `GetForegroundWindow` + `QueryFullProcessImageNameW` (`antigravity.exe`) | `System Events` frontmost app (`Antigravity`) | Never steals focus; stays queued up to `1800s`, then 0-token card. |
 | **3. Active Tab Title Match** | Foreground window title vs `conversation_summaries.db` | Front window title vs `conversation_summaries.db` | Never compacts the wrong tab (`different_tab`). |
 | **4. User Idle & Modifier Check** | `GetLastInputInfo` (`>= 2.5s`) + `GetAsyncKeyState` (zero modifiers/mouse) | `ioreg -c IOHIDSystem` (`HIDIdleTime >= 2.5s`) | Yields cleanly while you type/click (`user_active`). |
 | **5. Draft & Clipboard Guard + IME** | `Ctrl+I`, non-destructive `Ctrl+A`/`C` sentinel + text restore; `KEYEVENTF_UNICODE` | `Cmd+I`, `clipboard info` check + `pbpaste`/`pbcopy` sentinel + restore | Preserves unsent drafts & non-text clipboards (images/files). |
@@ -98,11 +101,12 @@ Auto-Compact refuses to send a single keystroke unless **all 5 gates pass** (pol
 | :--- | :---: | :---: |
 | **Model Token Injection** | `0` tokens | `0` tokens |
 | **Risk Profile** | Ultra-low (official hooks + OS keystrokes) | Zero (pure read-only advisory) |
-| **Automatic `/compact` Execution** | Yes (Wait-for-Focus + 5 gates, Win & macOS) | No (manual `/compact`) |
+| **Automatic `/compact` Execution** | Yes (Shared Queue + 5 gates, Win & macOS) | No (manual `/compact`) |
+| **Notice Styles & Desktop Toast** | `card` / `compact` / `detailed` / `off` + OS Toast | Inline alert cards across all tiers |
 | **Web / Mobile Remote Control** | Yields safely + inline skip cards | Full inline cards across all tiers |
 | **Cold-Cache-Miss Diagnostic (`>=180K`)** | Pair with Compact Guard | Built-in (`coldMissEnabled`) |
 | **Dual-Plugin Deduplication** | Auto-syncs with Compact Guard | Auto-syncs with Auto-Compact |
-| **Recommended Paired Setup** | `trigger: 55%`, `waitForFocus: 180s` | `sweetSpot: 48%`, `hardCeiling: 62%` |
+| **Recommended Paired Setup** | `trigger: 55%`, `backgroundWait: 1800s` | `sweetSpot: 48%`, `hardCeiling: 62%` |
 
 ---
 
@@ -126,25 +130,25 @@ git clone https://github.com/YOIMIYA66/antigravity-auto-compact.git ~/.gemini/co
 ## Configuration (4 Persistent Layers)
 
 Settings resolve in order (highest priority wins):
-1. **Environment variables** (`AUTO_COMPACT_TRIGGER=280K`, `AUTO_COMPACT_WAIT_FOR_FOCUS_SEC=180`, etc.)
+1. **Environment variables** (`AUTO_COMPACT_TRIGGER=280K`, `AUTO_COMPACT_BACKGROUND_QUEUE=true`, `AUTO_COMPACT_BACKGROUND_WAIT_SEC=1800`, `AUTO_COMPACT_NOTICE_STYLE=card`, `AUTO_COMPACT_DESKTOP_TOAST=false`, etc.)
 2. **User persistent config** (`~/.gemini/config/auto-compact.json` — **survives `git pull`!**)
 3. **Workspace config** (`<repo>/.agents/auto-compact.json` — shareable per-project overrides)
 4. **Bundled empirical defaults** (`config.json`)
 
-Per-model overrides in `thresholdsByModel` apply on top using longest case-insensitive substring match against the active model name.
+Per-model overrides in `thresholdsByModel` apply on top using longest case-insensitive substring match against the active model name (supports `trigger`, `resetBelow`, `cooldownSeconds`, `minCallsSinceCompact`, `maxAutoCompactions`, `waitForFocusSeconds`, and `backgroundWaitSeconds`).
 
 ### One-Command CLI Customization & Diagnostics
 
 ```bash
-# Run full diagnostics (config layers, live foreground/title probe, recent outcomes)
+# Run full diagnostics (config layers, shared background queue status, live probe, recent outcomes)
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --doctor
 
 # View effective config and resolved token counts on 512K
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --show
 
-# Customize with % OR exact tokens (persisted to ~/.gemini/config/auto-compact.json)
-python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set trigger=280K --set waitForFocusSeconds=180 --set cooldownSeconds=900
-python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set 'thresholdsByModel={"claude":{"trigger":"62%","cooldownSeconds":1200}}'
+# Customize thresholds, background queue window, notice style, and native toast
+python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set trigger=280K --set backgroundWaitSeconds=1800 --set noticeStyle=card --set desktopToast=true
+python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set 'thresholdsByModel={"claude":{"trigger":"62%","cooldownSeconds":1200,"backgroundWaitSeconds":1800}}'
 
 # Test all 5 safety gates without sending keystrokes (Dry-Run)
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set dryRun=true
@@ -165,15 +169,19 @@ python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --reset
   "minCallsSinceCompact": 12,
   "maxAutoCompactions": 4,
   "settleDelaySeconds": 1.5,
-  "idleSeconds": 2.5,
   "waitForFocusSeconds": 180,
+  "backgroundQueue": true,
+  "backgroundWaitSeconds": 1800,
   "focusPollSeconds": 2.0,
+  "idleSeconds": 2.5,
   "requireForeground": true,
   "requireTitleMatch": true,
   "strictDraftCheck": true,
   "skipSubagents": true,
   "commandText": "/compact ",
   "notifyOnSkip": true,
+  "noticeStyle": "card",
+  "desktopToast": false,
   "deduplicateWithCompactGuard": true,
   "dryRun": false,
   "language": "auto",

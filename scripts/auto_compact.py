@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Auto-Compact v1.2.0: Low-risk, 5-gate, fully customizable automatic /compact plugin.
+"""Auto-Compact v1.3.0: Low-risk, 5-gate, fully customizable automatic /compact plugin.
 
 Architecture:
 - Uses ONLY official Antigravity lifecycle hooks (`Stop` + `PreInvocation`) and
@@ -10,8 +10,11 @@ Architecture:
   CJK locales (`cp936`) never fail Go `protojson.Unmarshal`.
 - 4-layer config (bundled < workspace `.agents/auto-compact.json` < user persistent
   `~/.gemini/config/auto-compact.json` < env vars) + per-model `thresholdsByModel`.
-- Deferred wait-for-focus window (`waitForFocusSeconds`, default 180s) with single
-  per-conversation lockfile and dual-plugin Compact Guard deduplication.
+- Persistent multi-conversation background queue (`backgroundQueue`, default True;
+  `backgroundWaitSeconds`, default 1800s) backed by a single lightweight shared
+  watcher, plus backward-compatible single-job wait-for-focus mode.
+- Customizable notice styles (`card`, `compact`, `detailed`, `off`) with native
+  GFM alert callouts and optional non-blocking desktop native toast notifications.
 """
 
 from __future__ import annotations
@@ -21,15 +24,17 @@ import json
 import os
 import platform
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from xml.sax.saxutils import escape as _xml_escape
 
 
-VERSION = "1.2.1"
+VERSION = "1.3.0"
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "enabled": True,
@@ -41,6 +46,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "maxAutoCompactions": 4,
     "settleDelaySeconds": 1.5,
     "waitForFocusSeconds": 180,
+    "backgroundQueue": True,
+    "backgroundWaitSeconds": 1800,
     "focusPollSeconds": 2.0,
     "idleSeconds": 2.5,
     "requireForeground": True,
@@ -49,6 +56,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "skipSubagents": True,
     "commandText": "/compact ",
     "notifyOnSkip": True,
+    "noticeStyle": "card",
+    "desktopToast": False,
     "deduplicateWithCompactGuard": True,
     "dryRun": False,
     "language": "auto",
@@ -67,7 +76,11 @@ _MODEL_OVERRIDE_KEYS = (
     "minCallsSinceCompact",
     "maxAutoCompactions",
     "waitForFocusSeconds",
+    "backgroundWaitSeconds",
 )
+
+_VALID_NOTICE_STYLES = ("card", "compact", "detailed", "off")
+BG_WATCHER_LOCK_MAX_AGE = 90.0
 
 SOFT_SKIP_OUTCOMES = frozenset({
     "not_foreground",
@@ -409,6 +422,7 @@ def _load_config_with_sources(
         "AUTO_COMPACT_MIN_CALLS": "minCallsSinceCompact",
         "AUTO_COMPACT_MAX_COMPACTIONS": "maxAutoCompactions",
         "AUTO_COMPACT_WAIT_FOR_FOCUS_SEC": "waitForFocusSeconds",
+        "AUTO_COMPACT_BACKGROUND_WAIT_SEC": "backgroundWaitSeconds",
     }
     for ek, ck in int_envs.items():
         if os.environ.get(ek):
@@ -440,6 +454,8 @@ def _load_config_with_sources(
         "AUTO_COMPACT_SKIP_SUBAGENTS": "skipSubagents",
         "AUTO_COMPACT_NOTIFY_ON_SKIP": "notifyOnSkip",
         "AUTO_COMPACT_DEDUPLICATE_COMPACT_GUARD": "deduplicateWithCompactGuard",
+        "AUTO_COMPACT_BACKGROUND_QUEUE": "backgroundQueue",
+        "AUTO_COMPACT_DESKTOP_TOAST": "desktopToast",
     }
     for ek, ck in bool_envs.items():
         if os.environ.get(ek):
@@ -452,6 +468,9 @@ def _load_config_with_sources(
     if os.environ.get("AUTO_COMPACT_LANG"):
         cfg["language"] = os.environ["AUTO_COMPACT_LANG"].strip().lower()
         active_env_keys.append("AUTO_COMPACT_LANG")
+    if os.environ.get("AUTO_COMPACT_NOTICE_STYLE"):
+        cfg["noticeStyle"] = os.environ["AUTO_COMPACT_NOTICE_STYLE"].strip().lower()
+        active_env_keys.append("AUTO_COMPACT_NOTICE_STYLE")
     if os.environ.get("AUTO_COMPACT_THRESHOLDS_BY_MODEL"):
         try:
             parsed_tbm = json.loads(os.environ["AUTO_COMPACT_THRESHOLDS_BY_MODEL"])
@@ -470,9 +489,14 @@ def _load_config_with_sources(
     cfg["maxAutoCompactions"] = max(0, int(float(cfg.get("maxAutoCompactions", 4))))
     cfg["settleDelaySeconds"] = max(0.3, min(15.0, float(cfg.get("settleDelaySeconds", 1.5))))
     cfg["waitForFocusSeconds"] = max(0, int(float(cfg.get("waitForFocusSeconds", 180))))
+    cfg["backgroundQueue"] = bool(cfg.get("backgroundQueue", True))
+    cfg["backgroundWaitSeconds"] = max(0, min(86400, int(float(cfg.get("backgroundWaitSeconds", 1800)))))
     cfg["focusPollSeconds"] = max(0.2, min(30.0, float(cfg.get("focusPollSeconds", 2.0))))
     cfg["idleSeconds"] = max(0.3, min(60.0, float(cfg.get("idleSeconds", 2.5))))
     cfg["deduplicateWithCompactGuard"] = bool(cfg.get("deduplicateWithCompactGuard", True))
+    style_raw = str(cfg.get("noticeStyle", "card")).strip().lower()
+    cfg["noticeStyle"] = style_raw if style_raw in _VALID_NOTICE_STYLES else "card"
+    cfg["desktopToast"] = bool(cfg.get("desktopToast", False))
     cfg["language"] = str(cfg.get("language", "auto")).strip().lower() or "auto"
     if not isinstance(cfg.get("thresholdsByModel"), dict):
         cfg["thresholdsByModel"] = {}
@@ -539,7 +563,12 @@ def resolve_effective_config_for_model(
         k = _LEGACY_KEY_MAP.get(raw_k, raw_k)
         if k not in _MODEL_OVERRIDE_KEYS:
             continue
-        if k in ("cooldownSeconds", "minCallsSinceCompact", "maxAutoCompactions", "waitForFocusSeconds"):
+        if k == "backgroundWaitSeconds":
+            try:
+                resolved[k] = max(0, min(86400, int(float(val))))
+            except (TypeError, ValueError):
+                pass
+        elif k in ("cooldownSeconds", "minCallsSinceCompact", "maxAutoCompactions", "waitForFocusSeconds"):
             try:
                 resolved[k] = max(0, int(float(val)))
             except (TypeError, ValueError):
@@ -585,6 +614,17 @@ def worker_lock_path(state_path: Path, conversation_id: str) -> Path:
     return state_path.parent / f".auto_compact_worker_{prefix}.lock"
 
 
+def queue_file_path(app_data_dir: Path) -> Path:
+    custom = os.environ.get("AUTO_COMPACT_QUEUE_PATH")
+    if custom and custom.strip():
+        return Path(custom.strip()).expanduser()
+    return app_data_dir / ".auto_compact_queue.json"
+
+
+def bg_watcher_lock_path(queue_path: Path) -> Path:
+    return queue_path.parent / ".auto_compact_bg_watcher.lock"
+
+
 def is_pid_alive(pid: int) -> bool:
     if not isinstance(pid, int) or pid <= 0:
         return False
@@ -625,15 +665,13 @@ def is_pid_alive(pid: int) -> bool:
         return False
 
 
-def is_worker_lock_active(
-    state_path: Path,
-    conversation_id: str,
+def is_lock_file_active(
+    lock_path: Path,
     max_age_seconds: float,
     *,
     now: Optional[float] = None,
     pid_checker: Optional[Callable[[int], bool]] = None,
 ) -> bool:
-    lock_path = worker_lock_path(state_path, conversation_id)
     if not lock_path.is_file():
         return False
     now_ts = float(now if now is not None else time.time())
@@ -654,6 +692,43 @@ def is_worker_lock_active(
         return False
 
 
+def is_worker_lock_active(
+    state_path: Path,
+    conversation_id: str,
+    max_age_seconds: float,
+    *,
+    now: Optional[float] = None,
+    pid_checker: Optional[Callable[[int], bool]] = None,
+) -> bool:
+    lock_path = worker_lock_path(state_path, conversation_id)
+    return is_lock_file_active(
+        lock_path,
+        max_age_seconds,
+        now=now,
+        pid_checker=pid_checker,
+    )
+
+
+def _atomic_write_json(path: Path, data: Any) -> None:
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        for attempt in range(3):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == 2:
+                    raise
+                time.sleep(0.01)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def load_state(path: Path) -> Dict[str, Any]:
     if not path.is_file():
         return {}
@@ -665,13 +740,50 @@ def load_state(path: Path) -> Dict[str, Any]:
 
 
 def save_state(path: Path, state: Dict[str, Any]) -> None:
+    _atomic_write_json(path, state)
+
+
+def load_queue(path: Path) -> Dict[str, Any]:
+    if not path.is_file():
+        return {}
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
     except Exception:
-        pass
+        return {}
+
+
+def save_queue(path: Path, data: Dict[str, Any]) -> None:
+    _atomic_write_json(path, data)
+
+
+def enqueue_background_job(
+    queue_path: Path,
+    job: Dict[str, Any],
+    expires_at: float,
+    *,
+    now: Optional[float] = None,
+) -> Dict[str, Any]:
+    q = load_queue(queue_path)
+    cid = str(job["conversationId"])
+    now_ts = float(now if now is not None else time.time())
+    entry = dict(job)
+    entry["enqueuedAt"] = now_ts
+    entry["expiresAt"] = float(expires_at)
+    q[cid] = entry
+    save_queue(queue_path, q)
+    return entry
+
+
+def remove_from_queue(queue_path: Path, cid: str) -> bool:
+    if not cid or not queue_path.is_file():
+        return False
+    q = load_queue(queue_path)
+    if cid not in q:
+        return False
+    del q[cid]
+    save_queue(queue_path, q)
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -807,12 +919,99 @@ _SKIP_REASONS_EN = {
 }
 
 
-def _build_pre_notice(notice_type: str, info: Dict[str, Any], lang: str) -> str:
+_SKIP_REASONS_SHORT_ZH = {
+    "not_foreground": "窗口不在前台",
+    "different_tab": "其他对话标签页",
+    "user_active": "用户正在操作",
+    "modifier_held": "快捷键按下",
+    "draft_present": "输入框有草稿",
+    "clipboard_non_text": "非文本剪贴板",
+    "db_changed": "会话已变动",
+    "unsupported_os": "不支持当前系统",
+    "dry_run": "演练模式",
+}
+
+_SKIP_REASONS_SHORT_EN = {
+    "not_foreground": "not foreground",
+    "different_tab": "different tab",
+    "user_active": "user active",
+    "modifier_held": "modifier held",
+    "draft_present": "draft present",
+    "clipboard_non_text": "non-text clipboard",
+    "db_changed": "session changed",
+    "unsupported_os": "unsupported OS",
+    "dry_run": "dry-run",
+}
+
+
+def render_progress_bar(pct: float, width: int = 10) -> str:
+    """Render a compact 10-segment visual context progress bar."""
+    clamped = max(0.0, min(100.0, float(pct)))
+    filled = max(0, min(width, int(round((clamped / 100.0) * width))))
+    return ("▰" * filled) + ("▱" * (width - filled))
+
+
+def _build_pre_notice(
+    notice_type: str,
+    info: Dict[str, Any],
+    lang: str,
+    style: str = "card",
+) -> str:
+    norm_style = str(style or "card").strip().lower()
+    if norm_style == "off":
+        return ""
+    if norm_style not in _VALID_NOTICE_STYLES:
+        norm_style = "card"
+
     used_k = f"{info.get('totalInput', 0) / 1000.0:.1f}k"
     cap_k = f"{info.get('ctxCap', DEFAULT_CTX_CAP) // 1000}k"
-    pct_i = int(round(float(info.get("pct", 0.0))))
+    pct_val = float(info.get("pct", 0.0))
+    pct_i = int(round(pct_val))
     compactions = int(info.get("compactionCount", 0))
+    bar = render_progress_bar(pct_val, width=10)
+    reason_code = str(info.get("skipReason", "unknown"))
 
+    if norm_style == "card":
+        if notice_type == "handoff_limit":
+            if lang == "zh":
+                return (
+                    f"> [!IMPORTANT]\n"
+                    f"> **Auto-Compact · 已暂停自动压缩** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · 已压 `{compactions}` 次  \n"
+                    f"> 已达 `{compactions}` 次自动压缩上限，建议本里程碑后直接 `handoff` 开新会话"
+                )
+            return (
+                f"> [!IMPORTANT]\n"
+                f"> **Auto-Compact · Auto-Compact Paused** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · `{compactions}` compactions  \n"
+                f"> Reached your {compactions}-compaction limit — start a clean `handoff` conversation after this milestone"
+            )
+
+        if lang == "zh":
+            reason_text = _SKIP_REASONS_ZH.get(reason_code, reason_code)
+            return (
+                f"> [!NOTE]\n"
+                f"> **Auto-Compact · 安全闸门已拦截** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · {reason_text}  \n"
+                f"> 如需压缩请直接输入 `/compact <下一步>`（`0` Token 注入 · 零改动原内容）"
+            )
+        reason_text = _SKIP_REASONS_EN.get(reason_code, reason_code)
+        return (
+            f"> [!NOTE]\n"
+            f"> **Auto-Compact · Safety Gate Held** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · {reason_text}  \n"
+            f"> Run `/compact <next-step>` manually when ready (`0` tokens injected · content untouched)"
+        )
+
+    if norm_style == "compact":
+        if notice_type == "handoff_limit":
+            if lang == "zh":
+                return f"> 🟣 **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · 已达 `{compactions}` 次上限 · 建议 `handoff`"
+            return f"> 🟣 **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · {compactions}-compaction limit · `handoff` recommended"
+
+        if lang == "zh":
+            reason_short = _SKIP_REASONS_SHORT_ZH.get(reason_code, reason_code)
+            return f"> ⚡ **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · {reason_short} · 手动 `/compact`"
+        reason_short = _SKIP_REASONS_SHORT_EN.get(reason_code, reason_code)
+        return f"> ⚡ **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · {reason_short} · manual `/compact`"
+
+    # style == "detailed"
     if notice_type == "handoff_limit":
         if lang == "zh":
             return (
@@ -826,7 +1025,6 @@ def _build_pre_notice(notice_type: str, info: Dict[str, Any], lang: str) -> str:
             f"- Repeated compactions inflate summary overhead; start a clean `handoff` conversation after this milestone."
         )
 
-    reason_code = str(info.get("skipReason", "unknown"))
     if lang == "zh":
         reason_text = _SKIP_REASONS_ZH.get(reason_code, reason_code)
         return (
@@ -842,16 +1040,123 @@ def _build_pre_notice(notice_type: str, info: Dict[str, Any], lang: str) -> str:
     )
 
 
+def _build_toast_message(notice_type: str, info: Dict[str, Any], lang: str) -> Tuple[str, str]:
+    used_k = f"{info.get('totalInput', 0) / 1000.0:.1f}k"
+    cap_k = f"{info.get('ctxCap', DEFAULT_CTX_CAP) // 1000}k"
+    pct_i = int(round(float(info.get("pct", 0.0))))
+    compactions = int(info.get("compactionCount", 0))
+
+    if notice_type == "triggered":
+        conv_title = str(info.get("expectedTitle", "") or "").strip()
+        if lang == "zh":
+            title = "Auto-Compact · 已触发 /compact"
+            body = f"{pct_i}% ({used_k}/{cap_k})" + (f" · {conv_title}" if conv_title else "")
+            return title, body
+        title = "Auto-Compact · /compact Triggered"
+        body = f"{pct_i}% ({used_k}/{cap_k})" + (f" · {conv_title}" if conv_title else "")
+        return title, body
+
+    if notice_type == "handoff_limit":
+        if lang == "zh":
+            return (
+                "Auto-Compact · 已暂停自动压缩",
+                f"{pct_i}% ({used_k}/{cap_k}) · 已达 {compactions} 次上限，建议 handoff 开新会话",
+            )
+        return (
+            "Auto-Compact · Auto-Compact Paused",
+            f"{pct_i}% ({used_k}/{cap_k}) · Reached {compactions}-compaction limit; handoff recommended",
+        )
+
+    reason_code = str(info.get("skipReason", "unknown"))
+    if lang == "zh":
+        reason_short = _SKIP_REASONS_SHORT_ZH.get(reason_code, reason_code)
+        return (
+            "Auto-Compact · 安全闸门已拦截",
+            f"{pct_i}% ({used_k}/{cap_k}) · {reason_short} · 可手动输入 /compact",
+        )
+    reason_short = _SKIP_REASONS_SHORT_EN.get(reason_code, reason_code)
+    return (
+        "Auto-Compact · Safety Gate Held",
+        f"{pct_i}% ({used_k}/{cap_k}) · {reason_short} · Run /compact manually",
+    )
+
+
+def send_desktop_toast(title: str, body: str) -> bool:
+    """Fire a non-blocking, zero-dependency native OS toast notification (fail-open)."""
+    safe_title = str(title or "Auto-Compact").strip()[:120]
+    safe_body = str(body or "").strip()[:240]
+    try:
+        if sys.platform == "win32":
+            ps_exe = shutil.which("powershell.exe") or shutil.which("powershell") or "powershell.exe"
+            ps_script = (
+                "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; "
+                "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null; "
+                "$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; "
+                "$xml.LoadXml('<toast><visual><binding template=\"ToastText02\"><text id=\"1\">' + $env:AGY_TOAST_TITLE + '</text><text id=\"2\">' + $env:AGY_TOAST_BODY + '</text></binding></visual></toast>'); "
+                "$toast = [Windows.UI.Notifications.ToastNotification]::new($xml); "
+                "$appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'; "
+                "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)"
+            )
+            env = dict(os.environ)
+            env["AGY_TOAST_TITLE"] = _xml_escape(safe_title)
+            env["AGY_TOAST_BODY"] = _xml_escape(safe_body)
+            CREATE_NO_WINDOW = 0x08000000
+            DETACHED_PROCESS = 0x00000008
+            CREATE_NEW_PROCESS_GROUP = 0x00000200
+            subprocess.Popen(
+                [ps_exe, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                env=env,
+                creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+            )
+            return True
+
+        if sys.platform == "darwin":
+            subprocess.Popen(
+                [
+                    "osascript",
+                    "-e",
+                    "on run argv",
+                    "-e",
+                    "display notification (item 2 of argv) with title (item 1 of argv)",
+                    "-e",
+                    "end run",
+                    "--",
+                    safe_title,
+                    safe_body,
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                start_new_session=True,
+            )
+            return True
+
+        notify_bin = shutil.which("notify-send")
+        if notify_bin:
+            subprocess.Popen(
+                [notify_bin, "--", safe_title, safe_body],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                start_new_session=True,
+            )
+            return True
+    except Exception:
+        pass
+    return False
+
+
 # ---------------------------------------------------------------------------
-# Detached worker launcher
+# Detached worker launchers
 # ---------------------------------------------------------------------------
 
-def spawn_trigger_worker(job: Dict[str, Any], worker_script: Optional[Path] = None) -> bool:
-    script = worker_script or (Path(__file__).resolve().parent / "trigger_worker.py")
-    if not script.is_file():
-        return False
-
-    cmd = [sys.executable, str(script), "--job-json", json.dumps(job, ensure_ascii=True)]
+def _detached_popen_kwargs() -> Dict[str, Any]:
     kwargs: Dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
@@ -865,9 +1170,41 @@ def spawn_trigger_worker(job: Dict[str, Any], worker_script: Optional[Path] = No
         kwargs["creationflags"] = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
     else:
         kwargs["start_new_session"] = True
+    return kwargs
 
+
+def spawn_trigger_worker(job: Dict[str, Any], worker_script: Optional[Path] = None) -> bool:
+    script = worker_script or (Path(__file__).resolve().parent / "trigger_worker.py")
+    if not script.is_file():
+        return False
+
+    cmd = [sys.executable, str(script), "--job-json", json.dumps(job, ensure_ascii=True)]
     try:
-        subprocess.Popen(cmd, **kwargs)
+        subprocess.Popen(cmd, **_detached_popen_kwargs())
+        return True
+    except Exception:
+        return False
+
+
+def spawn_queue_watcher(
+    queue_path: Path,
+    lock_path: Path,
+    worker_script: Optional[Path] = None,
+) -> bool:
+    script = worker_script or (Path(__file__).resolve().parent / "trigger_worker.py")
+    if not script.is_file():
+        return False
+
+    cmd = [
+        sys.executable,
+        str(script),
+        "--watch-queue",
+        str(queue_path),
+        "--lock-path",
+        str(lock_path),
+    ]
+    try:
+        subprocess.Popen(cmd, **_detached_popen_kwargs())
         return True
     except Exception:
         return False
@@ -948,6 +1285,8 @@ def evaluate_stop_hook(
         conv_state["pendingSkipNotice"] = None
         conv_state["lastOutcome"] = ""
         conv_state["lastOutcomeAt"] = 0
+        conv_state["queuedAt"] = 0
+        remove_from_queue(queue_file_path(app_dir), conversation_id)
 
     max_auto = int(eff_cfg.get("maxAutoCompactions", 4))
     if max_auto > 0 and compactions >= max_auto:
@@ -973,13 +1312,18 @@ def evaluate_stop_hook(
         return allow
 
     wait_sec = max(0, int(float(eff_cfg.get("waitForFocusSeconds", 180))))
+    bg_queue_enabled = bool(eff_cfg.get("backgroundQueue", True))
+    bg_wait_sec = max(0, min(86400, int(float(eff_cfg.get("backgroundWaitSeconds", 1800)))))
     poll_sec = max(0.2, float(eff_cfg.get("focusPollSeconds", 2.0)))
-    last_attempt = float(conv_state.get("lastAttemptAt", 0.0))
+    last_attempt = max(
+        float(conv_state.get("lastAttemptAt", 0.0)),
+        float(conv_state.get("lastTriggerAttemptAt", 0.0)),
+    )
     last_outcome = str(conv_state.get("lastOutcome", ""))
     last_outcome_at = float(conv_state.get("lastOutcomeAt", 0.0))
 
-    # Prevent spawning duplicate workers while a wait-for-focus worker holds a fresh active lock
-    if last_outcome in SOFT_SKIP_OUTCOMES or wait_sec > 0:
+    # Prevent spawning duplicate workers while a single-job wait-for-focus worker holds a fresh active lock
+    if not bg_queue_enabled and (last_outcome in SOFT_SKIP_OUTCOMES or wait_sec > 0):
         max_lock_age = max(60.0, float(wait_sec) + 30.0)
         if is_worker_lock_active(st_path, conversation_id, max_lock_age, now=now_ts):
             return allow
@@ -995,12 +1339,7 @@ def evaluate_stop_hook(
     if now_ts - ref_ts < effective_cooldown:
         return allow
 
-    conv_state["compactionCount"] = compactions
-    conv_state["lastAttemptAt"] = now_ts
-    conv_state["lastPct"] = round(pct, 1)
-    all_state[conversation_id] = conv_state
-    save_state(st_path, all_state)
-
+    lang_hint = detect_language(str(eff_cfg.get("language", "auto")), last_input)
     job = {
         "conversationId": conversation_id,
         "appDataDir": str(app_dir),
@@ -1014,15 +1353,55 @@ def evaluate_stop_hook(
         "cfg": {
             "settleDelaySeconds": eff_cfg["settleDelaySeconds"],
             "waitForFocusSeconds": wait_sec,
+            "backgroundWaitSeconds": bg_wait_sec,
             "focusPollSeconds": poll_sec,
             "idleSeconds": eff_cfg["idleSeconds"],
             "requireForeground": eff_cfg["requireForeground"],
             "requireTitleMatch": eff_cfg["requireTitleMatch"],
             "strictDraftCheck": eff_cfg["strictDraftCheck"],
             "commandText": eff_cfg["commandText"],
+            "desktopToast": bool(eff_cfg.get("desktopToast", False)),
+            "language": lang_hint,
             "dryRun": eff_cfg["dryRun"],
         },
     }
+
+    if bg_queue_enabled:
+        qpath = queue_file_path(app_dir)
+        bg_lock = bg_watcher_lock_path(qpath)
+        expires_at = now_ts + float(max(wait_sec, bg_wait_sec))
+        enqueue_background_job(qpath, job, expires_at, now=now_ts)
+
+        conv_state["compactionCount"] = compactions
+        conv_state["lastAttemptAt"] = now_ts
+        conv_state["lastTriggerAttemptAt"] = now_ts
+        conv_state["queuedAt"] = now_ts
+        conv_state["lastPct"] = round(pct, 1)
+        all_state[conversation_id] = conv_state
+        save_state(st_path, all_state)
+
+        watcher_active = is_lock_file_active(bg_lock, BG_WATCHER_LOCK_MAX_AGE, now=now_ts)
+        if not watcher_active:
+            if launcher is not None:
+                launch_payload = dict(
+                    job,
+                    mode="watch_queue",
+                    queuePath=str(qpath),
+                    lockPath=str(bg_lock),
+                    enqueuedAt=now_ts,
+                    expiresAt=expires_at,
+                )
+                launcher(launch_payload)
+            else:
+                spawn_queue_watcher(qpath, bg_lock)
+        return allow
+
+    conv_state["compactionCount"] = compactions
+    conv_state["lastAttemptAt"] = now_ts
+    conv_state["lastTriggerAttemptAt"] = now_ts
+    conv_state["lastPct"] = round(pct, 1)
+    all_state[conversation_id] = conv_state
+    save_state(st_path, all_state)
 
     launch_fn = launcher if launcher is not None else spawn_trigger_worker
     launch_fn(job)
@@ -1041,6 +1420,7 @@ def evaluate_pre_hook(
     cfg: Optional[Dict[str, Any]] = None,
     app_data_dir: Optional[Path] = None,
     now: Optional[float] = None,
+    toast_sender: Optional[Callable[[str, str], bool]] = None,
 ) -> Dict[str, Any]:
     if not isinstance(payload, dict) or payload.get("invocationNum", 0) != 0:
         return {}
@@ -1051,6 +1431,9 @@ def evaluate_pre_hook(
     conversation_id = conversation_id.strip()
 
     app_dir = app_data_dir if app_data_dir is not None else resolve_app_data_dir(payload)
+    # User ran /compact or sent a new message in this conversation: proactively remove any stale queued job
+    remove_from_queue(queue_file_path(app_dir), conversation_id)
+
     st_path = state_file_path(payload, app_dir)
     all_state = load_state(st_path)
     conv_state = all_state.get(conversation_id)
@@ -1073,6 +1456,11 @@ def evaluate_pre_hook(
     )
 
     lang = detect_language(str(cfg.get("language", "auto")), last_input)
+    notice_style = str(cfg.get("noticeStyle", "card")).strip().lower()
+    if notice_style not in _VALID_NOTICE_STYLES:
+        notice_style = "card"
+    desktop_toast = bool(cfg.get("desktopToast", False))
+    toast_fn = toast_sender if toast_sender is not None else send_desktop_toast
     dedup_cg = bool(cfg.get("deduplicateWithCompactGuard", True))
     cg_conv = _load_sibling_compact_guard_conv(st_path, conversation_id) if dedup_cg else {}
     now_ts = float(now if now is not None else time.time())
@@ -1110,12 +1498,19 @@ def evaluate_pre_hook(
         conv_state["lastNotifiedAt"] = int(now_ts)
         all_state[conversation_id] = conv_state
         save_state(st_path, all_state)
+        if desktop_toast:
+            t_title, t_body = _build_toast_message("handoff_limit", info, lang)
+            toast_fn(t_title, t_body)
+        if notice_style == "off":
+            return {}
         return {
             "injectSteps": [
                 {
                     "systemMessage": {
                         "systemMessage": "",
-                        "metadata": {"user_markdown": _build_pre_notice("handoff_limit", info, lang)},
+                        "metadata": {
+                            "user_markdown": _build_pre_notice("handoff_limit", info, lang, style=notice_style)
+                        },
                     }
                 }
             ]
@@ -1171,12 +1566,19 @@ def evaluate_pre_hook(
 
         conv_state["lastNotifiedAt"] = int(now_ts)
         save_state(st_path, all_state)
+        if desktop_toast:
+            t_title, t_body = _build_toast_message("skip", display_info, lang)
+            toast_fn(t_title, t_body)
+        if notice_style == "off":
+            return {}
         return {
             "injectSteps": [
                 {
                     "systemMessage": {
                         "systemMessage": "",
-                        "metadata": {"user_markdown": _build_pre_notice("skip", display_info, lang)},
+                        "metadata": {
+                            "user_markdown": _build_pre_notice("skip", display_info, lang, style=notice_style)
+                        },
                     }
                 }
             ]
@@ -1387,12 +1789,42 @@ def run_doctor(
         k: format_threshold_label(cfg[k], parse_threshold(cfg[k], 200_000), 200_000)
         for k in ("trigger", "resetBelow")
     }
+    qpath = queue_file_path(resolved_app_dir)
+    bg_lock = bg_watcher_lock_path(qpath)
+    raw_queue = load_queue(qpath)
+    now_ts = time.time()
+    queued_conversations: List[Dict[str, Any]] = []
+    for qcid, entry in raw_queue.items():
+        if not isinstance(entry, dict):
+            continue
+        exp = float(entry.get("expiresAt", 0.0))
+        queued_conversations.append(
+            {
+                "cidPrefix": str(qcid)[:12],
+                "title": str(entry.get("expectedTitle", "")),
+                "pct": entry.get("pct"),
+                "enqueuedAt": entry.get("enqueuedAt"),
+                "expiresInSeconds": max(0, int(round(exp - now_ts))) if exp > 0 else 0,
+            }
+        )
+    watcher_active = is_lock_file_active(bg_lock, BG_WATCHER_LOCK_MAX_AGE, now=now_ts)
     return {
         "version": VERSION,
         "pythonVersion": platform.python_version(),
         "stdoutEncoding": getattr(sys.stdout, "encoding", None) or "unknown",
         "platform": sys.platform,
         "supportedDesktopTrigger": sys.platform in ("win32", "darwin"),
+        "noticeStyle": cfg["noticeStyle"],
+        "desktopToast": cfg["desktopToast"],
+        "backgroundQueue": cfg["backgroundQueue"],
+        "backgroundWaitSeconds": cfg["backgroundWaitSeconds"],
+        "backgroundQueueStatus": {
+            "queuePath": str(qpath),
+            "watcherLockPath": str(bg_lock),
+            "watcherActive": watcher_active,
+            "queuedCount": len(queued_conversations),
+            "queuedConversations": queued_conversations,
+        },
         "configSources": sources,
         "effectiveConfig": cfg,
         "resolvedOn512k": resolved_512k,
@@ -1413,15 +1845,19 @@ def _coerce_cli_value(key: str, raw: str) -> Any:
         return None
     if key in (
         "enabled",
+        "backgroundQueue",
         "requireForeground",
         "requireTitleMatch",
         "strictDraftCheck",
         "skipSubagents",
         "notifyOnSkip",
+        "desktopToast",
         "deduplicateWithCompactGuard",
         "dryRun",
     ):
         return _parse_bool(raw)
+    if key == "backgroundWaitSeconds":
+        return max(0, min(86400, int(float(raw))))
     if key in (
         "cooldownSeconds",
         "softSkipRetrySeconds",
@@ -1432,6 +1868,10 @@ def _coerce_cli_value(key: str, raw: str) -> Any:
         return max(0, int(float(raw)))
     if key in ("settleDelaySeconds", "focusPollSeconds", "idleSeconds"):
         return float(raw)
+    if key == "noticeStyle":
+        if low not in _VALID_NOTICE_STYLES:
+            raise ValueError(f"noticeStyle must be one of: {', '.join(_VALID_NOTICE_STYLES)}")
+        return low
     if key == "thresholdsByModel":
         parsed = json.loads(raw)
         if not isinstance(parsed, dict):

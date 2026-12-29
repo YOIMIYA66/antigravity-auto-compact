@@ -1,9 +1,17 @@
 #!/usr/bin/env python3
-"""Detached 5-gate safe trigger worker for Antigravity Auto-Compact v1.2.0.
+"""Detached 5-gate safe trigger worker & shared background queue watcher for Antigravity Auto-Compact v1.3.0.
 
 Runs after a Stop hook returns `{"decision": "allow"}` so the Antigravity Desktop
-UI settles into Idle, then polls up to `waitForFocusSeconds` (guarded by an atomic
-per-conversation lockfile) checking all 5 safety gates:
+UI settles into Idle. Supports two modes:
+  - Shared background queue mode (`--watch-queue`, default): a single lightweight
+    singleton watcher monitors a persistent multi-conversation queue for up to
+    `backgroundWaitSeconds` (default 1800s), pruning expired or DB-changed items
+    and compacting any queued conversation cleanly the instant the user switches
+    back to that tab and pauses `idleSeconds`.
+  - Single-job wait-for-focus mode (`--job-json`, when `backgroundQueue=false`):
+    polls up to `waitForFocusSeconds` guarded by an atomic per-conversation lockfile.
+
+All triggers verify all 5 safety gates:
   1. Live DB re-check (no new turn started and no compaction already happened)
   2. Foreground window process == Antigravity (never steals focus)
   3. Foreground window title matches expected conversation title (never compacts wrong tab)
@@ -185,6 +193,22 @@ def release_worker_lock(lock_path: Path) -> None:
                 pass
             lock_path.unlink(missing_ok=True)
     except OSError:
+        pass
+
+
+def refresh_worker_lock(
+    lock_path: Path,
+    *,
+    now_wall: Callable[[], float] = time.time,
+) -> None:
+    """Refresh lockfile heartbeat timestamp so long-running queue watches stay fresh."""
+    try:
+        if lock_path.is_file():
+            existing = json.loads(lock_path.read_text(encoding="utf-8"))
+            if isinstance(existing, dict) and existing.get("pid") not in (None, os.getpid()):
+                return
+        ac._atomic_write_json(lock_path, {"pid": os.getpid(), "startedAt": float(now_wall())})
+    except Exception:
         pass
 
 
@@ -669,8 +693,63 @@ end tell
 
 
 # ---------------------------------------------------------------------------
-# Worker entrypoint (with single-worker lockfile + wait-for-focus polling)
+# Worker entrypoint (single-job mode + shared multi-conversation queue watcher)
 # ---------------------------------------------------------------------------
+
+def _is_antigravity_proc(proc_name: str) -> bool:
+    low = (proc_name or "").strip().lower()
+    return low in ("antigravity.exe", "antigravity") or low.startswith("antigravity")
+
+
+def _probe_foreground() -> Tuple[str, str]:
+    """Read-only foreground (process_name, window_title) probe (1 call per tick)."""
+    if sys.platform == "win32":
+        try:
+            _hwnd, proc_name, win_title = _win_foreground_info()
+            return proc_name, win_title
+        except Exception:
+            return "", ""
+    if sys.platform == "darwin":
+        try:
+            rc1, app_name = _mac_run_osascript(
+                'tell application "System Events" to get name of first application process whose frontmost is true'
+            )
+            if rc1 != 0:
+                return "", ""
+            rc2, win_title = _mac_run_osascript(
+                'tell application "System Events" to tell (first application process whose frontmost is true) to get name of front window'
+            )
+            return app_name.strip().lower(), (win_title if rc2 == 0 else "")
+        except Exception:
+            return "", ""
+    return "", ""
+
+
+def _maybe_send_trigger_toast(
+    job: Dict[str, Any],
+    toast_sender: Optional[Callable[[str, str], bool]] = None,
+) -> None:
+    cfg = job.get("cfg", {})
+    if not cfg.get("desktopToast", False):
+        return
+    lang = ac.detect_language(
+        str(cfg.get("language", "auto")),
+        str(job.get("expectedTitle", "")),
+    )
+    info = {
+        "totalInput": job.get("totalInput", 0),
+        "ctxCap": job.get("ctxCap", ac.DEFAULT_CTX_CAP),
+        "pct": job.get("pct", 0.0),
+        "compactionCount": job.get("expectedCompactions", 0),
+        "expectedTitle": job.get("expectedTitle", ""),
+    }
+    title, body = ac._build_toast_message("triggered", info, lang)
+    sender = toast_sender if toast_sender is not None else ac.send_desktop_toast
+    try:
+        sender(title, body)
+    except Exception:
+        pass
+
 
 def _db_matches_expected(app_dir: Path, cid: str, job: Dict[str, Any]) -> bool:
     metrics = ac.read_conversation_metrics(app_dir, cid)
@@ -689,6 +768,7 @@ def run_job(
     clock: Callable[[], float] = time.monotonic,
     sleeper: Callable[[float], None] = time.sleep,
     gate_runner: Optional[Callable[[Dict[str, Any]], Tuple[bool, str]]] = None,
+    toast_sender: Optional[Callable[[str, str], bool]] = None,
     lock_enabled: bool = True,
     now_wall: Callable[[], float] = time.time,
     pid_checker: Optional[Callable[[int], bool]] = None,
@@ -739,7 +819,10 @@ def run_job(
                 return False, "unsupported_os"
 
             ok, reason = runner(job)
-            if ok or reason not in SOFT_GATE_REASONS:
+            if ok:
+                _maybe_send_trigger_toast(job, toast_sender=toast_sender)
+                return ok, reason
+            if reason not in SOFT_GATE_REASONS:
                 return ok, reason
 
             last_reason = reason
@@ -750,6 +833,169 @@ def run_job(
     finally:
         if lock_path is not None:
             release_worker_lock(lock_path)
+
+
+def run_queue_watcher(
+    queue_path: Path,
+    lock_path: Path,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    now_wall: Callable[[], float] = time.time,
+    sleeper: Callable[[float], None] = time.sleep,
+    foreground_probe: Optional[Callable[[], Tuple[str, str]]] = None,
+    gate_runner: Optional[Callable[[Dict[str, Any]], Tuple[bool, str]]] = None,
+    toast_sender: Optional[Callable[[str, str], bool]] = None,
+    lock_enabled: bool = True,
+    pid_checker: Optional[Callable[[int], bool]] = None,
+) -> Dict[str, str]:
+    """Run singleton shared watcher over a persistent multi-conversation background queue."""
+    outcomes: Dict[str, str] = {}
+    if lock_enabled:
+        if not acquire_worker_lock(
+            lock_path,
+            ac.BG_WATCHER_LOCK_MAX_AGE,
+            now_wall=now_wall,
+            pid_checker=pid_checker,
+        ):
+            return outcomes
+
+    if gate_runner is not None:
+        runner: Optional[Callable[[Dict[str, Any]], Tuple[bool, str]]] = gate_runner
+    elif sys.platform == "win32":
+        runner = execute_windows_gates
+    elif sys.platform == "darwin":
+        runner = execute_macos_gates
+    else:
+        runner = None
+
+    probe_fn = foreground_probe if foreground_probe is not None else _probe_foreground
+    last_reasons: Dict[str, str] = {}
+    last_heartbeat = float(now_wall())
+    _ = clock  # retained for deterministic caller symmetry
+
+    try:
+        while True:
+            now_ts = float(now_wall())
+            if lock_enabled and (now_ts - last_heartbeat) >= 20.0:
+                refresh_worker_lock(lock_path, now_wall=now_wall)
+                last_heartbeat = now_ts
+
+            # 1. Reload queue; if empty -> release lock and exit cleanly
+            queue = ac.load_queue(queue_path)
+            if not queue:
+                break
+
+            active_jobs: Dict[str, Dict[str, Any]] = {}
+
+            # 2. Prune expired items + 3. Re-check live SQLite DB for every queued item
+            for cid, job in list(queue.items()):
+                if not isinstance(job, dict):
+                    ac.remove_from_queue(queue_path, cid)
+                    continue
+
+                expires_at = float(job.get("expiresAt", 0.0))
+                if expires_at > 0 and now_ts >= expires_at:
+                    ac.remove_from_queue(queue_path, cid)
+                    final_reason = last_reasons.pop(cid, None) or str(
+                        job.get("lastSoftReason") or "not_foreground"
+                    )
+                    record_outcome(job, False, final_reason)
+                    outcomes[cid] = final_reason
+                    continue
+
+                app_dir_str = job.get("appDataDir")
+                if not app_dir_str or not _db_matches_expected(Path(app_dir_str), cid, job):
+                    ac.remove_from_queue(queue_path, cid)
+                    last_reasons.pop(cid, None)
+                    record_outcome(job, False, "db_changed")
+                    outcomes[cid] = "db_changed"
+                    continue
+
+                active_jobs[cid] = job
+
+            if not active_jobs:
+                # Re-check queue immediately (exits cleanly if empty, or picks up newly enqueued work)
+                continue
+
+            # 4. Probe foreground (proc_name, window_title) ONCE per tick
+            try:
+                proc_name, win_title = probe_fn()
+            except Exception:
+                proc_name, win_title = "", ""
+
+            # 5. Match foreground & title against queued items and execute 5 gates on match
+            triggered_or_removed = False
+            for cid, job in list(active_jobs.items()):
+                job_cfg = job.get("cfg", {})
+                require_fg = bool(job_cfg.get("requireForeground", True))
+                require_title = bool(job_cfg.get("requireTitleMatch", True))
+
+                if require_fg and not _is_antigravity_proc(proc_name):
+                    last_reasons[cid] = "not_foreground"
+                    continue
+
+                if require_title and not titles_match(win_title, str(job.get("expectedTitle", ""))):
+                    last_reasons[cid] = "different_tab"
+                    continue
+
+                # Honor per-job settleDelaySeconds before firing gates
+                enqueued_at = float(job.get("enqueuedAt", 0.0))
+                settle = float(job_cfg.get("settleDelaySeconds", 1.5))
+                if enqueued_at > 0 and settle > 0 and (now_ts - enqueued_at) < settle:
+                    continue
+
+                # Re-verify live DB right before triggering
+                if not _db_matches_expected(Path(job["appDataDir"]), cid, job):
+                    ac.remove_from_queue(queue_path, cid)
+                    last_reasons.pop(cid, None)
+                    record_outcome(job, False, "db_changed")
+                    outcomes[cid] = "db_changed"
+                    active_jobs.pop(cid, None)
+                    triggered_or_removed = True
+                    continue
+
+                if runner is None:
+                    ok, reason = False, "unsupported_os"
+                else:
+                    ok, reason = runner(job)
+
+                if ok:
+                    ac.remove_from_queue(queue_path, cid)
+                    last_reasons.pop(cid, None)
+                    record_outcome(job, True, "triggered")
+                    outcomes[cid] = "triggered"
+                    active_jobs.pop(cid, None)
+                    _maybe_send_trigger_toast(job, toast_sender=toast_sender)
+                    triggered_or_removed = True
+                    # Only trigger one conversation per tick; remaining queued tabs continue next tick
+                    break
+                if reason not in SOFT_GATE_REASONS:
+                    ac.remove_from_queue(queue_path, cid)
+                    last_reasons.pop(cid, None)
+                    record_outcome(job, False, reason)
+                    outcomes[cid] = reason
+                    active_jobs.pop(cid, None)
+                    triggered_or_removed = True
+                    continue
+
+                # Soft gate failure (user_active, draft_present, etc.): stay queued & retry next tick
+                last_reasons[cid] = reason
+
+            if triggered_or_removed and not active_jobs:
+                # Re-check queue immediately without unnecessary extra sleep
+                continue
+
+            poll_candidates = [
+                max(0.2, float(j.get("cfg", {}).get("focusPollSeconds", 2.0)))
+                for j in active_jobs.values()
+            ]
+            poll_sec = min(poll_candidates) if poll_candidates else 2.0
+            sleeper(poll_sec)
+    finally:
+        if lock_enabled:
+            release_worker_lock(lock_path)
+
+    return outcomes
 
 
 def record_outcome(job: Dict[str, Any], ok: bool, reason: str) -> None:
@@ -786,13 +1032,20 @@ def record_outcome(job: Dict[str, Any], ok: bool, reason: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Auto-Compact 5-gate detached worker")
-    parser.add_argument("--job-json", required=True)
+    parser.add_argument("--job-json", default=None)
+    parser.add_argument("--watch-queue", default=None)
+    parser.add_argument("--lock-path", default=None)
     args = parser.parse_args()
     try:
-        job = json.loads(args.job_json)
-        ok, reason = run_job(job)
-        if reason != "already_waiting":
-            record_outcome(job, ok, reason)
+        if args.watch_queue:
+            qpath = Path(args.watch_queue)
+            lpath = Path(args.lock_path) if args.lock_path else ac.bg_watcher_lock_path(qpath)
+            run_queue_watcher(qpath, lpath)
+        elif args.job_json:
+            job = json.loads(args.job_json)
+            ok, reason = run_job(job)
+            if reason != "already_waiting":
+                record_outcome(job, ok, reason)
     except Exception:
         pass
     return 0

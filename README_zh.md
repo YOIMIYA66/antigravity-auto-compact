@@ -1,7 +1,7 @@
 <div align="center">
   <img src="./assets/logo.svg" width="128" height="128" alt="Auto-Compact Logo" />
   <h1>Auto-Compact</h1>
-  <p><strong>Google Antigravity 桌面端低风险、失焦等待、五重安全闸门自动 <code>/compact</code> 插件</strong></p>
+  <p><strong>Google Antigravity 桌面端低风险、多会话后台队列、五重安全闸门自动 <code>/compact</code> 插件</strong></p>
 
   <p>
     <a href="./README.md">English</a> ·
@@ -27,12 +27,13 @@
 
 ## 为什么做 Auto-Compact？
 
-Google Antigravity 桌面端内置自动压缩要拖到 **`~495k–512k`（`~97%`）** 才触发。**Auto-Compact v1.2** 采用能实现真·自动压缩前提下风险最低的纯本地架构：
+Google Antigravity 桌面端内置自动压缩要拖到 **`~495k–512k`（`~97%`）** 才触发。**Auto-Compact v1.3** 采用能实现真·自动压缩前提下风险最低的纯本地架构：
 
 1. **绝不修改客户端二进制、绝不注入 Electron DOM、绝不调用未公开内部 RPC、绝不联网**。
 2. 借助官方 `Stop` + `PreInvocation` Hook 只读本地 SQLite（`?mode=ro`）。
-3. **失焦温和等待窗口（默认 `180s`）**：Agent 干活期间你可以放心切到浏览器、VS Code 或 Codex；独立单实例 Worker 每 `2s` 静默巡检（绝不抢焦点、绝不碰剪贴板），若 SQLite 发现你发了新消息或已手动压缩会**立刻退出**；一旦你切回该标签页且键鼠空闲，立即无感自动 `/compact`。
+3. **持久化多会话后台队列（`backgroundQueue: true`，默认 `1800s` / 30 分钟）**：在会话 A 发完任务后切去会话 B/C 忙 5–20 分钟，单个轻量共享守护进程统一照看所有待压缩会话（绝不抢焦点、绝不碰剪贴板）；若 SQLite 发现你已手动 `/compact` 或发了新消息会**自动移出队列**；等你切回任意待压缩标签页并停手 `idleSeconds` 秒，立即无感自动 `/compact`。
 4. **Windows 与 macOS 五重安全闸门完整对齐**，全部放行后发送官方快捷键 **`Ctrl/Cmd+I` → `/compact ` → `Enter`** —— 服务端视角与你手动输入 `/compact` 回车 **100% 完全一致**。
+5. **可定制提醒样式（`card` / `compact` / `detailed` / `off`）+ 可选原生桌面 Toast（`desktopToast`）**：默认 `card` 样式采用 Antigravity 原生渲染的 GitHub Alert 卡片（`> [!NOTE]` / `> [!IMPORTANT]`）与 10 格可视化进度条（`▰`/`▱`），`0` Token 模型注入。
 
 > 可与纯提醒姊妹插件 **[Compact Guard](https://github.com/YOIMIYA66/antigravity-compact-guard)** 完美协同（`48%` 提前提醒 → `55%` 自动压缩 → `62%` 红线兜底，双插件自动去重不叠卡片）。
 
@@ -43,19 +44,21 @@ Google Antigravity 桌面端内置自动压缩要拖到 **`~495k–512k`（`~97%
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/architecture-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="./assets/architecture-light.svg" />
-  <img src="./assets/architecture-light.svg" alt="Auto-Compact v1.2 失焦等待与五重安全闸门架构图" width="100%" />
+  <img src="./assets/architecture-light.svg" alt="Auto-Compact v1.3 多会话后台队列与五重安全闸门架构图" width="100%" />
 </picture>
 
 ---
 
-## v1.2.0 重点升级
+## v1.3.0 重点升级
 
-- **失焦等待窗口（`waitForFocusSeconds: 180`）+ 单会话原子锁**：彻底解决 Agent 干活时切去其他窗口导致的 `not_foreground` 漏触发；原子锁文件（`O_CREAT | O_EXCL` + 死进程锁自动回收）确保不会叠加重复轮询进程。
-- **彻底修复 Windows 中文代码页（`cp936`）导致内联卡片丢失的问题（桌面端 / 网页端 / 手机端全端生效）**：Hook 输入严格 UTF-8 解码，输出严格采用 ASCII 转义 JSON（`ensure_ascii=True`），彻底消除 Go `protojson` 报错丢弃卡片。
-- **macOS 五重安全闸门完整对齐**：新增 `ioreg -c IOHIDSystem`（`HIDIdleTime`）键鼠空闲检测，以及 `osascript` `clipboard info` + `pbpaste`/`pbcopy` 非破坏性草稿检测与文本剪贴板原样还原（遇截图/文件剪贴板自动安全跳过）。
-- **4 层配置 + 按模型差异化阈值（`thresholdsByModel`）**：新增项目级 `.agents/auto-compact.json` 与按模型子串匹配阈值/冷却参数。
-- **双插件智能去重**：与 **[Compact Guard](https://github.com/YOIMIYA66/antigravity-compact-guard)** 同装时自动协同，同一轮绝不堆叠两张卡片。
-- **内置 Skill 与 `--doctor` 一键体检**：支持对话中直接查看/调整配置，并提供 `--doctor` 只读探测当前前台窗口、标题匹配与历史触发/跳过日志。
+- **持久化多会话后台队列（`backgroundQueue: true`，`backgroundWaitSeconds: 1800`）**：彻底解决多标签页并行开发时超过 180 秒失焦窗口导致漏压缩的问题。单实例共享 Watcher（带心跳续期原子锁）统一守护全部排队会话（支持 `0..86400s` 及按模型覆盖）：切到 B 标签页时先压缩 B、同时保留 A 排队；稍后切回 A 时再无缝压缩 A；队列清空后守护进程自动退出。手动 `/compact` 或发送新消息会立刻清理该会话的排队记录。将 `backgroundQueue` 设为 `false` 可随时回退 v1.2 单任务模式。
+- **4 种可定制提醒卡片样式（`noticeStyle`: `card` | `compact` | `detailed` | `off`）**：
+  - `card` *（默认）*：两行式原生 GitHub Alert 卡片（`> [!NOTE]` / `> [!IMPORTANT]`）+ 10 格进度条（`▰▰▰▰▰▰▱▱▱▱`），在 Antigravity 聊天窗口自带彩色左边框与徽章。
+  - `compact`：单行 `>` 胶囊提示，适合极简风格或 CLI TUI 用户。
+  - `detailed`：经典多行完整说明格式。
+  - `off`：静默关闭内联卡片注入。
+- **可选系统原生桌面 Toast（`desktopToast: false`）**：零依赖、非阻塞、失败不报错的操作系统通知（Windows WinRT Toast / macOS `osascript` / Linux `notify-send`），在触发成功、安全闸门拦截或达到 `handoff` 上限时提醒（即使 `noticeStyle: "off"` 也可单独启用）。
+- **`--doctor` 体检增强**：新增展示 `noticeStyle`、`desktopToast`、`backgroundQueue`、`backgroundWaitSeconds`、当前排队中的后台会话列表以及共享 Watcher 是否在线。
 
 ---
 
@@ -77,12 +80,12 @@ Google Antigravity 桌面端内置自动压缩要拖到 **`~495k–512k`（`~97%
 
 ## 五重安全闸门（Windows & macOS 完整对齐）
 
-只要任意一道闸门未通过，Auto-Compact 都会**绝不发送任何按键**（在 `waitForFocusSeconds` 窗口内温和等待，超时后安全退出）：
+只要任意一道闸门未通过，Auto-Compact 都会**绝不发送任何按键**（在 `backgroundWaitSeconds` 队列窗口内静默守候，超时后安全退出）：
 
 | 安全闸门 | Windows 实现 | macOS 实现 | 未通过时 |
 | :--- | :--- | :--- | :--- |
-| **1. 回合空闲 + 实时 DB 复核** | `Stop`（`NO_TOOL_CALL` + `fullyIdle`）+ 每轮轮询实时复核 SQLite | 完全一致 | 立即中止（`db_changed`）。 |
-| **2. 前台窗口核验（绝不抢焦点）** | `GetForegroundWindow` + `QueryFullProcessImageNameW`（`antigravity.exe`） | `System Events` 前台进程（`Antigravity`） | 绝不抢焦点；最多等 `180s`，超时后下轮 0-Token 卡片告知。 |
+| **1. 回合空闲 + 实时 DB 复核** | `Stop`（`NO_TOOL_CALL` + `fullyIdle`）+ 每轮轮询实时复核 SQLite | 完全一致 | 立即移出队列中止（`db_changed`）。 |
+| **2. 前台窗口核验（绝不抢焦点）** | `GetForegroundWindow` + `QueryFullProcessImageNameW`（`antigravity.exe`） | `System Events` 前台进程（`Antigravity`） | 绝不抢焦点；后台排队最长 `1800s`，超时后下轮 0-Token 卡片告知。 |
 | **3. 当前对话标签页匹配（防误压）** | 比对前台窗口标题与 `conversation_summaries.db` | 比对前台窗口标题与 `conversation_summaries.db` | 绝不误压其他标签页（`different_tab`）。 |
 | **4. 键鼠空闲与修饰键检查** | `GetLastInputInfo`（`>= 2.5s`）+ `GetAsyncKeyState`（无修饰键/鼠标按下） | `ioreg -c IOHIDSystem`（`HIDIdleTime >= 2.5s`） | 礼让用户操作（`user_active`）。 |
 | **5. 草稿 & 剪贴板保护 + 中文输入法免疫** | `Ctrl+I` + 非破坏性 `Ctrl+A`/`C` 哨兵校验并还原文本剪贴板；`KEYEVENTF_UNICODE` | `Cmd+I` + `clipboard info` 检测 + `pbpaste`/`pbcopy` 哨兵校验并还原 | 完整保护草稿与截图/文件剪贴板。 |
@@ -97,11 +100,12 @@ Google Antigravity 桌面端内置自动压缩要拖到 **`~495k–512k`（`~97%
 | :--- | :---: | :---: |
 | **模型侧 Token 注入** | `0` tokens | `0` tokens |
 | **风控与合规等级** | 极低风险（官方 Hook + 本地系统按键） | 零风险（纯官方只读提醒） |
-| **自动执行 `/compact`** | 支持（失焦等待 + 五重闸门，Win & macOS） | 仅提醒，由你手动执行 |
+| **自动执行 `/compact`** | 支持（多会话队列 + 五重闸门，Win & macOS） | 仅提醒，由你手动执行 |
+| **提醒样式与系统 Toast** | `card` / `compact` / `detailed` / `off` + 原生 Toast | 全档位内联提醒卡片 |
 | **网页端 / 手机端 Remote Control** | 桌面最小化时安全礼让 + 跳过提醒卡片 | 全档位完整同步内联提醒卡片 |
 | **高上下文冷读诊断（`>=180K`）** | 搭配 Compact Guard | 内置（`coldMissEnabled`） |
 | **双插件卡片去重** | 自动识别 Compact Guard 状态 | 自动识别 Auto-Compact 状态 |
-| **推荐协同配置** | `trigger: 55%`、`waitForFocus: 180s` | `sweetSpot: 48%`、`hardCeiling: 62%` |
+| **推荐协同配置** | `trigger: 55%`、`backgroundWait: 1800s` | `sweetSpot: 48%`、`hardCeiling: 62%` |
 
 ---
 
@@ -125,25 +129,25 @@ git clone https://github.com/YOIMIYA66/antigravity-auto-compact.git ~/.gemini/co
 ## 自定义配置（4 层持久优先级）
 
 配置按 4 层优先级生效（高优先级覆盖低优先级）：
-1. **环境变量**（如 `AUTO_COMPACT_TRIGGER=280K`、`AUTO_COMPACT_WAIT_FOR_FOCUS_SEC=180`）
+1. **环境变量**（如 `AUTO_COMPACT_TRIGGER=280K`、`AUTO_COMPACT_BACKGROUND_QUEUE=true`、`AUTO_COMPACT_BACKGROUND_WAIT_SEC=1800`、`AUTO_COMPACT_NOTICE_STYLE=card`、`AUTO_COMPACT_DESKTOP_TOAST=false`）
 2. **个人持久配置文件**（`~/.gemini/config/auto-compact.json`，**`git pull` 升级插件不会覆盖**）
 3. **项目级配置文件**（`<项目根目录>/.agents/auto-compact.json`）
 4. **插件内置实测默认**（`config.json`）
 
-`thresholdsByModel` 会在上述基础上按当前模型名（不区分大小写、最长子串优先）进行模型级覆盖。
+`thresholdsByModel` 会在上述基础上按当前模型名（不区分大小写、最长子串优先）进行模型级覆盖（支持 `trigger`、`resetBelow`、`cooldownSeconds`、`minCallsSinceCompact`、`maxAutoCompactions`、`waitForFocusSeconds` 与 `backgroundWaitSeconds`）。
 
 ### 一条命令体检 / 查看 / 修改 / 重置配置
 
 ```bash
-# 一键全面体检（配置层级、前台窗口实时探测、近期触发/跳过记录）
+# 一键全面体检（配置层级、共享后台队列状态、前台窗口实时探测、近期记录）
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --doctor
 
 # 查看当前生效配置（及 512K 窗口下的换算值）
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --show
 
-# 自由使用百分比或具体 Token 数修改（自动保存到 ~/.gemini/config/auto-compact.json）
-python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set trigger=280K --set waitForFocusSeconds=180 --set cooldownSeconds=900
-python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set 'thresholdsByModel={"claude":{"trigger":"62%","cooldownSeconds":1200}}'
+# 自定义阈值、后台队列时长、卡片样式与原生桌面 Toast（自动持久化）
+python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set trigger=280K --set backgroundWaitSeconds=1800 --set noticeStyle=card --set desktopToast=true
+python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set 'thresholdsByModel={"claude":{"trigger":"62%","cooldownSeconds":1200,"backgroundWaitSeconds":1800}}'
 
 # 演练模式：跑完 5 道安全闸门但不发真实按键
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set dryRun=true
@@ -164,15 +168,19 @@ python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --reset
   "minCallsSinceCompact": 12,
   "maxAutoCompactions": 4,
   "settleDelaySeconds": 1.5,
-  "idleSeconds": 2.5,
   "waitForFocusSeconds": 180,
+  "backgroundQueue": true,
+  "backgroundWaitSeconds": 1800,
   "focusPollSeconds": 2.0,
+  "idleSeconds": 2.5,
   "requireForeground": true,
   "requireTitleMatch": true,
   "strictDraftCheck": true,
   "skipSubagents": true,
   "commandText": "/compact ",
   "notifyOnSkip": true,
+  "noticeStyle": "card",
+  "desktopToast": false,
   "deduplicateWithCompactGuard": true,
   "dryRun": false,
   "language": "auto",
