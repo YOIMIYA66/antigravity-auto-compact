@@ -177,6 +177,10 @@ class SettingsMcpTests(unittest.TestCase):
             self.assertEqual(snap["sources"]["envOverrides"], [])
             self.assertEqual(snap["resolvedAt512k"]["trigger"]["tokens"], 281_600)
             self.assertEqual(snap["resolvedAt512k"]["resetBelow"]["tokens"], 128_000)
+            self.assertEqual(snap["resolvedAt512k"]["accountSwitchThreshold"]["tokens"], 204_800)
+            self.assertEqual(snap["effectiveConfig"]["accountSwitchGuard"], "guard")
+            self.assertEqual(snap["validAccountSwitchModes"], ["guard", "advise", "off"])
+            self.assertIn("accountSwitchStatus", snap["doctor"])
             self.assertIn("55%", snap["resolvedAt512k"]["trigger"]["label"])
             self.assertEqual(snap["validNoticeStyles"], ["card", "compact", "detailed", "off"])
             self.assertEqual(
@@ -246,6 +250,8 @@ class SettingsMcpTests(unittest.TestCase):
                     "dryRun": True,
                     "noticeStyle": "detailed",
                     "desktopToast": True,
+                    "accountSwitchGuard": "advise",
+                    "accountSwitchThreshold": "35%",
                     "language": "zh",
                     "trigger": "50%",
                     "resetBelow": "off",
@@ -339,6 +345,8 @@ class SettingsMcpTests(unittest.TestCase):
         before = self.user_cfg.read_text(encoding="utf-8")
         bad_cases = [
             {"updates": {"noticeStyle": "fancy"}},
+            {"updates": {"accountSwitchGuard": "auto"}},
+            {"updates": {"accountSwitchThreshold": "150%"}},
             {"updates": {"language": "fr"}},
             {"updates": {"bogusKey": 1}},
             {"updates": {"trigger": "abc"}},
@@ -589,6 +597,10 @@ class SettingsMcpTests(unittest.TestCase):
             "acTop",
             "session-title",
             "session-sub",
+            "accountSwitchGuard",
+            "accountSwitchThreshold",
+            "set-sw-mode",
+            "probeAccountSwitch",
         ):
             self.assertIn(marker, html)
         for url in re.findall(r"https?://[^\"'\s<>]+", html):

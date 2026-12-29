@@ -16,7 +16,7 @@ Open the interactive settings panel from:
 The `open_settings` tool opens `ui://auto-compact/settings.html`. Inside the panel you can configure:
 - Master `enabled`, `dryRun`, 4 `noticeStyle` cards with live preview, `desktopToast` + one-click test toast, and bilingual `中文 / English` UI.
 - Multi-conversation `backgroundQueue`, `backgroundWaitSeconds` presets, and live queued tabs management (remove one conversation or clear all).
-- Trigger/reset thresholds with live resolved token badges, cooldowns, 5 safety gates, per-model `thresholdsByModel` rows, and live `--doctor` diagnostics.
+- Trigger/reset thresholds with live resolved token badges, cooldowns, 5 safety gates, account-switch cold-read guard (`guard` / `advise` / `off`, threshold `40%`), per-model `thresholdsByModel` rows, and live `--doctor` diagnostics.
 
 App-only tools (`get_settings`, `save_settings`, `reset_settings`, `test_toast`, `manage_queue`) declare `_meta.ui.visibility: ["app"]`, so they stay hidden from the model in the Antigravity App. Prefer one of these tools or the panel when the user wants to change settings visually. To run with zero MCP processes, `agy mcp disable auto-compact_settings` keeps 100% of hook functionality intact.
 
@@ -33,7 +33,7 @@ App-only tools (`get_settings`, `save_settings`, `reset_settings`, `test_toast`,
 1. Plugin bundled `config.json`
 2. Workspace `<workspace>/.agents/auto-compact.json`
 3. User persistent `~/.gemini/config/auto-compact.json` (and `$PLUGIN_DATA/config.json`)
-4. Environment variables (`AUTO_COMPACT_*`, including `AUTO_COMPACT_BACKGROUND_QUEUE`, `AUTO_COMPACT_BACKGROUND_WAIT_SEC`, `AUTO_COMPACT_NOTICE_STYLE`, `AUTO_COMPACT_DESKTOP_TOAST`)
+4. Environment variables (`AUTO_COMPACT_*`, including `AUTO_COMPACT_BACKGROUND_QUEUE`, `AUTO_COMPACT_BACKGROUND_WAIT_SEC`, `AUTO_COMPACT_NOTICE_STYLE`, `AUTO_COMPACT_DESKTOP_TOAST`, `AUTO_COMPACT_ACCOUNT_SWITCH_GUARD`, `AUTO_COMPACT_ACCOUNT_SWITCH_THRESHOLD`)
 
 `thresholdsByModel` matches the active model name by case-insensitive substring (longest match wins) and overrides `trigger`, `resetBelow`, `cooldownSeconds`, `minCallsSinceCompact`, `maxAutoCompactions`, `waitForFocusSeconds`, and `backgroundWaitSeconds`.
 
@@ -46,4 +46,5 @@ App-only tools (`get_settings`, `save_settings`, `reset_settings`, `test_toast`,
   - `off`: suppresses inline `metadata.user_markdown` injection (still fires `desktopToast` if enabled).
   - `desktopToast`: non-blocking, zero-dependency OS toast (Windows WinRT / macOS `osascript` / Linux `notify-send`) on trigger, skip, or handoff limit.
 - **macOS**: Full 5-gate parity (idle via `ioreg`, clipboard/draft safety via `osascript`/`pbpaste`). Requires **System Settings -> Privacy & Security -> Accessibility** permission for Antigravity/Terminal.
+- **Account-Switch Cold-Read Guard (`accountSwitchGuard`, default `"guard"`; `accountSwitchThreshold`, default `"40%"`)**: Tail-reads non-sensitive `[auth-login] ... done` timestamps from `language_server.log` (zero credentials/PII) and compares against the conversation's last LLM call timestamp in read-only SQLite. Below threshold (`< 40%`), allows the turn directly with a zero-token card advising that continuing directly is cheapest; at/above threshold or handoff limit, `"guard"` mode performs a one-shot pre-call soft-block (`terminationBehavior: "terminate"`) before burning high-cost `0%` cold-read quota (resending once proceeds immediately; `/compact` is never blocked). Set `accountSwitchGuard=advise` for non-blocking advisory cards only, or `off` to disable.
 - **Web / Mobile Remote Control**: Desktop focus gate holds safely without interrupting local work; a zero-token inline skip card appears on the next turn (automatically deduplicated with sibling Compact Guard when `deduplicateWithCompactGuard: true`).

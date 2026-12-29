@@ -61,7 +61,7 @@ _FLOAT_KEYS = frozenset({
     "focusPollSeconds",
     "idleSeconds",
 })
-_THRESHOLD_KEYS = frozenset({"trigger", "resetBelow"})
+_THRESHOLD_KEYS = frozenset({"trigger", "resetBelow", "accountSwitchThreshold"})
 
 
 # ---------------------------------------------------------------------------
@@ -180,6 +180,10 @@ def _validate_config_value(key: str, value: Any) -> Any:
         if not isinstance(value, str) or value.strip().lower() not in ac._VALID_NOTICE_STYLES:
             raise ValueError(f"noticeStyle must be one of: {', '.join(ac._VALID_NOTICE_STYLES)}")
         return value.strip().lower()
+    if key == "accountSwitchGuard":
+        if not isinstance(value, str) or value.strip().lower() not in ac._VALID_ACCOUNT_SWITCH_MODES:
+            raise ValueError(f"accountSwitchGuard must be one of: {', '.join(ac._VALID_ACCOUNT_SWITCH_MODES)}")
+        return value.strip().lower()
     if key == "language":
         if not isinstance(value, str) or value.strip().lower() not in _VALID_LANGUAGES:
             raise ValueError("language must be one of: auto, zh, en")
@@ -288,7 +292,7 @@ def build_state_snapshot(cwd: Optional[Any] = None) -> Dict[str, Any]:
     user_config = _read_user_config(ufile)
 
     resolved_512k: Dict[str, Dict[str, Any]] = {}
-    for key in ("trigger", "resetBelow"):
+    for key in ("trigger", "resetBelow", "accountSwitchThreshold"):
         raw = cfg.get(key)
         tokens = ac.parse_threshold(raw, 512_000)
         resolved_512k[key] = {
@@ -364,6 +368,7 @@ def build_state_snapshot(cwd: Optional[Any] = None) -> Dict[str, Any]:
         "envOverrides": list(sources.get("envOverrides") or []),
         "resolvedAt512k": resolved_512k,
         "validNoticeStyles": list(ac._VALID_NOTICE_STYLES),
+        "validAccountSwitchModes": list(ac._VALID_ACCOUNT_SWITCH_MODES),
         "modelOverrideKeys": list(ac._MODEL_OVERRIDE_KEYS),
         "doctor": doctor,
         "noticePreviews": notice_previews,
@@ -380,6 +385,7 @@ def _snapshot_summary(snap: Dict[str, Any]) -> str:
         f"enabled={cfg.get('enabled')}, dryRun={cfg.get('dryRun')}, "
         f"trigger={trigger_label}, resetBelow={reset_label}, "
         f"noticeStyle={cfg.get('noticeStyle')}, desktopToast={cfg.get('desktopToast')}, "
+        f"accountSwitchGuard={cfg.get('accountSwitchGuard')} ({cfg.get('accountSwitchThreshold')}), "
         f"backgroundQueue={cfg.get('backgroundQueue')} "
         f"(wait={cfg.get('backgroundWaitSeconds')}s)."
     )

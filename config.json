@@ -21,6 +21,8 @@
   "noticeStyle": "card",
   "desktopToast": false,
   "deduplicateWithCompactGuard": true,
+  "accountSwitchGuard": "guard",
+  "accountSwitchThreshold": "40%",
   "dryRun": false,
   "language": "auto",
   "thresholdsByModel": {}

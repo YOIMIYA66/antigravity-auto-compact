@@ -1479,6 +1479,293 @@ class AutoCompactTests(unittest.TestCase):
             self.assertEqual(len(queued_list), 1)
             self.assertEqual(queued_list[0]["title"], "GridJev 交接文档处理与归档")
 
+    def test_account_switch_detection_and_year_rollover(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            log_path = Path(td) / "language_server.log"
+            # Missing log -> None
+            self.assertIsNone(ac.detect_latest_account_switch(log_path=log_path))
+
+            # Log with > 64KB filler before a Dec 31 switch, read on Jan 1 next year
+            import datetime
+
+            filler = ("I1230 10:00:00.000000 100 server.go:1] noise line\n" * 1600)
+            entry_old = "I1231 23:55:10.123456 200 login_session.go:431] [auth-login] attempt=5 done account_kind=consumer\n"
+            entry_new = "I1231 23:59:30.500000 201 login_session.go:431] [auth-login] attempt=6 done account_kind=consumer\n"
+            log_path.write_text(entry_old + filler + entry_new, encoding="utf-8")
+
+            jan1_ts = datetime.datetime(2027, 1, 1, 0, 2, 0).timestamp()
+            sw = ac.detect_latest_account_switch(log_path=log_path, now=jan1_ts)
+            self.assertIsNotNone(sw)
+            self.assertEqual(sw["attempt"], 6)
+            expected_ts = datetime.datetime(2026, 12, 31, 23, 59, 30, 500000).timestamp()
+            self.assertAlmostEqual(sw["timestamp"], expected_ts, places=2)
+
+    def test_account_switch_cold_read_tiered_guard_and_one_shot_bypass(self) -> None:
+        import datetime
+
+        def _pb_step_meta(epoch_sec: int, with_usage: bool = True) -> bytes:
+            ts_blob = _pb_varint(1, epoch_sec) + _pb_varint(2, 0)
+            out = _pb_bytes(1, ts_blob) + _pb_bytes(7, ts_blob)
+            if with_usage:
+                u_blob = _pb_varint(2, 2000) + _pb_varint(5, 80000)
+                out += _pb_bytes(9, u_blob)
+            return out
+
+        def _setup_conv(
+            tmp: Path,
+            cid: str,
+            total_in: int,
+            last_llm_sec: int,
+            compactions: int = 0,
+            nesting_depth: int = 0,
+            newer_user_step_sec: int | None = None,
+        ) -> tuple[Path, Path]:
+            app_dir, art_dir = create_mock_env(
+                tmp,
+                cid,
+                uncached=total_in,
+                cached=0,
+                compactions=0,
+                nesting_depth=nesting_depth,
+            )
+            cdb = app_dir / "conversations" / f"{cid}.db"
+            con = sqlite3.connect(cdb)
+            con.execute("DROP TABLE steps")
+            con.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB)")
+            idx = 0
+            for _ in range(compactions):
+                con.execute("INSERT INTO steps VALUES (?, ?, ?)", (idx, ac.COMPACTION_STEP_TYPE, None))
+                idx += 1
+            con.execute("INSERT INTO steps VALUES (?, ?, ?)", (idx, 15, _pb_step_meta(last_llm_sec, with_usage=True)))
+            idx += 1
+            if newer_user_step_sec is not None:
+                # Simulates Antigravity inserting the brand-new user message step right before PreInvocation
+                con.execute(
+                    "INSERT INTO steps VALUES (?, ?, ?)",
+                    (idx, 1, _pb_step_meta(newer_user_step_sec, with_usage=False)),
+                )
+            con.commit()
+            con.close()
+            return app_dir, art_dir
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            log_path = tmp / "language_server.log"
+            sw_dt = datetime.datetime(2026, 12, 29, 13, 58, 59, 500000)
+            sw_ts = sw_dt.timestamp()
+            log_path.write_text(
+                "I1229 13:58:59.500000 3810559 login_session.go:431] [auth-login] attempt=26 done account_kind=consumer\n",
+                encoding="utf-8",
+            )
+            now_ts = sw_ts + 25.0
+            before_sw = int(sw_ts - 60)
+            after_sw_user_step = int(sw_ts + 20)
+
+            # 1. Low context (94k < 40%) in default 'guard' mode -> allow + 0-token advisory card, even with NO prior state
+            app_dir, art_low = _setup_conv(
+                tmp, "cid-low", 94_000, before_sw, newer_user_step_sec=after_sw_user_step
+            )
+            toasts: list[tuple[str, str]] = []
+            cfg_guard = dict(ac.DEFAULT_CONFIG, desktopToast=True, accountSwitchGuard="guard", accountSwitchThreshold="40%")
+            payload_low = {
+                "invocationNum": 0,
+                "conversationId": "cid-low",
+                "artifactDirectoryPath": str(art_low),
+                "lastUserInput": "继续",
+            }
+            res_low = ac.evaluate_pre_hook(
+                payload_low,
+                cfg=cfg_guard,
+                app_data_dir=app_dir,
+                now=now_ts,
+                toast_sender=lambda t, b: (toasts.append((t, b)) or True),
+                ls_log_path=log_path,
+            )
+            self.assertNotIn("terminationBehavior", res_low)
+            self.assertEqual(len(res_low.get("injectSteps", [])), 1)
+            sm_low = res_low["injectSteps"][0]["systemMessage"]
+            self.assertEqual(sm_low["systemMessage"], "")
+            self.assertIn("已直接放行", sm_low["metadata"]["user_markdown"])
+            self.assertEqual(len(toasts), 1)
+            # Second call for same switch does not re-notify
+            self.assertEqual(
+                ac.evaluate_pre_hook(payload_low, cfg=cfg_guard, app_data_dir=app_dir, now=now_ts + 5, ls_log_path=log_path),
+                {},
+            )
+
+            # 2. High context (220k >= 40%) in 'guard' mode -> soft-blocks ONCE, second send passes through
+            _, art_high = _setup_conv(
+                tmp, "cid-high", 220_000, before_sw, newer_user_step_sec=after_sw_user_step
+            )
+            payload_high = {
+                "invocationNum": 0,
+                "conversationId": "cid-high",
+                "artifactDirectoryPath": str(art_high),
+                "lastUserInput": "继续",
+            }
+            noop_toast = lambda t, b: True
+            res_block = ac.evaluate_pre_hook(
+                payload_high, cfg=cfg_guard, app_data_dir=app_dir, now=now_ts, toast_sender=noop_toast, ls_log_path=log_path
+            )
+            self.assertEqual(res_block.get("terminationBehavior"), "terminate")
+            self.assertIn("已拦下切号冷读确认", res_block["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
+            # One-shot bypass: resending immediately proceeds without block
+            res_retry = ac.evaluate_pre_hook(
+                payload_high, cfg=cfg_guard, app_data_dir=app_dir, now=now_ts + 3, toast_sender=noop_toast, ls_log_path=log_path
+            )
+            self.assertEqual(res_retry, {})
+
+            # 3. Handoff limit (>= 4 compactions) even at 90k -> soft-blocks with handoff warning
+            _, art_ho = _setup_conv(tmp, "cid-handoff", 90_000, before_sw, compactions=4)
+            res_ho = ac.evaluate_pre_hook(
+                {
+                    "invocationNum": 0,
+                    "conversationId": "cid-handoff",
+                    "artifactDirectoryPath": str(art_ho),
+                    "lastUserInput": "continue please",
+                },
+                cfg=cfg_guard,
+                app_data_dir=app_dir,
+                now=now_ts,
+                toast_sender=noop_toast,
+                ls_log_path=log_path,
+            )
+            self.assertEqual(res_ho.get("terminationBehavior"), "terminate")
+            self.assertIn("Blocked High-Cost Cold Read", res_ho["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
+
+            # 4. noticeStyle == 'off' still emits errorMessage when blocking (never silent terminate)
+            _, art_silent = _setup_conv(tmp, "cid-silent", 250_000, before_sw)
+            cfg_silent = dict(cfg_guard, noticeStyle="off")
+            res_silent = ac.evaluate_pre_hook(
+                {
+                    "invocationNum": 0,
+                    "conversationId": "cid-silent",
+                    "artifactDirectoryPath": str(art_silent),
+                    "lastUserInput": "继续",
+                },
+                cfg=cfg_silent,
+                app_data_dir=app_dir,
+                now=now_ts,
+                toast_sender=noop_toast,
+                ls_log_path=log_path,
+            )
+            self.assertEqual(res_silent.get("terminationBehavior"), "terminate")
+            self.assertIn("errorMessage", res_silent["injectSteps"][0])
+
+            # 5. 'advise' mode on high context -> never blocks, emits advisory card
+            _, art_adv = _setup_conv(tmp, "cid-adv", 310_000, before_sw)
+            cfg_adv = dict(cfg_guard, accountSwitchGuard="advise")
+            res_adv = ac.evaluate_pre_hook(
+                {
+                    "invocationNum": 0,
+                    "conversationId": "cid-adv",
+                    "artifactDirectoryPath": str(art_adv),
+                    "lastUserInput": "继续",
+                },
+                cfg=cfg_adv,
+                app_data_dir=app_dir,
+                now=now_ts,
+                toast_sender=noop_toast,
+                ls_log_path=log_path,
+            )
+            self.assertNotIn("terminationBehavior", res_adv)
+            self.assertIn("高成本冷读", res_adv["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
+
+            # 6. Manual /compact is NEVER blocked and marks switch handled
+            _, art_mc = _setup_conv(tmp, "cid-mc", 300_000, before_sw)
+            self.assertEqual(
+                ac.evaluate_pre_hook(
+                    {
+                        "invocationNum": 0,
+                        "conversationId": "cid-mc",
+                        "artifactDirectoryPath": str(art_mc),
+                        "lastUserInput": "/compact next step",
+                    },
+                    cfg=cfg_guard,
+                    app_data_dir=app_dir,
+                    now=now_ts,
+                    ls_log_path=log_path,
+                ),
+                {},
+            )
+            self.assertEqual(
+                ac.evaluate_pre_hook(
+                    {
+                        "invocationNum": 0,
+                        "conversationId": "cid-mc",
+                        "artifactDirectoryPath": str(art_mc),
+                        "lastUserInput": "继续",
+                    },
+                    cfg=cfg_guard,
+                    app_data_dir=app_dir,
+                    now=now_ts + 5,
+                    ls_log_path=log_path,
+                ),
+                {},
+            )
+
+            # 7. Subagent, 'off' mode, and already-warm conversation (last_llm >= sw_ts) -> no-op
+            _, art_sub = _setup_conv(tmp, "cid-sub", 300_000, before_sw, nesting_depth=1)
+            self.assertEqual(
+                ac.evaluate_pre_hook(
+                    {"invocationNum": 0, "conversationId": "cid-sub", "artifactDirectoryPath": str(art_sub), "lastUserInput": "go"},
+                    cfg=cfg_guard,
+                    app_data_dir=app_dir,
+                    now=now_ts,
+                    ls_log_path=log_path,
+                ),
+                {},
+            )
+            _, art_off = _setup_conv(tmp, "cid-off", 300_000, before_sw)
+            self.assertEqual(
+                ac.evaluate_pre_hook(
+                    {"invocationNum": 0, "conversationId": "cid-off", "artifactDirectoryPath": str(art_off), "lastUserInput": "go"},
+                    cfg=dict(cfg_guard, accountSwitchGuard="off"),
+                    app_data_dir=app_dir,
+                    now=now_ts,
+                    ls_log_path=log_path,
+                ),
+                {},
+            )
+            _, art_warm = _setup_conv(tmp, "cid-warm", 300_000, int(sw_ts + 10))
+            self.assertEqual(
+                ac.evaluate_pre_hook(
+                    {"invocationNum": 0, "conversationId": "cid-warm", "artifactDirectoryPath": str(art_warm), "lastUserInput": "go"},
+                    cfg=cfg_guard,
+                    app_data_dir=app_dir,
+                    now=now_ts,
+                    ls_log_path=log_path,
+                ),
+                {},
+            )
+
+            # 8. CLI --set / --doctor roundtrip for accountSwitchGuard & accountSwitchThreshold
+            ufile = tmp / "user-sw.json"
+            self.assertEqual(
+                ac.run_cli_config(
+                    ["--set", "accountSwitchGuard=advise", "--set", "accountSwitchThreshold=35%"],
+                    user_cfg_file=ufile,
+                ),
+                0,
+            )
+            self.assertEqual(
+                ac.run_cli_config(["--set", "accountSwitchGuard=invalid"], user_cfg_file=ufile),
+                2,
+            )
+            with mock.patch.dict(os.environ, {"AUTO_COMPACT_LS_LOG_PATH": str(log_path)}):
+                doc = ac.run_doctor(
+                    workspace_dir=tmp,
+                    plugin_root=ROOT,
+                    user_cfg_file=ufile,
+                    app_data_dir=app_dir,
+                    live_probe=False,
+                )
+            sw_stat = doc["accountSwitchStatus"]
+            self.assertEqual(sw_stat["guardMode"], "advise")
+            self.assertEqual(sw_stat["threshold"], "35%")
+            self.assertTrue(sw_stat["logFound"])
+            self.assertEqual(sw_stat["lastSwitchAttempt"], 26)
+
     def test_cli_fail_open_on_malformed_stdin(self) -> None:
         for mode, expected in (("stop", {"decision": "allow"}), ("pre", {})):
             proc = subprocess.run(

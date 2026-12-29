@@ -20,6 +20,7 @@ Architecture:
 from __future__ import annotations
 
 import ctypes
+import datetime
 import json
 import os
 import platform
@@ -59,6 +60,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "noticeStyle": "card",
     "desktopToast": False,
     "deduplicateWithCompactGuard": True,
+    "accountSwitchGuard": "guard",
+    "accountSwitchThreshold": "40%",
     "dryRun": False,
     "language": "auto",
     "thresholdsByModel": {},
@@ -80,7 +83,12 @@ _MODEL_OVERRIDE_KEYS = (
 )
 
 _VALID_NOTICE_STYLES = ("card", "compact", "detailed", "off")
+_VALID_ACCOUNT_SWITCH_MODES = ("guard", "advise", "off")
 BG_WATCHER_LOCK_MAX_AGE = 90.0
+
+_AUTH_LOGIN_DONE_RE = re.compile(
+    r"[IWEF](\d{2})(\d{2})\s+(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?\s+.*\[auth-login\]\s+attempt=(\d+)\s+done\b"
+)
 
 SOFT_SKIP_OUTCOMES = frozenset({
     "not_foreground",
@@ -409,6 +417,7 @@ def _load_config_with_sources(
         "AUTO_COMPACT_TRIGGER_PCT": "trigger",
         "AUTO_COMPACT_RESET_BELOW": "resetBelow",
         "AUTO_COMPACT_RESET_BELOW_PCT": "resetBelow",
+        "AUTO_COMPACT_ACCOUNT_SWITCH_THRESHOLD": "accountSwitchThreshold",
     }
     for ek, ck in thresh_envs.items():
         raw = os.environ.get(ek)
@@ -471,6 +480,9 @@ def _load_config_with_sources(
     if os.environ.get("AUTO_COMPACT_NOTICE_STYLE"):
         cfg["noticeStyle"] = os.environ["AUTO_COMPACT_NOTICE_STYLE"].strip().lower()
         active_env_keys.append("AUTO_COMPACT_NOTICE_STYLE")
+    if os.environ.get("AUTO_COMPACT_ACCOUNT_SWITCH_GUARD"):
+        cfg["accountSwitchGuard"] = os.environ["AUTO_COMPACT_ACCOUNT_SWITCH_GUARD"].strip().lower()
+        active_env_keys.append("AUTO_COMPACT_ACCOUNT_SWITCH_GUARD")
     if os.environ.get("AUTO_COMPACT_THRESHOLDS_BY_MODEL"):
         try:
             parsed_tbm = json.loads(os.environ["AUTO_COMPACT_THRESHOLDS_BY_MODEL"])
@@ -496,6 +508,8 @@ def _load_config_with_sources(
     cfg["deduplicateWithCompactGuard"] = bool(cfg.get("deduplicateWithCompactGuard", True))
     style_raw = str(cfg.get("noticeStyle", "card")).strip().lower()
     cfg["noticeStyle"] = style_raw if style_raw in _VALID_NOTICE_STYLES else "card"
+    sw_mode_raw = str(cfg.get("accountSwitchGuard", "guard")).strip().lower()
+    cfg["accountSwitchGuard"] = sw_mode_raw if sw_mode_raw in _VALID_ACCOUNT_SWITCH_MODES else "guard"
     cfg["desktopToast"] = bool(cfg.get("desktopToast", False))
     cfg["language"] = str(cfg.get("language", "auto")).strip().lower() or "auto"
     if not isinstance(cfg.get("thresholdsByModel"), dict):
@@ -854,6 +868,125 @@ def _read_conversation_titles(app_data_dir: Path, conversation_ids: List[str]) -
     return titles
 
 
+def _parse_proto_timestamp(blob: bytes) -> Optional[float]:
+    items = decode_protobuf(blob)
+    if not items:
+        return None
+    fields = {f: v for f, wt, v in items if wt == 0}
+    sec = fields.get(1)
+    if not isinstance(sec, int) or sec < 1_700_000_000 or sec > 2_500_000_000:
+        return None
+    nanos = int(fields.get(2, 0))
+    return float(sec) + (nanos / 1_000_000_000.0)
+
+
+def _extract_step_llm_call_ts(meta_blob: bytes) -> Optional[float]:
+    """Return completion/start epoch timestamp if step metadata represents a real LLM call."""
+    top = decode_protobuf(meta_blob)
+    if not top:
+        return None
+    f9_list = _get_fields(top, 9)
+    if not f9_list or not isinstance(f9_list[0], (bytes, bytearray)):
+        return None
+    u_items = decode_protobuf(f9_list[0])
+    if not u_items:
+        return None
+    umap = {f: v for f, wt, v in u_items if wt == 0}
+    if int(umap.get(2, 0)) + int(umap.get(5, 0)) <= 0:
+        return None
+
+    for field_num in (7, 8, 6, 32, 1):
+        vals = _get_fields(top, field_num)
+        if vals and isinstance(vals[0], (bytes, bytearray)):
+            ts = _parse_proto_timestamp(vals[0])
+            if ts is not None:
+                return ts
+    return None
+
+
+def language_server_log_path() -> Path:
+    custom = os.environ.get("AUTO_COMPACT_LS_LOG_PATH")
+    if custom and custom.strip():
+        return Path(custom.strip()).expanduser()
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        base = Path(appdata) if appdata else (Path.home() / "AppData" / "Roaming")
+        return base / "Antigravity" / "logs" / "language_server.log"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Antigravity" / "logs" / "language_server.log"
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg) if xdg else (Path.home() / ".config")
+    return base / "Antigravity" / "logs" / "language_server.log"
+
+
+def detect_latest_account_switch(
+    log_path: Optional[Path] = None,
+    *,
+    now: Optional[float] = None,
+) -> Optional[Dict[str, Any]]:
+    """Tail-read language_server.log for the most recent `[auth-login] ... done` event.
+
+    Reads only non-sensitive auth-login lifecycle timestamps (zero credentials/PII).
+    """
+    target = log_path if log_path is not None else language_server_log_path()
+    if not target or not target.is_file():
+        return None
+    try:
+        st = target.stat()
+        file_size = st.st_size
+        if file_size <= 0:
+            return None
+        ref_ts = float(now if now is not None else max(time.time(), st.st_mtime))
+        ref_dt = datetime.datetime.fromtimestamp(ref_ts)
+
+        last_match = None
+        for window in (65_536, 262_144):
+            read_size = min(file_size, window)
+            with target.open("rb") as fh:
+                fh.seek(max(0, file_size - read_size))
+                chunk = fh.read(read_size).decode("utf-8", errors="ignore")
+            matches = list(_AUTH_LOGIN_DONE_RE.finditer(chunk))
+            if matches:
+                last_match = matches[-1]
+                break
+            if read_size >= file_size:
+                break
+
+        if last_match is None:
+            return None
+
+        month = int(last_match.group(1))
+        day = int(last_match.group(2))
+        hour = int(last_match.group(3))
+        minute = int(last_match.group(4))
+        second = int(last_match.group(5))
+        frac = last_match.group(6) or "0"
+        micros = int(frac[:6].ljust(6, "0"))
+        attempt = int(last_match.group(7))
+
+        year = ref_dt.year
+        dt = None
+        for cand_year in (year, year - 1):
+            try:
+                cand_dt = datetime.datetime(cand_year, month, day, hour, minute, second, micros)
+            except ValueError:
+                continue
+            cand_ts = cand_dt.timestamp()
+            if cand_ts <= ref_ts + 86_400.0:
+                dt = cand_dt
+                break
+        if dt is None:
+            return None
+
+        return {
+            "timestamp": dt.timestamp(),
+            "attempt": attempt,
+            "logPath": str(target),
+        }
+    except Exception:
+        return None
+
+
 def read_conversation_metrics(app_data_dir: Path, conversation_id: str) -> Optional[Dict[str, Any]]:
     conn = _open_readonly_sqlite(app_data_dir / "conversations" / f"{conversation_id}.db")
     if conn is None:
@@ -896,9 +1029,27 @@ def read_conversation_metrics(app_data_dir: Path, conversation_id: str) -> Optio
                     calls_since_compact = i + 1
                     break
 
+        last_llm_call_ts: Optional[float] = None
+        try:
+            meta_rows = conn.execute(
+                "SELECT metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx DESC LIMIT 40"
+            ).fetchall()
+            for (meta_blob,) in meta_rows:
+                if isinstance(meta_blob, memoryview):
+                    meta_blob = meta_blob.tobytes()
+                if not isinstance(meta_blob, (bytes, bytearray)):
+                    continue
+                ts = _extract_step_llm_call_ts(meta_blob)
+                if ts is not None:
+                    last_llm_call_ts = ts
+                    break
+        except Exception:
+            last_llm_call_ts = None
+
         latest["compactionCount"] = compactions
         latest["lastGenIdx"] = last_gen_idx
         latest["callsSinceCompact"] = calls_since_compact
+        latest["lastLlmCallTs"] = last_llm_call_ts
         return latest
     except Exception:
         return None
@@ -1069,6 +1220,184 @@ def _build_pre_notice(
     )
 
 
+def _build_account_switch_notice(
+    tier: str,
+    info: Dict[str, Any],
+    lang: str,
+    style: str = "card",
+    blocked: bool = False,
+) -> str:
+    norm_style = str(style or "card").strip().lower()
+    if norm_style == "off":
+        return ""
+    if norm_style not in _VALID_NOTICE_STYLES:
+        norm_style = "card"
+
+    used_k = f"{info.get('totalInput', 0) / 1000.0:.1f}k"
+    cap_k = f"{info.get('ctxCap', DEFAULT_CTX_CAP) // 1000}k"
+    pct_val = float(info.get("pct", 0.0))
+    pct_i = int(round(pct_val))
+    compactions = int(info.get("compactionCount", 0))
+    bar = render_progress_bar(pct_val, width=10)
+
+    if norm_style == "card":
+        if blocked:
+            if tier == "handoff":
+                if lang == "zh":
+                    return (
+                        f"> [!WARNING]\n"
+                        f"> **Auto-Compact · 已拦下切号高成本冷读** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · 已压 `{compactions}` 次  \n"
+                        f"> 切号后首轮为 `0%` 缓存命中；当前代价极高，强烈建议 `handoff` 开新会话（或输入 `/compact`；再发一次将直接放行）"
+                    )
+                return (
+                    f"> [!WARNING]\n"
+                    f"> **Auto-Compact · Blocked High-Cost Cold Read After Account Switch** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · `{compactions}` compactions  \n"
+                    f"> First call on a switched account has `0%` KV cache hit; prefer a clean `handoff` new chat (or `/compact`, or resend once to proceed)"
+                )
+            if lang == "zh":
+                return (
+                    f"> [!IMPORTANT]\n"
+                    f"> **Auto-Compact · 已拦下切号冷读确认** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · 切号后首轮 `0%` 命中  \n"
+                    f"> 预计 10 轮内收尾请**再发一次直接放行**；若还有长任务建议先 `/compact <下一步>` 或 `handoff` 开新会话"
+                )
+            return (
+                f"> [!IMPORTANT]\n"
+                f"> **Auto-Compact · Account-Switch Cold-Read Check** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · `0%` cache hit on first turn  \n"
+                f"> Finishing soon? **Resend once to proceed**; if 20+ turns remain, run `/compact <next-step>` or start a `handoff` chat"
+            )
+
+        # Non-blocking advisory card (low tier in guard mode, or any tier in advise mode)
+        if tier == "handoff":
+            if lang == "zh":
+                return (
+                    f"> [!WARNING]\n"
+                    f"> **Auto-Compact · 检测到刚切号（高成本冷读）** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · 已压 `{compactions}` 次  \n"
+                    f"> 本轮为 `0%` 缓存冷读且上下文已偏高，建议本节点后直接 `handoff` 开新会话（`0` Token 注入）"
+                )
+            return (
+                f"> [!WARNING]\n"
+                f"> **Auto-Compact · Account Switch Detected (High Cold Read)** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · `{compactions}` compactions  \n"
+                f"> This turn is a `0%` cache cold read at high context — consider a clean `handoff` new chat next (`0` tokens injected)"
+            )
+        if tier == "high":
+            if lang == "zh":
+                return (
+                    f"> [!IMPORTANT]\n"
+                    f"> **Auto-Compact · 检测到刚切号（中高上下文冷读）** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · 本轮 `0%` 命中  \n"
+                    f"> 短收尾直接继续即可；若后续还有 20+ 轮，下轮可 `/compact <下一步>`（`0` Token 注入）"
+                )
+            return (
+                f"> [!IMPORTANT]\n"
+                f"> **Auto-Compact · Account Switch Detected (Cold Read)** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · `0%` cache hit  \n"
+                f"> Direct continuation is fine for short wrap-up; if 20+ turns remain, consider `/compact <next-step>` next (`0` tokens injected)"
+            )
+        if lang == "zh":
+            return (
+                f"> [!NOTE]\n"
+                f"> **Auto-Compact · 检测到刚切号（已直接放行）** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · 首轮 `0%` 命中  \n"
+                f"> 当前上下文不高，直接继续最省额度（此时 `/compact` 仍会冷读且多花摘要输出），下轮起恢复热缓存"
+            )
+        return (
+            f"> [!NOTE]\n"
+            f"> **Auto-Compact · Account Switch Detected (Proceeding)** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · `0%` first-turn hit  \n"
+            f"> Context is still lean — continuing directly saves quota vs cold `/compact`; warm cache resumes on the next turn"
+        )
+
+    if norm_style == "compact":
+        if blocked:
+            if tier == "handoff":
+                if lang == "zh":
+                    return f"> 🛡️ **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · 已拦切号高成本冷读 · 建议 `handoff` 或再发一次放行"
+                return f"> 🛡️ **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · blocked high-cost post-switch cold read · `handoff` or resend"
+            if lang == "zh":
+                return f"> 🛡️ **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · 已拦切号冷读 · 短任务再发放行 / 长任务 `/compact`"
+            return f"> 🛡️ **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · blocked post-switch cold read · resend to proceed or `/compact`"
+        if tier == "handoff":
+            if lang == "zh":
+                return f"> 🔄 **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · 切号冷读 · 建议下轮 `handoff`"
+            return f"> 🔄 **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · post-switch cold read · `handoff` advised"
+        if tier == "high":
+            if lang == "zh":
+                return f"> 🔄 **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · 切号冷读 · 长任务建议 `/compact`"
+            return f"> 🔄 **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · post-switch cold read · `/compact` if long run"
+        if lang == "zh":
+            return f"> 🔄 **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · 切号首轮冷读 · 直接继续最省额度"
+        return f"> 🔄 **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · post-switch cold read · continuing directly is cheapest"
+
+    # style == "detailed"
+    if blocked:
+        if tier == "handoff":
+            if lang == "zh":
+                return (
+                    f"**[Auto-Compact] 已拦下切号后的高成本 0% 冷读**\n"
+                    f"- 当前上下文：`{used_k} / {cap_k}`（**{pct_i}%**，已压缩 `{compactions}` 次）\n"
+                    f"- 跨账号切换会 100% 丢失 KV 缓存；当前强烈建议直接 `handoff` 开新会话，或输入 `/compact`；如确认要继续旧会话，**再次发送即可直接放行**。"
+                )
+            return (
+                f"**[Auto-Compact] Blocked high-cost 0% cold read after account switch**\n"
+                f"- Current context: `{used_k} / {cap_k}` (**{pct_i}%**, `{compactions}` compactions)\n"
+                f"- Account switches reset KV cache to 0%; start a clean `handoff` chat, run `/compact`, or **resend once to proceed**."
+            )
+        if lang == "zh":
+            return (
+                f"**[Auto-Compact] 已拦下切号后的首轮冷读确认**\n"
+                f"- 当前上下文：`{used_k} / {cap_k}`（**{pct_i}%**，跨号首轮 `0%` 缓存命中）\n"
+                f"- 如果预计 10 轮内收尾，**再发一次即可直接放行**；如果还有 20+ 轮重任务，建议先 `/compact <下一步>` 或 `handoff` 开新会话。"
+            )
+        return (
+            f"**[Auto-Compact] Post-account-switch cold-read confirmation**\n"
+            f"- Current context: `{used_k} / {cap_k}` (**{pct_i}%**, `0%` cache hit on first post-switch call)\n"
+            f"- **Resend once to proceed** if finishing soon; otherwise run `/compact <next-step>` or start a `handoff` chat."
+        )
+
+    if tier == "handoff":
+        if lang == "zh":
+            return (
+                f"**[Auto-Compact] 检测到刚切换账号（本轮高上下文 0% 冷读）**\n"
+                f"- 当前上下文：`{used_k} / {cap_k}`（**{pct_i}%**，已压缩 `{compactions}` 次）\n"
+                f"- 建议本节点结束后尽快 `handoff` 开新会话。（零 Token 注入）"
+            )
+        return (
+            f"**[Auto-Compact] Account switch detected (high-context 0% cold read)**\n"
+            f"- Current context: `{used_k} / {cap_k}` (**{pct_i}%**, `{compactions}` compactions)\n"
+            f"- Consider starting a clean `handoff` conversation after this turn. *(0 tokens injected.)*"
+        )
+    if tier == "high":
+        if lang == "zh":
+            return (
+                f"**[Auto-Compact] 检测到刚切换账号（本轮中高上下文 0% 冷读）**\n"
+                f"- 当前上下文：`{used_k} / {cap_k}`（**{pct_i}%**）\n"
+                f"- 短任务直接继续即可；若还有较多轮次，可在本轮结束后 `/compact <下一步>`。（零 Token 注入）"
+            )
+        return (
+            f"**[Auto-Compact] Account switch detected (0% cold read)**\n"
+            f"- Current context: `{used_k} / {cap_k}` (**{pct_i}%**)\n"
+            f"- Fine to continue for a short wrap-up; if many turns remain, run `/compact <next-step>` next. *(0 tokens injected.)*"
+        )
+    if lang == "zh":
+        return (
+            f"**[Auto-Compact] 检测到刚切换账号（已直接放行）**\n"
+            f"- 当前上下文：`{used_k} / {cap_k}`（**{pct_i}%**，首轮 `0%` 缓存命中）\n"
+            f"- 低中上下文下直接继续最省额度（此时 `/compact` 同样会冷读且额外消耗摘要输出），下一轮即可恢复热缓存。（零 Token 注入）"
+        )
+    return (
+        f"**[Auto-Compact] Account switch detected (proceeding)**\n"
+        f"- Current context: `{used_k} / {cap_k}` (**{pct_i}%**, `0%` cache hit on first call)\n"
+        f"- Continuing directly is cheapest at lean context (cold `/compact` adds summary output + a second cold read); warm cache resumes next turn. *(0 tokens injected.)*"
+    )
+
+
+def _build_account_switch_plain_block(tier: str, info: Dict[str, Any], lang: str) -> str:
+    used_k = f"{info.get('totalInput', 0) / 1000.0:.1f}k"
+    cap_k = f"{info.get('ctxCap', DEFAULT_CTX_CAP) // 1000}k"
+    pct_i = int(round(float(info.get("pct", 0.0))))
+    if lang == "zh":
+        hint = "建议 handoff 开新会话或输入 /compact，再发一次将直接放行" if tier == "handoff" else "短任务再发一次直接放行，长任务可先输入 /compact"
+        return f"[Auto-Compact] 已拦下切号后高上下文 0% 冷读 ({pct_i}%, {used_k}/{cap_k})：{hint}。"
+    hint = "handoff or /compact recommended; resend once to proceed" if tier == "handoff" else "resend once to proceed or run /compact"
+    return f"[Auto-Compact] Blocked post-account-switch 0% cold read ({pct_i}%, {used_k}/{cap_k}): {hint}."
+
+
 def _build_toast_message(notice_type: str, info: Dict[str, Any], lang: str) -> Tuple[str, str]:
     used_k = f"{info.get('totalInput', 0) / 1000.0:.1f}k"
     cap_k = f"{info.get('ctxCap', DEFAULT_CTX_CAP) // 1000}k"
@@ -1084,6 +1413,34 @@ def _build_toast_message(notice_type: str, info: Dict[str, Any], lang: str) -> T
         title = "Auto-Compact · /compact Triggered"
         body = f"{pct_i}% ({used_k}/{cap_k})" + (f" · {conv_title}" if conv_title else "")
         return title, body
+
+    if notice_type == "account_switch_blocked":
+        tier = str(info.get("tier", "high"))
+        if lang == "zh":
+            hint = "建议 handoff 或 /compact（再发一次放行）" if tier == "handoff" else "短任务再发放行 / 长任务 /compact"
+            return (
+                "Auto-Compact · 已拦下切号冷读",
+                f"{pct_i}% ({used_k}/{cap_k}) · 切号首轮 0% 命中 · {hint}",
+            )
+        hint = "handoff or /compact (resend to proceed)" if tier == "handoff" else "resend to proceed or /compact"
+        return (
+            "Auto-Compact · Blocked Post-Switch Cold Read",
+            f"{pct_i}% ({used_k}/{cap_k}) · 0% cache hit · {hint}",
+        )
+
+    if notice_type == "account_switch_advise":
+        tier = str(info.get("tier", "low"))
+        if lang == "zh":
+            hint = "直接继续最省额度" if tier == "low" else ("建议下轮 handoff" if tier == "handoff" else "长任务可考虑 /compact")
+            return (
+                "Auto-Compact · 检测到刚切号",
+                f"{pct_i}% ({used_k}/{cap_k}) · 首轮 0% 冷读 · {hint}",
+            )
+        hint = "continuing directly is cheapest" if tier == "low" else ("handoff advised" if tier == "handoff" else "/compact if long run")
+        return (
+            "Auto-Compact · Account Switch Detected",
+            f"{pct_i}% ({used_k}/{cap_k}) · 0% cold read · {hint}",
+        )
 
     if notice_type == "handoff_limit":
         if lang == "zh":
@@ -1450,6 +1807,7 @@ def evaluate_pre_hook(
     app_data_dir: Optional[Path] = None,
     now: Optional[float] = None,
     toast_sender: Optional[Callable[[str, str], bool]] = None,
+    ls_log_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     if not isinstance(payload, dict) or payload.get("invocationNum", 0) != 0:
         return {}
@@ -1463,26 +1821,37 @@ def evaluate_pre_hook(
     # User ran /compact or sent a new message in this conversation: proactively remove any stale queued job
     remove_from_queue(queue_file_path(app_dir), conversation_id)
 
-    st_path = state_file_path(payload, app_dir)
-    all_state = load_state(st_path)
-    conv_state = all_state.get(conversation_id)
-    if not isinstance(conv_state, dict):
-        return {}
-
-    last_input = str(payload.get("lastUserInput") or "")
-    if last_input.lstrip().lower().startswith("/compact"):
-        # User is manually compacting right now; discard any obsolete pre-compact skip notice
-        if conv_state.get("pendingSkipNotice") is not None:
-            conv_state["pendingSkipNotice"] = None
-            all_state[conversation_id] = conv_state
-            save_state(st_path, all_state)
-        return {}
-
     cfg = (
         cfg
         if cfg is not None
         else load_config(workspace_dir=resolve_workspace_dir(payload))
     )
+
+    st_path = state_file_path(payload, app_dir)
+    all_state = load_state(st_path)
+    raw_conv_state = all_state.get(conversation_id)
+    has_existing_state = isinstance(raw_conv_state, dict)
+    conv_state: Dict[str, Any] = dict(raw_conv_state) if has_existing_state else {}
+
+    last_input = str(payload.get("lastUserInput") or "")
+    now_ts = float(now if now is not None else time.time())
+    if last_input.lstrip().lower().startswith("/compact"):
+        # User is manually compacting right now; discard any obsolete pre-compact skip notice
+        # and mark any pending account switch as handled so the next turn will not re-alert.
+        dirty = False
+        if conv_state.get("pendingSkipNotice") is not None:
+            conv_state["pendingSkipNotice"] = None
+            dirty = True
+        if cfg.get("enabled", True) and cfg.get("accountSwitchGuard", "guard") != "off":
+            sw_compact = detect_latest_account_switch(log_path=ls_log_path, now=now_ts)
+            if sw_compact is not None and float(conv_state.get("accountSwitchHandledTs", 0.0)) < sw_compact["timestamp"]:
+                conv_state["accountSwitchHandledTs"] = sw_compact["timestamp"]
+                conv_state["accountSwitchLastAction"] = "manual_compact"
+                dirty = True
+        if dirty:
+            all_state[conversation_id] = conv_state
+            save_state(st_path, all_state)
+        return {}
 
     lang = detect_language(str(cfg.get("language", "auto")), last_input)
     notice_style = str(cfg.get("noticeStyle", "card")).strip().lower()
@@ -1492,11 +1861,10 @@ def evaluate_pre_hook(
     toast_fn = toast_sender if toast_sender is not None else send_desktop_toast
     dedup_cg = bool(cfg.get("deduplicateWithCompactGuard", True))
     cg_conv = _load_sibling_compact_guard_conv(st_path, conversation_id) if dedup_cg else {}
-    now_ts = float(now if now is not None else time.time())
 
     # Always inspect live SQLite so state never lags behind manual /compact or context drops
     live_metrics = read_conversation_metrics(app_dir, conversation_id)
-    if live_metrics is not None:
+    if live_metrics is not None and has_existing_state:
         live_comp = int(live_metrics.get("compactionCount", 0))
         saved_comp = int(conv_state.get("compactionCount", -1))
         if saved_comp >= 0 and live_comp != saved_comp:
@@ -1505,6 +1873,110 @@ def evaluate_pre_hook(
             conv_state["pendingSkipNotice"] = None
             all_state[conversation_id] = conv_state
             save_state(st_path, all_state)
+
+    # Account-switch cold-read guard (runs before first post-switch LLM call on existing conversations)
+    sw_mode = str(cfg.get("accountSwitchGuard", "guard")).strip().lower()
+    if sw_mode not in _VALID_ACCOUNT_SWITCH_MODES:
+        sw_mode = "guard"
+    if (
+        cfg.get("enabled", True)
+        and sw_mode != "off"
+        and live_metrics is not None
+        and int(live_metrics.get("totalInput", 0)) > 0
+        and live_metrics.get("lastLlmCallTs") is not None
+    ):
+        is_subagent = False
+        if cfg.get("skipSubagents", True):
+            is_subagent = read_summary_info(app_dir, conversation_id).get("nestingDepth", 0) > 0
+        if not is_subagent:
+            sw = detect_latest_account_switch(log_path=ls_log_path, now=now_ts)
+            last_call_ts = float(live_metrics["lastLlmCallTs"])
+            handled_ts = float(conv_state.get("accountSwitchHandledTs", 0.0))
+            if sw is not None and sw["timestamp"] > last_call_ts and handled_ts < sw["timestamp"]:
+                model_name = str(live_metrics.get("modelName") or payload.get("modelName") or "")
+                eff_cfg = resolve_effective_config_for_model(cfg, model_name)
+                ctx_cap = max(1, int(live_metrics.get("ctxCap", DEFAULT_CTX_CAP)))
+                total_in = int(live_metrics["totalInput"])
+                pct_val = (total_in / ctx_cap) * 100.0
+                compactions = int(live_metrics.get("compactionCount", 0))
+                guard_tok = parse_threshold(eff_cfg.get("accountSwitchThreshold", "40%"), ctx_cap)
+                trigger_tok = parse_threshold(eff_cfg.get("trigger", "55%"), ctx_cap)
+                max_auto = int(eff_cfg.get("maxAutoCompactions", 4))
+
+                at_handoff = max_auto > 0 and compactions >= max_auto
+                is_very_high = at_handoff or (trigger_tok is not None and total_in >= trigger_tok)
+                is_high = is_very_high or (guard_tok is not None and total_in >= guard_tok)
+                tier = "handoff" if is_very_high else ("high" if is_high else "low")
+                should_block = sw_mode == "guard" and is_high
+
+                info = {
+                    "totalInput": total_in,
+                    "ctxCap": ctx_cap,
+                    "pct": round(pct_val, 1),
+                    "compactionCount": compactions,
+                    "tier": tier,
+                    "switchAttempt": sw.get("attempt"),
+                }
+
+                conv_state["compactionCount"] = compactions
+                conv_state["accountSwitchHandledTs"] = sw["timestamp"]
+                conv_state["accountSwitchLastTier"] = tier
+                conv_state["accountSwitchLastAction"] = "guard_blocked" if should_block else "advised"
+                conv_state["lastNotifiedAt"] = int(now_ts)
+                all_state[conversation_id] = conv_state
+                save_state(st_path, all_state)
+
+                if desktop_toast:
+                    t_kind = "account_switch_blocked" if should_block else "account_switch_advise"
+                    t_title, t_body = _build_toast_message(t_kind, info, lang)
+                    toast_fn(t_title, t_body)
+
+                if should_block:
+                    if notice_style == "off":
+                        return {
+                            "injectSteps": [
+                                {
+                                    "errorMessage": {
+                                        "userMessage": _build_account_switch_plain_block(tier, info, lang)
+                                    }
+                                }
+                            ],
+                            "terminationBehavior": "terminate",
+                        }
+                    return {
+                        "injectSteps": [
+                            {
+                                "systemMessage": {
+                                    "systemMessage": "",
+                                    "metadata": {
+                                        "user_markdown": _build_account_switch_notice(
+                                            tier, info, lang, style=notice_style, blocked=True
+                                        )
+                                    },
+                                }
+                            }
+                        ],
+                        "terminationBehavior": "terminate",
+                    }
+
+                if notice_style != "off":
+                    return {
+                        "injectSteps": [
+                            {
+                                "systemMessage": {
+                                    "systemMessage": "",
+                                    "metadata": {
+                                        "user_markdown": _build_account_switch_notice(
+                                            tier, info, lang, style=notice_style, blocked=False
+                                        )
+                                    },
+                                }
+                            }
+                        ]
+                    }
+
+    if not has_existing_state:
+        return {}
 
     if conv_state.get("handoffLimitReached") and not conv_state.get("handoffNotified"):
         cg_notified = cg_conv.get("notified")
@@ -1836,11 +2308,11 @@ def run_doctor(
     )
     resolved_512k = {
         k: format_threshold_label(cfg[k], parse_threshold(cfg[k], 512_000), 512_000)
-        for k in ("trigger", "resetBelow")
+        for k in ("trigger", "resetBelow", "accountSwitchThreshold")
     }
     resolved_200k = {
         k: format_threshold_label(cfg[k], parse_threshold(cfg[k], 200_000), 200_000)
-        for k in ("trigger", "resetBelow")
+        for k in ("trigger", "resetBelow", "accountSwitchThreshold")
     }
     qpath = queue_file_path(resolved_app_dir)
     bg_lock = bg_watcher_lock_path(qpath)
@@ -1871,6 +2343,8 @@ def run_doctor(
             }
         )
     watcher_active = is_lock_file_active(bg_lock, BG_WATCHER_LOCK_MAX_AGE, now=now_ts)
+    ls_log = language_server_log_path()
+    latest_sw = detect_latest_account_switch(log_path=ls_log, now=now_ts)
     return {
         "version": VERSION,
         "pythonVersion": platform.python_version(),
@@ -1881,6 +2355,17 @@ def run_doctor(
         "desktopToast": cfg["desktopToast"],
         "backgroundQueue": cfg["backgroundQueue"],
         "backgroundWaitSeconds": cfg["backgroundWaitSeconds"],
+        "accountSwitchGuard": cfg["accountSwitchGuard"],
+        "accountSwitchStatus": {
+            "guardMode": cfg["accountSwitchGuard"],
+            "threshold": cfg["accountSwitchThreshold"],
+            "resolvedOn512k": resolved_512k["accountSwitchThreshold"],
+            "resolvedOn200k": resolved_200k["accountSwitchThreshold"],
+            "logPath": str(ls_log),
+            "logFound": ls_log.is_file(),
+            "lastSwitchTimestamp": latest_sw["timestamp"] if latest_sw else None,
+            "lastSwitchAttempt": latest_sw["attempt"] if latest_sw else None,
+        },
         "backgroundQueueStatus": {
             "queuePath": str(qpath),
             "watcherLockPath": str(bg_lock),
@@ -1904,7 +2389,7 @@ def run_doctor(
 
 def _coerce_cli_value(key: str, raw: str) -> Any:
     low = raw.strip().lower()
-    if low in ("null", "none", "off") and key in ("trigger", "resetBelow"):
+    if low in ("null", "none", "off") and key in ("trigger", "resetBelow", "accountSwitchThreshold"):
         return None
     if key in (
         "enabled",
@@ -1934,6 +2419,10 @@ def _coerce_cli_value(key: str, raw: str) -> Any:
     if key == "noticeStyle":
         if low not in _VALID_NOTICE_STYLES:
             raise ValueError(f"noticeStyle must be one of: {', '.join(_VALID_NOTICE_STYLES)}")
+        return low
+    if key == "accountSwitchGuard":
+        if low not in _VALID_ACCOUNT_SWITCH_MODES:
+            raise ValueError(f"accountSwitchGuard must be one of: {', '.join(_VALID_ACCOUNT_SWITCH_MODES)}")
         return low
     if key == "thresholdsByModel":
         parsed = json.loads(raw)
@@ -2033,11 +2522,11 @@ def run_cli_config(argv: List[str], user_cfg_file: Optional[Path] = None) -> int
         cfg = load_config(workspace_dir=ws_dir, user_cfg_file=ufile)
         preview_512k = {
             k: format_threshold_label(cfg[k], parse_threshold(cfg[k], 512_000), 512_000)
-            for k in ("trigger", "resetBelow")
+            for k in ("trigger", "resetBelow", "accountSwitchThreshold")
         }
         preview_200k = {
             k: format_threshold_label(cfg[k], parse_threshold(cfg[k], 200_000), 200_000)
-            for k in ("trigger", "resetBelow")
+            for k in ("trigger", "resetBelow", "accountSwitchThreshold")
         }
         _write_cli_json(
             {
