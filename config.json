@@ -23,6 +23,9 @@
   "deduplicateWithCompactGuard": true,
   "accountSwitchGuard": "guard",
   "accountSwitchThreshold": "40%",
+  "idleColdReadMinutes": 0,
+  "idleColdReadMode": "advise",
+  "idleColdReadThreshold": "35%",
   "dryRun": false,
   "language": "auto",
   "thresholdsByModel": {}

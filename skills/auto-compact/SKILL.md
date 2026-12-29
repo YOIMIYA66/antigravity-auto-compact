@@ -1,13 +1,13 @@
 ---
 name: auto-compact
-description: Configure, diagnose, and troubleshoot the Antigravity Auto-Compact plugin (visual MCP App settings panel, --show, --set, --reset, --doctor, multi-conversation background queue, wait-for-focus polling, customizable noticeStyle & desktopToast, account-switch cold-read guard, workspace/per-model thresholds, macOS Accessibility, and Web/Mobile Remote Control).
+description: Configure, diagnose, and troubleshoot the Antigravity Auto-Compact plugin (visual MCP App settings panel, --show, --set, --reset, --doctor, multi-conversation background queue, wait-for-focus polling, customizable noticeStyle & desktopToast, account-switch & long-idle cold-read guards, event history & health warnings, workspace/per-model thresholds, macOS Accessibility, and Web/Mobile Remote Control).
 ---
 
 # Auto-Compact Skill
 
 Manage the **Auto-Compact** plugin via the visual settings panel or `scripts/auto_compact.py` (resolved relative to the plugin directory).
 
-## Visual Settings Panel (MCP App, v1.5.1)
+## Visual Settings Panel (MCP App, v1.6.0)
 Open the interactive settings panel from:
 - Left Sidebar **Plugins** full-page view (`global` entrypoint),
 - Side Panel **`+` menu** / **Overview > Plugins** (`aux_pane` entrypoint), or
@@ -35,7 +35,7 @@ App-only tools (`get_settings`, `save_settings`, `reset_settings`, `test_toast`,
 3. User persistent `~/.gemini/config/auto-compact.json` (and `$PLUGIN_DATA/config.json`)
 4. Environment variables (`AUTO_COMPACT_*`, including `AUTO_COMPACT_BACKGROUND_QUEUE`, `AUTO_COMPACT_BACKGROUND_WAIT_SEC`, `AUTO_COMPACT_NOTICE_STYLE`, `AUTO_COMPACT_DESKTOP_TOAST`, `AUTO_COMPACT_ACCOUNT_SWITCH_GUARD`, `AUTO_COMPACT_ACCOUNT_SWITCH_THRESHOLD`)
 
-`thresholdsByModel` matches the active model name by case-insensitive substring (longest match wins) and overrides `trigger`, `resetBelow`, `accountSwitchThreshold`, `cooldownSeconds`, `minCallsSinceCompact`, `maxAutoCompactions`, `waitForFocusSeconds`, and `backgroundWaitSeconds`.
+`thresholdsByModel` matches the active model name by case-insensitive substring (longest match wins) and overrides `trigger`, `resetBelow`, `accountSwitchThreshold`, `idleColdReadMinutes`, `idleColdReadThreshold`, `cooldownSeconds`, `minCallsSinceCompact`, `maxAutoCompactions`, `waitForFocusSeconds`, and `backgroundWaitSeconds`.
 
 ## Background Queue, Notice Styles & Platform Behavior
 - **Persistent Multi-Conversation Background Queue (`backgroundQueue`, default `true`; `backgroundWaitSeconds`, default `1800s`)**: When you switch across Conversations A/B/C while agents run, one lightweight singleton watcher monitors all queued conversations (heartbeat-refreshed lock, zero focus stealing, auto-pruned if SQLite advances or you run `/compact` or send a new message) and compacts any queued conversation cleanly as soon as you switch back to its tab and pause `idleSeconds`. Set `backgroundQueue=false` to fall back to single-job `waitForFocusSeconds` mode (`180s` default; `0` for single-attempt).

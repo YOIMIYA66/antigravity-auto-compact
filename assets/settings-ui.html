@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Auto-Compact Settings</title>
-<!-- Auto-Compact Settings UI v1.5.0 -->
+<!-- Auto-Compact Settings UI v1.5.0 · v1.6.0 -->
 <style>
 :root {
   color-scheme: light dark;
@@ -436,6 +436,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   margin-bottom: 10px;
 }
 .ruler-title { font-size: 12.5px; font-weight: 650; }
+.ruler-scale .seg button { padding: 2px 7px; font-size: 10.5px; }
 .preset-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .chip {
   border: 1px solid var(--border);
@@ -503,6 +504,53 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   font-size: 12px;
 }
 
+/* Guard 3-step flow strip */
+.sw-flow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: stretch;
+  margin-top: 10px;
+}
+.sw-step {
+  flex: 1 1 150px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  padding: 7px 9px;
+  opacity: 0.5;
+  transition: opacity 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+.sw-step.active {
+  opacity: 1;
+  border-color: var(--brand-border);
+  background: var(--brand-soft);
+}
+.sw-step.step-primary.active { border-color: var(--brand); }
+.sw-flow.is-off .sw-step {
+  opacity: 0.35;
+  border-color: var(--border-soft);
+  background: var(--bg);
+}
+.sw-step-head {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--text);
+}
+.sw-step-desc {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+  line-height: 1.35;
+}
+.sw-flow .sw-exempt {
+  align-self: center;
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
 /* Rows, details & fields */
 .row {
   display: flex;
@@ -542,7 +590,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   pointer-events: none;
 }
 .sub-block { display: flex; flex-direction: column; gap: 6px; transition: opacity 0.15s ease; }
-.sub-block.dimmed { opacity: 0.52; }
+.sub-block.dimmed, .field-grid.dimmed { opacity: 0.52; }
 .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .field-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 6px; }
 .field-label { font-size: 12px; font-weight: 600; color: var(--text); }
@@ -737,6 +785,24 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
 .layer-main { min-width: 0; }
 .layer-name { font-size: 12.5px; font-weight: 600; }
 .layer-path { font-family: var(--mono); font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.layer-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.diag-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.diag-head-title { margin: 0; font-size: 13.5px; font-weight: 650; letter-spacing: -0.005em; }
+.banner.diag-warn {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.warn-item { display: flex; gap: 6px; align-items: flex-start; font-size: 12px; line-height: 1.4; width: 100%; }
+.warn-bullet { flex: 0 0 auto; font-weight: 700; }
+.history-strip { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.history-summary { white-space: normal; overflow-wrap: anywhere; }
 
 .session-list { display: flex; flex-direction: column; gap: 8px; }
 .session-item {
@@ -904,10 +970,18 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   var UI_VERSION = "1.5.0";
   var SAMPLE_CAP = 512000;
   var SMALL_CAP = 200000;
+  var LARGE_CAP = 1000000;
+  var RULER_SCALE_OPTIONS = [
+    { cap: 200000, label: "200K" },
+    { cap: 512000, label: "512K" },
+    { cap: 1000000, label: "1M" }
+  ];
   var TABS = ["overview", "queue", "safety", "diagnostics"];
   var NOTICE_STYLES = ["card", "compact", "detailed", "off"];
   var ACCOUNT_SWITCH_MODES = ["guard", "advise", "off"];
-  var MODEL_KEYS = ["trigger", "resetBelow", "accountSwitchThreshold", "cooldownSeconds", "minCallsSinceCompact", "maxAutoCompactions", "waitForFocusSeconds", "backgroundWaitSeconds"];
+  var IDLE_COLD_READ_MODES = ["advise", "guard", "off"];
+  var THRESHOLD_KEYS = ["trigger", "resetBelow", "accountSwitchThreshold", "idleColdReadThreshold"];
+  var MODEL_KEYS = ["trigger", "resetBelow", "accountSwitchThreshold", "idleColdReadThreshold", "idleColdReadMinutes", "cooldownSeconds", "minCallsSinceCompact", "maxAutoCompactions", "waitForFocusSeconds", "backgroundWaitSeconds"];
 
   var DEFAULT_CFG = {
     enabled: true,
@@ -934,6 +1008,9 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     deduplicateWithCompactGuard: true,
     accountSwitchGuard: "guard",
     accountSwitchThreshold: "40%",
+    idleColdReadMinutes: 0,
+    idleColdReadMode: "advise",
+    idleColdReadThreshold: "35%",
     dryRun: false,
     language: "auto",
     thresholdsByModel: {}
@@ -1005,7 +1082,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       langEn: "English",
       thresholdsTitle: "Context thresholds",
       thresholdsSub: "Supports percentages (55%), token counts (280k), or off.",
-      rulerTitle: "512K window scale",
+      rulerTitle: "Context window scale",
       presetEarly: "Early 48%",
       presetBalanced: "Balanced 55%",
       presetLate: "Late 65%",
@@ -1170,7 +1247,62 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       loadErrorTitle: "Could not load Auto-Compact settings",
       retry: "Retry",
       ariaLang: "Display language",
-      ariaSections: "Settings sections"
+      ariaSections: "Settings sections",
+      ariaRulerScale: "Context window size",
+      swFlowAria: "Account-switch guard flow",
+      swStep1Head: "< Threshold",
+      swStep1Desc: "Allow + Advise",
+      swStep2Head: ">= Threshold ({thr})",
+      swStep2Desc: "Soft-Block Once (Resend to Proceed)",
+      swStep3Head: ">= Trigger / Handoff Limit",
+      swStep3Desc: "Handoff Advice",
+      swExemptBadge: "/compact always exempt",
+      idleGuardTitle: "Long-Idle Cold-Read Guard (KV-Cache TTL)",
+      idleGuardSub: "After long idle the server KV cache expires (0% hit). Advise or guard once before paying a costly cold read.",
+      idleMode: "Guard mode",
+      idleModeAdvise: "Advise",
+      idleModeGuard: "Guard",
+      idleModeOff: "Off",
+      idleModeHintAdvise: "Always allow the message and show a non-blocking 0-token advisory with idle minutes and guidance.",
+      idleModeHintGuard: "At/above the context threshold after long idle, soft-block once (resend to proceed) and advise /compact or handoff.",
+      idleModeHintOff: "Disable long-idle cold-read detection in PreInvocation.",
+      idleOffNote: "Long-idle guard is off — idle cold-read checks are inactive.",
+      idleMinutes: "Idle threshold (minutes)",
+      idleMinutesHint: "0 = off. Triggers after this many idle minutes.",
+      idlePresetOff: "Off",
+      idleThreshold: "Context threshold",
+      idleThresholdHint: "Only advise or guard when context is at or above this level.",
+      ariaIdleModeGroup: "Long-idle guard mode",
+      previewTierIdle: "Idle Cold-Read",
+      modelIdleMinutes: "Idle min",
+      modelIdleThreshold: "Idle thr",
+      errIdleMinutes: "Enter an integer between 0 and 1440.",
+      diagHeader: "Diagnostics",
+      healthWarningsTitle: "Health warnings",
+      historyTitle: "Event history ROI",
+      historySummaryLine: "Recent: {a} auto-compacts · {c} cold reads guarded · {h} handoffs",
+      historyQueuedLabel: "{q} queued",
+      historyEvents: "Recent sanitized events ({n})",
+      eventAutoCompact: "auto-compact",
+      eventQueued: "queued",
+      eventSwitchBlocked: "switch blocked",
+      eventSwitchAdvised: "switch advised",
+      eventIdleBlocked: "idle blocked",
+      eventIdleAdvised: "idle advised",
+      eventHandoff: "handoff limit",
+      eventManual: "manual compact",
+      eventOther: "event",
+      cacheWarm: "Warm {pct}%",
+      cacheCold: "Cold {pct}%",
+      cacheMid: "Cache {pct}%",
+      queuedBadge: "Queued",
+      copyDiagnostics: "Copy Diagnostics",
+      copyDiagOk: "Diagnostics copied to clipboard",
+      copyDiagFail: "Could not copy diagnostics",
+      openConfig: "Open",
+      openConfigOk: "Opened config file",
+      openConfigFailed: "Host does not support opening files directly",
+      dirtyTab: "Unsaved changes"
     },
     zh: {
       appTitle: "Auto-Compact",
@@ -1231,7 +1363,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       langEn: "English",
       thresholdsTitle: "上下文触发阈值",
       thresholdsSub: "支持百分比（55%）、精确 Token（280k）或填 off 关闭。",
-      rulerTitle: "512K 窗口标尺",
+      rulerTitle: "上下文窗口标尺",
       presetEarly: "偏早 48%",
       presetBalanced: "均衡 55%",
       presetLate: "偏晚 65%",
@@ -1396,7 +1528,62 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       loadErrorTitle: "未能加载 Auto-Compact 设置",
       retry: "重试",
       ariaLang: "界面语言",
-      ariaSections: "设置分类"
+      ariaSections: "设置分类",
+      ariaRulerScale: "上下文窗口大小",
+      swFlowAria: "切号冷读保护流程",
+      swStep1Head: "< 阈值",
+      swStep1Desc: "直接放行 + 提示",
+      swStep2Head: ">= 阈值（{thr}）",
+      swStep2Desc: "首次软拦（再发一次放行）",
+      swStep3Head: ">= 触发线 / 交接上限",
+      swStep3Desc: "建议交接新会话",
+      swExemptBadge: "/compact 始终豁免",
+      idleGuardTitle: "久置冷读防护（KV 缓存 TTL）",
+      idleGuardSub: "长时间闲置后服务端 KV 缓存过期（0% 命中），在高成本冷读前提示或拦下一次。",
+      idleMode: "防护模式",
+      idleModeAdvise: "仅提示",
+      idleModeGuard: "分档拦截",
+      idleModeOff: "关闭",
+      idleModeHintAdvise: "始终放行消息，并展示一次不拦截的 0-Token 久置提醒与建议。",
+      idleModeHintGuard: "久置且上下文达到阈值时首次先软拦一次（再发一次放行），并建议 /compact 或 handoff。",
+      idleModeHintOff: "关闭 PreInvocation 久置冷读检测。",
+      idleOffNote: "久置冷读防护已关闭——闲置冷读检查不会触发。",
+      idleMinutes: "闲置阈值（分钟）",
+      idleMinutesHint: "0 表示关闭；闲置超过此分钟数后触发检查。",
+      idlePresetOff: "关闭",
+      idleThreshold: "上下文阈值",
+      idleThresholdHint: "仅当上下文达到该阈值时才提示或拦截。",
+      ariaIdleModeGroup: "久置冷读防护模式",
+      previewTierIdle: "久置冷读",
+      modelIdleMinutes: "久置分钟",
+      modelIdleThreshold: "久置阈值",
+      errIdleMinutes: "请输入 0 到 1440 之间的整数。",
+      diagHeader: "诊断概览",
+      healthWarningsTitle: "健康检查提示",
+      historyTitle: "事件历史概览",
+      historySummaryLine: "近期：{a} 次自动压缩 · {c} 次冷读防护 · {h} 次交接提醒",
+      historyQueuedLabel: "{q} 次排队",
+      historyEvents: "近期脱敏事件（{n}）",
+      eventAutoCompact: "自动压缩",
+      eventQueued: "已入队",
+      eventSwitchBlocked: "切号拦截",
+      eventSwitchAdvised: "切号提示",
+      eventIdleBlocked: "久置拦截",
+      eventIdleAdvised: "久置提示",
+      eventHandoff: "交接上限",
+      eventManual: "手动压缩",
+      eventOther: "事件",
+      cacheWarm: "缓存热 {pct}%",
+      cacheCold: "缓存冷 {pct}%",
+      cacheMid: "缓存 {pct}%",
+      queuedBadge: "排队中",
+      copyDiagnostics: "复制诊断信息",
+      copyDiagOk: "诊断信息已复制到剪贴板",
+      copyDiagFail: "复制诊断信息失败",
+      openConfig: "打开",
+      openConfigOk: "已打开配置文件",
+      openConfigFailed: "当前宿主不支持直接打开文件",
+      dirtyTab: "有未保存更改"
     }
   };
 
@@ -1429,6 +1616,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   var submitAttempted = false;
   var advOpen = false;
   var previewTier = "skip";
+  var rulerCap = SAMPLE_CAP;
   var hostCapabilities = null;
   var containerDimensions = null;
   var appliedHostVars = [];
@@ -1566,10 +1754,11 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
 
   function tokenBadge(raw) {
     if (validateThreshold(raw)) return "!";
-    var t512 = parseThresholdLocal(raw, SAMPLE_CAP);
-    if (t512 === null) return t("offShort");
-    var t200 = parseThresholdLocal(raw, SMALL_CAP);
-    return Math.round(t512 / 1000) + "K / 512K · " + Math.round(t200 / 1000) + "K / 200K";
+    var tok = parseThresholdLocal(raw, rulerCap);
+    if (tok === null) return t("offShort");
+    var capK = Math.round(rulerCap / 1000);
+    var pct = Math.round((tok / rulerCap) * 100);
+    return Math.round(tok / 1000) + "K / " + capK + "K · " + pct + "%";
   }
 
   function formatRemaining(sec) {
@@ -1591,7 +1780,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var ov = rawOverride;
       var row = { pattern: pat };
       MODEL_KEYS.forEach(function (k) {
-        var isThresh = k === "trigger" || k === "resetBelow" || k === "accountSwitchThreshold";
+        var isThresh = k === "trigger" || k === "resetBelow" || k === "accountSwitchThreshold" || k === "idleColdReadThreshold";
         row[k] = ov[k] === undefined ? "" : (ov[k] === null ? (isThresh ? "off" : "") : String(ov[k]));
       });
       out.push(row);
@@ -1620,7 +1809,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       MODEL_KEYS.forEach(function (k) {
         var raw = String(row[k] == null ? "" : row[k]).trim();
         if (!raw) return;
-        if (k === "trigger" || k === "resetBelow" || k === "accountSwitchThreshold") ov[k] = isOffToken(raw) ? "off" : raw;
+        if (k === "trigger" || k === "resetBelow" || k === "accountSwitchThreshold" || k === "idleColdReadThreshold") ov[k] = isOffToken(raw) ? "off" : raw;
         else ov[k] = parseInt(raw, 10);
       });
       if (Object.keys(ov).length === 0) return;
@@ -1640,7 +1829,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     Object.keys(DEFAULT_CFG).forEach(function (k) {
       if (k === "thresholdsByModel") {
         out.thresholdsByModel = rowsToMap(d._modelRows);
-      } else if (k === "trigger" || k === "resetBelow" || k === "accountSwitchThreshold") {
+      } else if (THRESHOLD_KEYS.indexOf(k) !== -1) {
         out[k] = isOffToken(d[k]) ? "off" : d[k];
       } else {
         out[k] = d[k];
@@ -1663,7 +1852,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   function collectErrors() {
     var errs = {};
     if (!draft) return errs;
-    ["trigger", "resetBelow", "accountSwitchThreshold"].forEach(function (k) {
+    ["trigger", "resetBelow", "accountSwitchThreshold", "idleColdReadThreshold"].forEach(function (k) {
       var m = validateThreshold(draft[k]);
       if (m) errs[k] = m;
     });
@@ -1672,6 +1861,11 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var n = Number(raw);
       if (raw === "" || !isFinite(n) || Math.floor(n) !== n || n < 0) errs[k] = t("errNonNegInt");
     });
+    var idleMinRaw = String(draft.idleColdReadMinutes == null ? "" : draft.idleColdReadMinutes).trim();
+    var idleMinN = Number(idleMinRaw);
+    if (idleMinRaw === "" || !isFinite(idleMinN) || Math.floor(idleMinN) !== idleMinN || idleMinN < 0 || idleMinN > 1440) {
+      errs.idleColdReadMinutes = t("errIdleMinutes");
+    }
     var bgRaw = String(draft.backgroundWaitSeconds == null ? "" : draft.backgroundWaitSeconds).trim();
     var bgN = Number(bgRaw);
     if (bgRaw === "" || !isFinite(bgN) || Math.floor(bgN) !== bgN || bgN < 0 || bgN > 86400) {
@@ -1699,9 +1893,14 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       MODEL_KEYS.forEach(function (k) {
         var raw = String(row[k] == null ? "" : row[k]).trim();
         if (!raw) return;
-        if (k === "trigger" || k === "resetBelow" || k === "accountSwitchThreshold") {
+        if (k === "trigger" || k === "resetBelow" || k === "accountSwitchThreshold" || k === "idleColdReadThreshold") {
           var tm = validateThreshold(raw);
           if (tm) errs["m-" + idx + "-" + k] = tm;
+        } else if (k === "idleColdReadMinutes") {
+          var im = Number(raw);
+          if (!isFinite(im) || Math.floor(im) !== im || im < 0 || im > 1440) {
+            errs["m-" + idx + "-" + k] = t("errIdleMinutes");
+          }
         } else {
           var mn = Number(raw);
           if (!isFinite(mn) || Math.floor(mn) !== mn || mn < 0 || (k === "backgroundWaitSeconds" && mn > 86400)) {
@@ -1728,6 +1927,37 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     return Object.keys(computeUpdates()).length;
   }
 
+  var TAB_DIRTY_KEYS = {
+    overview: ["enabled", "dryRun", "noticeStyle", "desktopToast", "notifyOnSkip", "language"],
+    queue: ["trigger", "resetBelow", "backgroundQueue", "backgroundWaitSeconds", "cooldownSeconds", "softSkipRetrySeconds", "minCallsSinceCompact", "maxAutoCompactions", "waitForFocusSeconds", "focusPollSeconds"],
+    safety: ["accountSwitchGuard", "accountSwitchThreshold", "idleColdReadMode", "idleColdReadMinutes", "idleColdReadThreshold", "requireForeground", "requireTitleMatch", "strictDraftCheck", "skipSubagents", "deduplicateWithCompactGuard", "idleSeconds", "settleDelaySeconds", "commandText", "thresholdsByModel"],
+    diagnostics: []
+  };
+
+  function computeDirtyByTab() {
+    var out = { overview: false, queue: false, safety: false, diagnostics: false };
+    if (!draft || !baseline) return out;
+    var updates = computeUpdates();
+    Object.keys(updates).forEach(function (k) {
+      Object.keys(TAB_DIRTY_KEYS).forEach(function (tabId) {
+        if (TAB_DIRTY_KEYS[tabId].indexOf(k) !== -1) out[tabId] = true;
+      });
+    });
+    return out;
+  }
+
+  function updateDirtyTabDots() {
+    var map = computeDirtyByTab();
+    var dots = document.querySelectorAll("[data-dirty-tab]");
+    for (var i = 0; i < dots.length; i++) {
+      var tabId = dots[i].getAttribute("data-dirty-tab");
+      var dirty = !!map[tabId];
+      dots[i].classList.toggle("hidden", !dirty);
+      if (dirty) dots[i].setAttribute("title", t("dirtyTab"));
+      else dots[i].removeAttribute("title");
+    }
+  }
+
   var OUTCOME_KEYS = {
     not_foreground: "outcomeNotForeground",
     different_tab: "outcomeDifferentTab",
@@ -1747,6 +1977,124 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   function outcomeLabel(raw) {
     var key = OUTCOME_KEYS[String(raw || "").trim()];
     return key ? t(key) : String(raw || "");
+  }
+
+  function diagEventLabel(action) {
+    var map = {
+      auto_compact: "eventAutoCompact",
+      queued: "eventQueued",
+      switch_blocked: "eventSwitchBlocked",
+      switch_advised: "eventSwitchAdvised",
+      idle_blocked: "eventIdleBlocked",
+      idle_advised: "eventIdleAdvised",
+      handoff_limit: "eventHandoff",
+      manual_compact: "eventManual"
+    };
+    return map[action] ? t(map[action]) : (action || t("eventOther"));
+  }
+
+  function buildDiagnosticsSummary() {
+    var doc = (state && state.doctor) || {};
+    var cfg = (state && state.effectiveConfig) || {};
+    var probe = doc.liveProbe || doc.liveDesktopProbe || {};
+    var sw = doc.accountSwitchStatus || {};
+    var idle = doc.idleColdReadStatus || (state && state.idleColdReadStatus) || {};
+    var warnings = (doc.healthWarnings || (state && state.healthWarnings) || []).map(function (w) {
+      return { code: w.code || "", severity: w.severity || "", en: w.en || "", zh: w.zh || "" };
+    });
+    var recent = (doc.recentConversations || []).map(function (c) {
+      return {
+        cidPrefix: c.cidPrefix || "",
+        title: c.title || "",
+        pct: c.pct,
+        cacheHitPct: c.cacheHitPct,
+        compactionCount: c.compactionCount || 0,
+        lastOutcome: c.lastOutcome || "",
+        handoffLimitReached: !!c.handoffLimitReached
+      };
+    });
+    var bg = doc.backgroundQueueStatus || {};
+    var payload = {
+      app: "Auto-Compact",
+      version: (state && state.version) || UI_VERSION,
+      generatedAt: new Date().toISOString(),
+      config: {
+        enabled: cfg.enabled,
+        dryRun: cfg.dryRun,
+        trigger: cfg.trigger,
+        resetBelow: cfg.resetBelow,
+        accountSwitchGuard: cfg.accountSwitchGuard,
+        accountSwitchThreshold: cfg.accountSwitchThreshold,
+        idleColdReadMode: cfg.idleColdReadMode,
+        idleColdReadMinutes: cfg.idleColdReadMinutes,
+        idleColdReadThreshold: cfg.idleColdReadThreshold,
+        backgroundQueue: cfg.backgroundQueue
+      },
+      idleColdReadStatus: idle,
+      healthWarnings: warnings,
+      historySummary: doc.historySummary || (state && state.historySummary) || {},
+      backgroundQueue: {
+        watcherActive: !!bg.watcherActive,
+        queuedCount: bg.queuedCount != null ? bg.queuedCount : (bg.queuedConversations || []).length
+      },
+      accountSwitchStatus: {
+        guardMode: sw.guardMode,
+        threshold: sw.threshold,
+        logFound: !!sw.logFound,
+        lastSwitchTimestamp: sw.lastSwitchTimestamp || null,
+        lastSwitchAttempt: sw.lastSwitchAttempt != null ? sw.lastSwitchAttempt : null
+      },
+      liveProbe: {
+        supported: probe.supported,
+        processName: probe.processName || "",
+        isAntigravityForeground: probe.isAntigravityForeground,
+        idleSeconds: probe.idleSeconds
+      },
+      recentConversations: recent
+    };
+    return JSON.stringify(payload, null, 2);
+  }
+
+  function toFileUri(rawPath) {
+    var p = String(rawPath || "").trim().replace(/\\/g, "/");
+    if (!p) return "";
+    if (/^file:\/\//i.test(p)) return p;
+    var enc = function (s) {
+      return s.split("/").map(function (seg, idx) {
+        if (idx === 0 && /^[A-Za-z]:$/.test(seg)) return seg;
+        return encodeURIComponent(seg);
+      }).join("/");
+    };
+    if (/^[A-Za-z]:\//.test(p)) return "file:///" + enc(p);
+    if (p.charAt(0) === "/") return "file://" + enc(p);
+    return "file:///" + enc(p);
+  }
+
+  function runCopyDiagnostics() {
+    var text = buildDiagnosticsSummary();
+    var clip = (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function")
+      ? navigator.clipboard.writeText(text)
+      : null;
+    if (!clip) {
+      setStatus(t("copyDiagFail"), "err");
+      return;
+    }
+    clip.then(function () {
+      setStatus(t("copyDiagOk"), "ok");
+    }).catch(function () {
+      setStatus(t("copyDiagFail"), "err");
+    });
+  }
+
+  function runOpenConfig(path) {
+    if (standalone) { setStatus(t("standalone"), "warn"); return; }
+    var uri = toFileUri(path);
+    if (!uri) { setStatus(t("openConfigFailed"), "warn"); return; }
+    request("com.google.antigravity/toggle-aux-pane", { tabType: "fileView", uri: uri }, 4000).then(function () {
+      setStatus(t("openConfigOk"), "info");
+    }).catch(function () {
+      setStatus(t("openConfigFailed"), "warn");
+    });
   }
 
   // ------------------------------------------------------------------
@@ -1811,16 +2159,87 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     return "**[Auto-Compact] Auto-compact paused at your " + compactions + "-compaction limit**\n- Current context: `282.0k / 512k` (**55%**)\n- Repeated compactions inflate summary overhead; start a clean `handoff` conversation after this milestone.";
   }
 
+  function localIdleColdReadPreview(lang, style) {
+    if (style === "off") return "";
+    var bar = "▰▰▰▰▱▱▱▱▱▱";
+    if (style === "card") {
+      if (lang === "zh") {
+        return "> [!IMPORTANT]\n> **Auto-Compact · 已拦下长时间闲置后的冷读确认** · `" + bar + "` **39%** (`200.0k / 512k`) · 已闲置 25 分钟  \n> 闲置后 KV 缓存已过期；建议先 `/compact <下一步>` 避免高成本 `0%` 冷读（预计很快收尾可**再发一次直接放行**）";
+      }
+      return "> [!IMPORTANT]\n> **Auto-Compact · Idle Cold-Read Confirmation** · `" + bar + "` **39%** (`200.0k / 512k`) · idle 25m  \n> KV cache expired during idle; run `/compact <next-step>` to avoid a costly `0%` cold read (**resend once to proceed**)";
+    }
+    if (style === "compact") {
+      if (lang === "zh") {
+        return "> **Auto-Compact** · `" + bar + "` **39%** (`200.0k/512k`) · 已闲置 25 分钟 · 已拦久置冷读 · `/compact` 避免冷读 / 再发一次放行";
+      }
+      return "> **Auto-Compact** · `" + bar + "` **39%** (`200.0k/512k`) · idle 25m · blocked idle cold read · `/compact` avoids cold read / resend once to proceed";
+    }
+    if (lang === "zh") {
+      return "**[Auto-Compact] 已拦下长时间闲置后的冷读确认**\n- 当前上下文：`200.0k / 512k`（**39%**）· 已闲置 25 分钟\n- 闲置后 KV 缓存已过期，本轮为 `0%` 冷读；建议先 `/compact <下一步>` 避免高成本冷读，或**再发一次直接放行**。";
+    }
+    return "**[Auto-Compact] Idle cold-read confirmation**\n- Current context: `200.0k / 512k` (**39%**) · idle 25m\n- KV cache expired during idle (`0%` cold read); run `/compact <next-step>` to avoid the cold read, or **resend once to proceed**.";
+  }
+
+  function previewContext(rawThreshold, fallbackUsedK) {
+    var tok = parseThresholdLocal(rawThreshold, SAMPLE_CAP);
+    if (tok === null) return { ok: false, pct: null, usedK: fallbackUsedK };
+    return {
+      ok: true,
+      pct: Math.max(0, Math.min(100, Math.round((tok / SAMPLE_CAP) * 100))),
+      usedK: (tok / 1000).toFixed(1)
+    };
+  }
+
+  function replaceSampleContext(raw, samplePct, sampleUsedK, ctx) {
+    if (!ctx || !ctx.ok) return raw;
+    var out = String(raw).replace(new RegExp("(\\*\\*)?\\b" + samplePct + "%", "g"), function (m, bold) {
+      return (bold || "") + ctx.pct + "%";
+    });
+    var usedNum = Math.round(Number(ctx.usedK));
+    out = out.replace(new RegExp(sampleUsedK.replace(".", "\\.") + "k", "g"), ctx.usedK + "k");
+    out = out.replace(new RegExp("\\b" + Math.round(parseFloat(sampleUsedK)) + "k\\b", "g"), usedNum + "k");
+    return out;
+  }
+
+  function replaceIdleMinutes(raw, minutesLabel) {
+    var out = String(raw).replace(/\bidle\s+25m\b/g, "idle " + minutesLabel + "m");
+    out = out.replace(/已闲置\s*25\s*分钟/g, "已闲置 " + minutesLabel + " 分钟");
+    return out;
+  }
+
+  function applyDraftToPreview(raw, tier, plang) {
+    if (!raw || !draft) return raw;
+    var out = String(raw);
+    if (tier === "skip") {
+      out = replaceSampleContext(out, 55, "282.0", previewContext(draft.trigger, "282.0"));
+    } else if (tier === "account_switch") {
+      out = replaceSampleContext(out, 55, "282.0", previewContext(draft.accountSwitchThreshold, "282.0"));
+    } else if (tier === "handoff") {
+      out = replaceSampleContext(out, 55, "282.0", previewContext(draft.trigger, "282.0"));
+    } else if (tier === "idle_cold_read") {
+      out = replaceSampleContext(out, 39, "200.0", previewContext(draft.idleColdReadThreshold, "200.0"));
+      var minsRaw = String(draft.idleColdReadMinutes == null ? "" : draft.idleColdReadMinutes).trim();
+      var minsNum = Number(minsRaw);
+      var minsLabel = minsRaw === "" || !isFinite(minsNum) ? "25" : String(Math.max(0, Math.round(minsNum)));
+      out = replaceIdleMinutes(out, minsLabel);
+    }
+    return out;
+  }
+
   function buildFallbackState() {
     var defaults = JSON.parse(JSON.stringify(DEFAULT_CFG));
     var previews = { zh: {}, en: {} };
     var switchPreviews = { zh: {}, en: {} };
+    var idlePreviews = { zh: {}, en: {} };
     ["zh", "en"].forEach(function (l) {
       NOTICE_STYLES.forEach(function (s) {
         previews[l][s] = localPreview(l, s);
         switchPreviews[l][s] = localAccountSwitchPreview(l, s);
+        idlePreviews[l][s] = localIdleColdReadPreview(l, s);
       });
+      previews[l].idle_cold_read = idlePreviews[l];
     });
+    previews.idle_cold_read = idlePreviews;
     return {
       version: UI_VERSION,
       cwd: null,
@@ -1838,16 +2257,26 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       envOverrides: [],
       validNoticeStyles: NOTICE_STYLES.slice(),
       validAccountSwitchModes: ACCOUNT_SWITCH_MODES.slice(),
+      validIdleColdReadModes: IDLE_COLD_READ_MODES.slice(),
       modelOverrideKeys: MODEL_KEYS.slice(),
+      idleColdReadStatus: { mode: "advise", minutes: 0, threshold: "35%" },
+      recentHistory: [],
+      historySummary: { totalEvents: 0, autoCompacts: 0, queued: 0, coldReadsGuarded: 0, handoffs: 0 },
+      healthWarnings: [],
       doctor: {
         liveProbe: { supported: true, processName: "antigravity.exe", windowTitle: "Antigravity Preview", isAntigravityForeground: true, idleSeconds: 1.2 },
         accountSwitchStatus: { guardMode: "guard", threshold: "40%", logFound: false, lastSwitchTimestamp: null, lastSwitchAttempt: null },
+        idleColdReadStatus: { mode: "advise", minutes: 0, threshold: "35%" },
         siblingCompactGuardDetected: false,
         configSources: { pluginBundled: ["config.json"], workspace: { path: null, loaded: false }, pluginData: { path: null, loaded: false }, userGlobal: { path: "~/.gemini/config/auto-compact.json", loaded: false }, envOverrides: [] },
         backgroundQueueStatus: { watcherActive: false, queuedCount: 0, queuedConversations: [] },
+        recentHistory: [],
+        historySummary: { totalEvents: 0, autoCompacts: 0, queued: 0, coldReadsGuarded: 0, handoffs: 0 },
+        healthWarnings: [],
         recentConversations: []
       },
       noticePreviews: previews,
+      idleColdReadPreviews: idlePreviews,
       accountSwitchPreviews: switchPreviews
     };
   }
@@ -1960,12 +2389,20 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     }
     var useSwitch = previewTier === "account_switch";
     var useHandoff = previewTier === "handoff";
-    var previews = state && (useSwitch ? state.accountSwitchPreviews : (useHandoff ? state.handoffPreviews : state.noticePreviews));
+    var useIdle = previewTier === "idle_cold_read";
+    var previews = null;
+    if (state) {
+      if (useSwitch) previews = state.accountSwitchPreviews;
+      else if (useIdle) previews = state.idleColdReadPreviews || (state.noticePreviews && state.noticePreviews.idle_cold_read);
+      else if (useHandoff) previews = state.handoffPreviews;
+      else previews = state.noticePreviews;
+    }
     var langMap = previews && previews[plang] ? previews[plang] : ((previews && previews.en) || {});
     var localRaw = useSwitch
       ? localAccountSwitchPreview(plang, style)
-      : (useHandoff ? localHandoffPreview(plang, style) : localPreview(plang, style));
+      : (useHandoff ? localHandoffPreview(plang, style) : (useIdle ? localIdleColdReadPreview(plang, style) : localPreview(plang, style)));
     var raw = typeof langMap[style] === "string" ? langMap[style] : localRaw;
+    raw = applyDraftToPreview(raw, previewTier, plang);
     var wrap = document.createElement("div");
     wrap.className = "preview-rendered";
     String(raw).split(/\r?\n/).forEach(function (line) {
@@ -1989,8 +2426,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   }
 
   function renderRulerMarkup() {
-    var pReset = pctOf(draft.resetBelow, SAMPLE_CAP);
-    var pTrig = pctOf(draft.trigger, SAMPLE_CAP);
+    var pReset = pctOf(draft.resetBelow, rulerCap);
+    var pTrig = pctOf(draft.trigger, rulerCap);
     var segs = "";
     if (pReset !== null) segs += '<span class="ruler-seg reset" style="left:0%;width:' + pReset.toFixed(1) + '%"></span>';
     if (pTrig !== null) {
@@ -1999,20 +2436,33 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       segs += '<span class="ruler-seg fire" style="left:' + pTrig.toFixed(1) + '%;width:' + (100 - pTrig).toFixed(1) + '%"></span>';
     }
     var pinDefs = [];
-    if (pReset !== null) pinDefs.push({ pct: pReset, left: Math.max(4, Math.min(96, pReset)), lower: false });
-    if (pTrig !== null) pinDefs.push({ pct: pTrig, left: Math.max(4, Math.min(96, pTrig)), lower: false });
+    if (pReset !== null) {
+      var resetTok = parseThresholdLocal(draft.resetBelow, rulerCap) || 0;
+      pinDefs.push({ pct: pReset, tok: resetTok, left: Math.max(4, Math.min(96, pReset)), lower: false });
+    }
+    if (pTrig !== null) {
+      var trigTok = parseThresholdLocal(draft.trigger, rulerCap) || 0;
+      pinDefs.push({ pct: pTrig, tok: trigTok, left: Math.max(4, Math.min(96, pTrig)), lower: false });
+    }
     var staggered = false;
-    if (pinDefs.length === 2 && Math.abs(pinDefs[0].left - pinDefs[1].left) < 11) {
+    if (pinDefs.length === 2 && Math.abs(pinDefs[0].left - pinDefs[1].left) < 15) {
       staggered = true;
       pinDefs[1].lower = true;
     }
     var pins = pinDefs.map(function (d) {
-      return '<span class="ruler-pin' + (d.lower ? " lower" : "") + '" style="left:' + d.left.toFixed(1) + '%">' + Math.round(d.pct) + '%</span>';
+      return '<span class="ruler-pin' + (d.lower ? " lower" : "") + '" style="left:' + d.left.toFixed(1) + '%">' +
+        Math.round(d.pct) + '% · ' + Math.round(d.tok / 1000) + 'K</span>';
     }).join("");
 
     var warnHtml = (pReset !== null && pTrig !== null && pReset >= pTrig)
-      ? '<div class="order-warn">' + esc(t("orderWarn", { a: thresholdLabel(draft.resetBelow), b: thresholdLabel(draft.trigger) })) + '</div>'
+      ? '<div class="order-warn">' + esc(t("orderWarn", { a: thresholdLabel(draft.resetBelow, rulerCap), b: thresholdLabel(draft.trigger, rulerCap) })) + '</div>'
       : '';
+
+    var scaleBtns = RULER_SCALE_OPTIONS.map(function (opt) {
+      var active = rulerCap === opt.cap;
+      return '<button type="button" data-action="set-ruler-cap" data-cap="' + opt.cap + '" aria-pressed="' + (active ? "true" : "false") + '"' +
+        ' class="' + (active ? "active" : "") + '">' + esc(opt.label) + '</button>';
+    }).join("");
 
     var chips = TRIGGER_PRESETS.map(function (p) {
       var active = String(draft.trigger).toLowerCase() === p.trigger.toLowerCase() &&
@@ -2021,12 +2471,14 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     }).join("");
 
     return (
-      '<div class="ruler-top"><span class="ruler-title">' + esc(t("rulerTitle")) + '</span><div class="preset-chips" role="group" aria-label="' + esc(t("ariaTriggerPresets")) + '">' + chips + '</div></div>' +
+      '<div class="ruler-top"><span class="ruler-title">' + esc(t("rulerTitle")) + ' <span class="mono">' + Math.round(rulerCap / 1000) + 'K</span></span>' +
+        '<div class="seg ruler-scale" role="group" aria-label="' + esc(t("ariaRulerScale")) + '">' + scaleBtns + '</div>' +
+        '<div class="preset-chips" role="group" aria-label="' + esc(t("ariaTriggerPresets")) + '">' + chips + '</div></div>' +
       '<div class="ruler-track">' + segs + '</div>' +
       '<div class="ruler-pins' + (staggered ? " staggered" : "") + '">' + pins + '</div>' +
       '<div class="ruler-legend">' +
-        '<span class="legend-item"><span class="dot reset"></span>' + esc(t("legendReset")) + ': ' + esc(thresholdLabel(draft.resetBelow)) + '</span>' +
-        '<span class="legend-item"><span class="dot trigger"></span>' + esc(t("legendTrigger")) + ': ' + esc(thresholdLabel(draft.trigger)) + '</span>' +
+        '<span class="legend-item"><span class="dot reset"></span>' + esc(t("legendReset")) + ': ' + esc(thresholdLabel(draft.resetBelow, rulerCap)) + '</span>' +
+        '<span class="legend-item"><span class="dot trigger"></span>' + esc(t("legendTrigger")) + ': ' + esc(thresholdLabel(draft.trigger, rulerCap)) + '</span>' +
       '</div>' + warnHtml
     );
   }
@@ -2064,6 +2516,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var errs = syncValidationDom();
     var errCount = Object.keys(errs).length;
     var dirtyCount = countDirty();
+    updateDirtyTabDots();
     var statusEl = document.getElementById("footerStatus");
     if (statusEl) {
       if (statusMsg) {
@@ -2089,11 +2542,11 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   }
 
   function refreshLiveWidgets() {
-    ["trigger", "resetBelow", "accountSwitchThreshold"].forEach(function (k) {
+    ["trigger", "resetBelow", "accountSwitchThreshold", "idleColdReadThreshold"].forEach(function (k) {
       var badge = document.querySelector('[data-badge="' + k + '"]');
       if (badge) {
         badge.textContent = tokenBadge(draft[k]);
-        badge.classList.toggle("off", parseThresholdLocal(draft[k], SAMPLE_CAP) === null);
+        badge.classList.toggle("off", parseThresholdLocal(draft[k], rulerCap) === null);
       }
     });
     var statusPill = document.getElementById("statusPill");
@@ -2118,6 +2571,24 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       swChips[j].classList.toggle("active", swActive);
       swChips[j].setAttribute("aria-pressed", swActive ? "true" : "false");
     }
+    var idleMinRaw = String(draft.idleColdReadMinutes == null ? "" : draft.idleColdReadMinutes).trim();
+    var idleMinVal = idleMinRaw === "" ? NaN : Number(idleMinRaw);
+    var idleMinChips = document.querySelectorAll('[data-action="idle-min-preset"]');
+    for (var m = 0; m < idleMinChips.length; m++) {
+      var minPreset = Number(idleMinChips[m].getAttribute("data-min"));
+      var minActive = isFinite(idleMinVal) && minPreset === idleMinVal;
+      idleMinChips[m].classList.toggle("active", minActive);
+      idleMinChips[m].setAttribute("aria-pressed", minActive ? "true" : "false");
+    }
+    var idleThrVal = String(draft.idleColdReadThreshold || "").trim().toLowerCase();
+    var idleThrChips = document.querySelectorAll('[data-action="idle-thr-preset"]');
+    for (var n = 0; n < idleThrChips.length; n++) {
+      var thrActive = String(idleThrChips[n].getAttribute("data-val") || "").trim().toLowerCase() === idleThrVal;
+      idleThrChips[n].classList.toggle("active", thrActive);
+      idleThrChips[n].setAttribute("aria-pressed", thrActive ? "true" : "false");
+    }
+    var swStrip = document.getElementById("swGuardStrip");
+    if (swStrip) swStrip.innerHTML = renderSwitchGuardStrip();
     var ruler = document.getElementById("rulerBox");
     if (ruler) ruler.innerHTML = renderRulerMarkup();
     updatePreview();
@@ -2167,6 +2638,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var mCount = (draft._modelRows || []).length;
     var envCount = ((state.envOverrides && state.envOverrides.length) ? state.envOverrides : ((state.sources && state.sources.envOverrides) || [])).length;
     var hasDiagDot = envCount > 0 || ((state.doctor && state.doctor.recentConversations) || []).some(function (c) { return !!c.handoffLimitReached; });
+    var dirtyByTab = computeDirtyByTab();
 
     var statusInfo = statusPillInfo();
 
@@ -2177,11 +2649,14 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       { id: "diagnostics", label: t("tabDiagnostics"), dot: hasDiagDot }
     ].map(function (tab) {
       var sel = activeTab === tab.id;
+      var dirty = !!dirtyByTab[tab.id];
       return '<button type="button" class="tab-btn" role="tab" id="tab-' + tab.id + '" data-action="select-tab" data-tab="' + tab.id + '"' +
         ' aria-controls="panel-' + tab.id + '" aria-selected="' + (sel ? "true" : "false") + '" tabindex="' + (sel ? "0" : "-1") + '">' +
         '<span>' + esc(tab.label) + '</span>' +
         (tab.count ? '<span class="tab-count">' + tab.count + '</span>' : '') +
-        (tab.dot ? '<span class="tab-dot" aria-hidden="true"></span>' : '') +
+        (tab.dot ? '<span class="tab-dot tab-alert-dot" aria-hidden="true"></span>' : '') +
+        '<span class="tab-dot tab-dirty-dot dirty-tab-dot' + (dirty ? '' : ' hidden') + '" data-dirty-tab="' + tab.id + '"' +
+          (dirty ? ' title="' + esc(t("dirtyTab")) + '"' : '') + ' aria-hidden="true"></span>' +
       '</button>';
     }).join("");
 
@@ -2260,6 +2735,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
                   '<button type="button" data-action="preview-tier" data-tier="skip" aria-pressed="' + (previewTier === "skip" ? "true" : "false") + '" class="' + (previewTier === "skip" ? "active" : "") + '">' + esc(t("previewTierSkip")) + '</button>' +
                   '<button type="button" data-action="preview-tier" data-tier="account_switch" aria-pressed="' + (previewTier === "account_switch" ? "true" : "false") + '" class="' + (previewTier === "account_switch" ? "active" : "") + '">' + esc(t("previewTierSwitch")) + '</button>' +
                   '<button type="button" data-action="preview-tier" data-tier="handoff" aria-pressed="' + (previewTier === "handoff" ? "true" : "false") + '" class="' + (previewTier === "handoff" ? "active" : "") + '">' + esc(t("previewTierHandoff")) + '</button>' +
+                  '<button type="button" data-action="preview-tier" data-tier="idle_cold_read" aria-pressed="' + (previewTier === "idle_cold_read" ? "true" : "false") + '" class="' + (previewTier === "idle_cold_read" ? "active" : "") + '">' + esc(t("previewTierIdle")) + '</button>' +
                 '</div>' +
                 '<span class="mono" id="previewLangTag"></span>' +
               '</div>' +
@@ -2371,6 +2847,89 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     );
   }
 
+  function renderSwitchGuardStrip() {
+    var swMode = draft.accountSwitchGuard || "guard";
+    var swPct = pctOf(draft.accountSwitchThreshold, rulerCap);
+    var trigPct = pctOf(draft.trigger, rulerCap);
+    var isOff = swMode === "off";
+    var thrLabel = thresholdLabel(draft.accountSwitchThreshold, rulerCap);
+    var trigLabel = thresholdLabel(draft.trigger, rulerCap);
+    var step1 = !isOff;
+    var step2 = swMode === "guard" && swPct !== null;
+    var step3 = swMode === "guard" && swPct !== null && (trigPct === null || swPct <= trigPct);
+    return '<div class="sw-flow' + (isOff ? " is-off" : "") + '" role="group" aria-label="' + esc(t("swFlowAria")) + '">' +
+      '<div class="sw-step' + (step1 ? " active" : "") + '">' +
+        '<div class="sw-step-head">1 · ' + esc(t("swStep1Head")) + '</div>' +
+        '<div class="sw-step-desc">' + esc(t("swStep1Desc")) + '</div></div>' +
+      '<div class="sw-step step-primary' + (step2 ? " active" : "") + '">' +
+        '<div class="sw-step-head">2 · ' + esc(t("swStep2Head", { thr: thrLabel })) + '</div>' +
+        '<div class="sw-step-desc">' + esc(t("swStep2Desc")) + '</div></div>' +
+      '<div class="sw-step' + (step3 ? " active" : "") + '">' +
+        '<div class="sw-step-head">3 · ' + esc(t("swStep3Head")) + '</div>' +
+        '<div class="sw-step-desc">' + esc(t("swStep3Desc")) + ' · ' + esc(trigLabel) + '</div></div>' +
+      '<span class="pill pill-info sw-exempt">' + esc(t("swExemptBadge")) + '</span>' +
+    '</div>';
+  }
+
+  function renderIdleColdReadCard() {
+    var idleMode = draft.idleColdReadMode || "advise";
+    var idleModes = (state.validIdleColdReadModes && state.validIdleColdReadModes.length) ? state.validIdleColdReadModes : IDLE_COLD_READ_MODES;
+    var idleModeNames = { advise: t("idleModeAdvise"), guard: t("idleModeGuard"), off: t("idleModeOff") };
+    var idleModeHints = { advise: t("idleModeHintAdvise"), guard: t("idleModeHintGuard"), off: t("idleModeHintOff") };
+    var idleModeChips = idleModes.map(function (m) {
+      var active = idleMode === m;
+      return '<button type="button" class="chip' + (active ? " active" : "") + '" data-action="set-idle-mode" data-mode="' + esc(m) + '" aria-pressed="' + (active ? "true" : "false") + '">' + esc(idleModeNames[m] || m) + '</button>';
+    }).join("");
+    var idleMinVal = Number(draft.idleColdReadMinutes);
+    var minPresets = [
+      { val: 0, label: t("idlePresetOff") },
+      { val: 5, label: "5m" },
+      { val: 10, label: "10m" },
+      { val: 30, label: "30m" }
+    ].map(function (p) {
+      var active = isFinite(idleMinVal) && idleMinVal === p.val;
+      return '<button type="button" class="chip' + (active ? " active" : "") + '" data-action="idle-min-preset" data-min="' + p.val + '" aria-pressed="' + (active ? "true" : "false") + '">' + esc(p.label) + '</button>';
+    }).join("");
+    var idleThrRaw = String(draft.idleColdReadThreshold || "").trim();
+    var thrPresets = ["30%", "35%", "40%", "180K"].map(function (p) {
+      var active = idleThrRaw.toLowerCase() === p.toLowerCase();
+      return '<button type="button" class="chip' + (active ? " active" : "") + '" data-action="idle-thr-preset" data-val="' + esc(p) + '" aria-pressed="' + (active ? "true" : "false") + '">' + esc(p) + '</button>';
+    }).join("");
+    var idleThrVal = draft.idleColdReadThreshold == null ? "off" : draft.idleColdReadThreshold;
+    var idleThrOff = parseThresholdLocal(idleThrVal, rulerCap) === null;
+    return (
+      '<section class="panel-group">' +
+        '<div class="group-head"><div><h2 class="group-title">' + esc(t("idleGuardTitle")) + '</h2>' +
+          '<p class="group-desc">' + esc(t("idleGuardSub")) + '</p></div></div>' +
+        '<div class="group-body">' +
+          '<div class="row">' +
+            '<div class="row-text"><div class="row-title">' + esc(t("idleMode")) + '</div>' +
+              '<div class="row-desc">' + esc(idleModeHints[idleMode] || idleModeHints.advise) + '</div></div>' +
+            '<div class="row-right"><div class="preset-chips" role="group" aria-label="' + esc(t("ariaIdleModeGroup")) + '">' + idleModeChips + '</div></div>' +
+          '</div>' +
+          '<div class="field-grid' + (idleMode === "off" ? " dimmed" : "") + '" style="margin-top:10px">' +
+            '<div class="field">' +
+              '<div class="field-head"><label class="field-label" for="f-idleColdReadMinutes">' + esc(t("idleMinutes")) + '</label></div>' +
+              '<div class="preset-row" style="margin:0">' + minPresets + '</div>' +
+              '<div class="input-wrap"><input class="input num" id="f-idleColdReadMinutes" type="number" inputmode="numeric" min="0" max="1440" step="1" data-bind="idleColdReadMinutes" data-kind="int" data-err-key="idleColdReadMinutes" value="' + esc(draft.idleColdReadMinutes) + '"><span class="suffix">min</span></div>' +
+              '<div class="field-error" id="err-idleColdReadMinutes"></div>' +
+              '<span class="field-hint">' + esc(t("idleMinutesHint")) + '</span>' +
+            '</div>' +
+            '<div class="field">' +
+              '<div class="field-head"><label class="field-label" for="f-idleColdReadThreshold">' + esc(t("idleThreshold")) + '</label>' +
+                '<span class="token-pill' + (idleThrOff ? " off" : "") + '" data-badge="idleColdReadThreshold">' + esc(tokenBadge(idleThrVal)) + '</span></div>' +
+              '<div class="preset-row" style="margin:0">' + thrPresets + '</div>' +
+              '<input class="input mono" id="f-idleColdReadThreshold" type="text" data-bind="idleColdReadThreshold" data-kind="threshold" data-err-key="idleColdReadThreshold" value="' + esc(idleThrVal) + '" placeholder="35%" spellcheck="false">' +
+              '<div class="field-error" id="err-idleColdReadThreshold"></div>' +
+              '<span class="field-hint">' + esc(t("idleThresholdHint")) + '</span>' +
+            '</div>' +
+          '</div>' +
+          (idleMode === "off" ? '<span class="field-hint">' + esc(t("idleOffNote")) + '</span>' : '') +
+        '</div>' +
+      '</section>'
+    );
+  }
+
   function renderSafetyPanel() {
     var rows = draft._modelRows || [];
     var modelDefs = [
@@ -2383,7 +2942,21 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       { k: "waitForFocusSeconds", l: "modelWaitFocus", ph: "180", num: true },
       { k: "backgroundWaitSeconds", l: "modelBgWait", ph: "1800", num: true }
     ];
-
+    var modelIdleDefs = [
+      { k: "idleColdReadThreshold", l: "modelIdleThreshold", ph: "30%" },
+      { k: "idleColdReadMinutes", l: "modelIdleMinutes", ph: "10", num: true }
+    ];
+    var renderModelField = function (d, idx, row) {
+      var ek = "m-" + idx + "-" + d.k;
+      var fid = "f-" + ek;
+      var maxAttr = d.k === "idleColdReadMinutes" ? ' max="1440"' : "";
+      var val = row && row[d.k] != null ? row[d.k] : "";
+      return '<div class="field"><label class="field-label" for="' + fid + '">' + esc(t(d.l)) + '</label>' +
+        '<input class="input mono" id="' + fid + '" type="' + (d.num ? "number" : "text") + '"' + (d.num ? ' min="0"' + maxAttr + ' step="1"' : '') +
+          ' data-model-index="' + idx + '" data-model-field="' + d.k + '" data-err-key="' + ek + '"' +
+          ' value="' + esc(val) + '" placeholder="' + esc(d.ph) + '" spellcheck="false">' +
+        '<div class="field-error" id="err-' + ek + '"></div></div>';
+    };
     var modelBody = !rows.length
       ? '<div class="empty-state empty-box">' + esc(t("noModels")) + '</div>'
       : '<div class="model-list">' + rows.map(function (row, idx) {
@@ -2391,15 +2964,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
           var patId = "f-" + patErrKey;
           var patTrim = String(row.pattern || "").trim();
           var inherited = !!(patTrim && inheritedModels[patTrim.toLowerCase()]);
-          var flds = modelDefs.map(function (d) {
-            var ek = "m-" + idx + "-" + d.k;
-            var fid = "f-" + ek;
-            return '<div class="field"><label class="field-label" for="' + fid + '">' + esc(t(d.l)) + '</label>' +
-              '<input class="input mono" id="' + fid + '" type="' + (d.num ? "number" : "text") + '"' + (d.num ? ' min="0" step="1"' : '') +
-                ' data-model-index="' + idx + '" data-model-field="' + d.k + '" data-err-key="' + ek + '"' +
-                ' value="' + esc(row[d.k] || "") + '" placeholder="' + esc(d.ph) + '" spellcheck="false">' +
-              '<div class="field-error" id="err-' + ek + '"></div></div>';
-          }).join("");
+          var flds = modelDefs.map(function (d) { return renderModelField(d, idx, row); }).join("");
+          var idleFlds = modelIdleDefs.map(function (d) { return renderModelField(d, idx, row); }).join("");
           return '<div class="model-card">' +
             '<div class="model-head">' +
               '<div class="field"><div class="field-head"><label class="field-label" for="' + patId + '">' + esc(t("modelPattern")) + '</label>' +
@@ -2411,6 +2977,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
             '</div>' +
             '<div class="field-error model-row-error" id="err-m-' + idx + '-override" data-err-key="m-' + idx + '-override"></div>' +
             '<div class="model-grid">' + flds + '</div>' +
+            '<div class="field-grid model-idle-grid" style="margin-top:8px">' + idleFlds + '</div>' +
           '</div>';
         }).join("") + '</div>';
 
@@ -2442,8 +3009,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
             thresholdInput("accountSwitchThreshold", t("swThreshold"), t("swThresholdHint"), "40%") +
             (swMode === "off" ? '<span class="field-hint">' + esc(t("swOffNote")) + '</span>' : '') +
           '</div>' +
+          '<div id="swGuardStrip">' + renderSwitchGuardStrip() + '</div>' +
         '</div>' +
       '</section>' +
+      renderIdleColdReadCard() +
       '<section class="panel-group">' +
         '<div class="group-head"><div><h2 class="group-title">' + esc(t("safetyTitle")) + '</h2>' +
           '<p class="group-desc">' + esc(t("safetySub")) + '</p></div></div>' +
@@ -2510,6 +3079,68 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var src = doc.configSources || state.sources || {};
     var recent = doc.recentConversations || [];
     var guard = !!doc.siblingCompactGuardDetected;
+    var warnings = doc.healthWarnings || state.healthWarnings || [];
+    var historyEvents = doc.recentHistory || state.recentHistory || [];
+    var hs = doc.historySummary || state.historySummary || {};
+    var bgStatus = doc.backgroundQueueStatus || {};
+    var queuedPrefixes = {};
+    (bgStatus.queuedConversations || []).forEach(function (q) {
+      var prefix = q.cidPrefix || (q.conversationId ? String(q.conversationId).slice(0, 12) : "");
+      if (prefix) queuedPrefixes[prefix] = true;
+    });
+
+    var hasWarn = warnings.some(function (w) { return w && w.severity === "warn"; });
+    var warnItemsHtml = warnings.map(function (w) {
+      var text = uiLang === "zh" ? (w.zh || w.en || w.code || "") : (w.en || w.zh || w.code || "");
+      return '<div class="warn-item"><span class="warn-bullet" aria-hidden="true">!</span><span>' + esc(text) + '</span></div>';
+    }).join("");
+    var warnHtml = warnings.length
+      ? '<div class="banner ' + (hasWarn ? "warn" : "info") + ' diag-warn" role="status">' +
+          '<strong>' + esc(t("healthWarningsTitle")) + '</strong>' + warnItemsHtml + '</div>'
+      : "";
+
+    var historyListHtml = historyEvents.length
+      ? '<details class="adv-details"><summary>' + esc(t("historyEvents", { n: historyEvents.length })) + '</summary>' +
+          '<div class="adv-body"><div class="layer-list">' +
+            historyEvents.map(function (ev) {
+              var evTime = "";
+              if (ev && ev.ts) {
+                try {
+                  var d = new Date(Number(ev.ts) * 1000);
+                  var p2 = function (n) { return (n < 10 ? "0" : "") + n; };
+                  evTime = p2(d.getMonth() + 1) + "-" + p2(d.getDate()) + " " + p2(d.getHours()) + ":" + p2(d.getMinutes());
+                } catch (e) {}
+              }
+              var meta = [];
+              if (ev && ev.cidPrefix) meta.push('<span class="mono">' + esc(ev.cidPrefix) + '</span>');
+              if (ev && ev.pct != null && isFinite(Number(ev.pct))) meta.push(esc(Number(ev.pct).toFixed(1) + "%"));
+              if (ev && ev.cacheHitPct != null && isFinite(Number(ev.cacheHitPct))) meta.push(esc(t("cacheHitLabel", { pct: Number(ev.cacheHitPct).toFixed(0) })));
+              if (ev && ev.tier) meta.push(esc(ev.tier));
+              return '<div class="layer-item"><div class="layer-main">' +
+                '<div class="layer-name">' + esc(diagEventLabel(String((ev && ev.action) || ""))) + '</div>' +
+                '<div class="layer-path">' + (evTime ? esc(evTime) + ' · ' : '') + meta.join(" · ") + '</div>' +
+                '</div></div>';
+            }).join("") +
+          '</div></div></details>'
+      : "";
+    var historyHtml =
+      '<section class="panel-group">' +
+        '<div class="group-head"><h2 class="group-title">' + esc(t("historyTitle")) + '</h2></div>' +
+        '<div class="group-body">' +
+          '<div class="history-strip">' +
+            '<span class="pill pill-info history-summary">' + esc(t("historySummaryLine", { a: Number(hs.autoCompacts || 0), c: Number(hs.coldReadsGuarded || 0), h: Number(hs.handoffs || 0) })) + '</span>' +
+            (Number(hs.queued || 0) > 0 ? '<span class="pill pill-muted">' + esc(t("historyQueuedLabel", { q: Number(hs.queued || 0) })) + '</span>' : '') +
+            (Number(hs.totalEvents || 0) > 0 ? '<span class="pill pill-muted">' + esc(Number(hs.totalEvents || 0) + ' ' + t("eventOther")) + '</span>' : '') +
+          '</div>' +
+          historyListHtml +
+        '</div>' +
+      '</section>';
+
+    var diagToolbar =
+      '<div class="diag-head">' +
+        '<h2 class="diag-head-title">' + esc(t("diagHeader")) + '</h2>' +
+        '<button type="button" class="btn btn-sm" data-action="copy-diagnostics">' + esc(t("copyDiagnostics")) + '</button>' +
+      '</div>';
 
     var swStatus = doc.accountSwitchStatus || {};
     var swDisplay = t("probeSwitchNone");
@@ -2553,9 +3184,12 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var userPath = (src.userGlobal && src.userGlobal.path) || state.userConfigPath || "";
 
     var layerRow = function (name, path, on, lbl) {
+      var openBtn = (!standalone && on && path)
+        ? '<button type="button" class="btn btn-ghost btn-sm" data-action="open-config" data-path="' + esc(path) + '">' + esc(t("openConfig")) + '</button>'
+        : '';
       return '<div class="layer-item"><div class="layer-main"><div class="layer-name">' + esc(name) + '</div>' +
         (path ? '<div class="layer-path">' + esc(path) + '</div>' : '') + '</div>' +
-        '<span class="pill ' + (on ? "pill-ok" : "pill-muted") + '">' + esc(lbl) + '</span></div>';
+        '<div class="layer-actions"><span class="pill ' + (on ? "pill-ok" : "pill-muted") + '">' + esc(lbl) + '</span>' + openBtn + '</div></div>';
     };
     var layersHtml =
       layerRow(t("layerBundled"), (src.pluginBundled || [])[0] || "", bundled > 0, bundled > 0 ? t("loaded") : t("notLoaded")) +
@@ -2566,7 +3200,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         '<div class="layer-path">' + esc(envList.length ? envList.join(", ") : t("none")) + '</div></div>' +
         '<span class="pill ' + (envList.length ? "pill-warn" : "pill-muted") + '">' + esc(envList.length ? String(envList.length) : t("none")) + '</span></div>';
 
-    var trigPct = pctOf(draft.trigger, SAMPLE_CAP);
+    var trigPct = pctOf(draft.trigger, rulerCap);
     var warnAt = trigPct !== null ? trigPct : 55;
     var dangerAt = Math.min(95, Math.max(70, warnAt + 15));
 
@@ -2591,6 +3225,18 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
           };
           var swActionDef = swActionDefs[swAction];
           var hasCacheHit = c.cacheHitPct != null && isFinite(Number(c.cacheHitPct));
+          var cachePillHtml = "";
+          if (hasCacheHit) {
+            var hitVal = Number(c.cacheHitPct);
+            if (hitVal >= 70) cachePillHtml = '<span class="pill pill-ok">' + esc(t("cacheWarm", { pct: hitVal.toFixed(1) })) + '</span>';
+            else if (hitVal < 20) cachePillHtml = '<span class="pill pill-danger">' + esc(t("cacheCold", { pct: hitVal.toFixed(1) })) + '</span>';
+            else cachePillHtml = '<span class="pill pill-muted">' + esc(t("cacheMid", { pct: hitVal.toFixed(1) })) + '</span>';
+          }
+          var isQueued = !!(c.cidPrefix && queuedPrefixes[c.cidPrefix]);
+          var queuedPillHtml = isQueued ? '<span class="pill pill-info">' + esc(t("queuedBadge")) + '</span>' : "";
+          var outcomeRaw = String(c.lastOutcome || "").trim();
+          var outcomeCls = outcomeRaw === "compacted" ? "pill-ok" : (outcomeRaw === "queued" ? "pill-info" : (outcomeRaw === "draft_present" ? "pill-warn" : "pill-muted"));
+          var outcomePillHtml = outcomeRaw ? '<span class="pill ' + outcomeCls + '">' + esc(outcomeLabel(outcomeRaw)) + '</span>' : "";
           var subParts = [];
           if (title && c.cidPrefix) subParts.push('<span class="session-id">' + esc(cidPrefix) + '</span>');
           if (modelName) {
@@ -2609,6 +3255,9 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
               '<div class="session-badges">' +
                 (swActionDef ? '<span class="pill ' + swActionDef.cls + '">' + esc(t(swActionDef.key)) + '</span>' : '') +
                 (c.handoffLimitReached ? '<span class="pill pill-warn">' + esc(t("handoffReached")) + '</span>' : '') +
+                queuedPillHtml +
+                outcomePillHtml +
+                cachePillHtml +
                 '<span class="pill ' + pctPillCls + '">' + esc(hasPct ? pct.toFixed(1) + "%" : "--") + '</span>' +
               '</div>' +
             '</div>' +
@@ -2617,12 +3266,14 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
               (tok ? '<span>' + esc(tok) + '</span>' : '') +
               (hasCacheHit ? '<span>' + esc(t("cacheHitLabel", { pct: Number(c.cacheHitPct).toFixed(1) })) + '</span>' : '') +
               '<span>' + esc((c.compactionCount || 0) + " " + t("compactionsShort")) + '</span>' +
-              (c.lastOutcome ? '<span>' + esc(outcomeLabel(c.lastOutcome)) + '</span>' : '') +
             '</div>' +
           '</div>';
         }).join("") + '</div>';
 
     return (
+      diagToolbar +
+      warnHtml +
+      historyHtml +
       '<section class="panel-group">' +
         '<div class="group-head">' +
           '<h2 class="group-title">' + esc(t("probeTitle")) + '</h2>' +
@@ -3020,13 +3671,51 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     }
     if (action === "preview-tier") {
       var tier = target.getAttribute("data-tier");
-      if ((tier === "skip" || tier === "account_switch" || tier === "handoff") && draft) {
+      if ((tier === "skip" || tier === "account_switch" || tier === "handoff" || tier === "idle_cold_read") && draft) {
         previewTier = tier;
         renderAll();
         focusSelector('[data-action="preview-tier"][data-tier="' + tier + '"]');
       }
       return;
     }
+    if (action === "set-ruler-cap") {
+      var capVal = Number(target.getAttribute("data-cap"));
+      if (RULER_SCALE_OPTIONS.some(function (o) { return o.cap === capVal; }) && draft) {
+        rulerCap = capVal;
+        renderAll();
+        focusSelector('[data-action="set-ruler-cap"][data-cap="' + capVal + '"]');
+      }
+      return;
+    }
+    if (action === "set-idle-mode") {
+      var idleMode = target.getAttribute("data-mode");
+      if (idleMode && draft) {
+        draft.idleColdReadMode = idleMode;
+        renderAll();
+        focusSelector('[data-action="set-idle-mode"][data-mode="' + idleMode + '"]');
+      }
+      return;
+    }
+    if (action === "idle-min-preset") {
+      var idleMin = Number(target.getAttribute("data-min"));
+      if (isFinite(idleMin) && draft) {
+        draft.idleColdReadMinutes = idleMin;
+        renderAll();
+        focusSelector('[data-action="idle-min-preset"][data-min="' + idleMin + '"]');
+      }
+      return;
+    }
+    if (action === "idle-thr-preset") {
+      var idleThr = target.getAttribute("data-val");
+      if (idleThr && draft) {
+        draft.idleColdReadThreshold = idleThr;
+        renderAll();
+        focusSelector('[data-action="idle-thr-preset"][data-val="' + idleThr + '"]');
+      }
+      return;
+    }
+    if (action === "copy-diagnostics") { runCopyDiagnostics(); return; }
+    if (action === "open-config") { runOpenConfig(target.getAttribute("data-path") || ""); return; }
     if (action === "set-sw-mode") {
       var swm = target.getAttribute("data-mode");
       if (swm && draft) {

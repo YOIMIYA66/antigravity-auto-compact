@@ -1052,7 +1052,7 @@ class AutoCompactTests(unittest.TestCase):
                 "recentConversations",
             ):
                 self.assertIn(key, cli_report)
-            self.assertEqual(cli_report["version"], "1.5.1")
+            self.assertEqual(cli_report["version"], "1.6.0")
 
     def test_multi_conversation_background_queue_end_to_end(self) -> None:
         """Conversations A & B share one singleton watcher; switching B -> A compacts both and exits."""
@@ -3094,6 +3094,907 @@ class AutoCompactTests(unittest.TestCase):
         self.assertEqual(len(paste_scripts), 1)
         self.assertIn('keystroke "v" using command down', paste_scripts[0])
         self.assertNotIn("/compact", paste_scripts[0])
+
+    def test_idle_cold_read_config_defaults_env_cli_and_model_overrides(self) -> None:
+        self.assertEqual(ac.DEFAULT_CONFIG["idleColdReadMinutes"], 0)
+        self.assertEqual(ac.DEFAULT_CONFIG["idleColdReadMode"], "advise")
+        self.assertEqual(ac.DEFAULT_CONFIG["idleColdReadThreshold"], "35%")
+        self.assertEqual(ac.VALID_IDLE_COLD_READ_MODES, ("advise", "guard", "off"))
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            missing_user = tmp / "missing-user.json"
+            base_cfg = ac.load_config(plugin_root=ROOT, user_cfg_file=missing_user)
+            self.assertEqual(base_cfg["idleColdReadMinutes"], 0)
+            self.assertEqual(base_cfg["idleColdReadMode"], "advise")
+            self.assertEqual(base_cfg["idleColdReadThreshold"], "35%")
+
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "AUTO_COMPACT_IDLE_COLD_READ_MINUTES": "off",
+                    "AUTO_COMPACT_IDLE_COLD_READ_MODE": "guard",
+                    "AUTO_COMPACT_IDLE_COLD_READ_THRESHOLD": "180K",
+                },
+            ):
+                off_cfg = ac.load_config(plugin_root=ROOT, user_cfg_file=missing_user)
+            self.assertEqual(off_cfg["idleColdReadMinutes"], 0)
+            self.assertEqual(off_cfg["idleColdReadMode"], "guard")
+            self.assertEqual(off_cfg["idleColdReadThreshold"], "180K")
+
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "AUTO_COMPACT_IDLE_COLD_READ_MINUTES": "15",
+                    "AUTO_COMPACT_IDLE_COLD_READ_MODE": "advise",
+                    "AUTO_COMPACT_IDLE_COLD_READ_THRESHOLD": "30%",
+                },
+            ):
+                on_cfg = ac.load_config(plugin_root=ROOT, user_cfg_file=missing_user)
+            self.assertEqual(on_cfg["idleColdReadMinutes"], 15)
+            self.assertEqual(on_cfg["idleColdReadMode"], "advise")
+            self.assertEqual(on_cfg["idleColdReadThreshold"], "30%")
+
+            with mock.patch.dict(os.environ, {"AUTO_COMPACT_IDLE_COLD_READ_MINUTES": "0"}):
+                zero_cfg = ac.load_config(plugin_root=ROOT, user_cfg_file=missing_user)
+            self.assertEqual(zero_cfg["idleColdReadMinutes"], 0)
+
+            with mock.patch.dict(os.environ, {"AUTO_COMPACT_IDLE_COLD_READ_MODE": "bogus"}):
+                bad_mode_cfg = ac.load_config(plugin_root=ROOT, user_cfg_file=missing_user)
+            self.assertEqual(bad_mode_cfg["idleColdReadMode"], "advise")
+
+            ufile = tmp / "user-idle.json"
+            self.assertEqual(ac._coerce_cli_value("idleColdReadMinutes", "off"), 0)
+            self.assertEqual(ac._coerce_cli_value("idleColdReadMinutes", "0"), 0)
+            self.assertEqual(ac._coerce_cli_value("idleColdReadMinutes", "25"), 25)
+            for raw in ("-1", "1441", "1.5", "garbage", "nan", "inf"):
+                with self.subTest(raw=raw):
+                    with self.assertRaises(ValueError):
+                        ac._coerce_cli_value("idleColdReadMinutes", raw)
+            self.assertEqual(ac._coerce_cli_value("idleColdReadMode", "GUARD"), "guard")
+            with self.assertRaises(ValueError):
+                ac._coerce_cli_value("idleColdReadMode", "block")
+            self.assertEqual(ac._coerce_cli_value("idleColdReadThreshold", "off"), "off")
+            self.assertEqual(ac._coerce_cli_value("idleColdReadThreshold", "180K"), "180K")
+            with self.assertRaises(ValueError):
+                ac._coerce_cli_value("idleColdReadThreshold", "garbage")
+
+            self.assertEqual(
+                ac.run_cli_config(["--set", "idleColdReadMinutes=off"], user_cfg_file=ufile), 0
+            )
+            persisted_off = json.loads(ufile.read_text(encoding="utf-8"))
+            self.assertEqual(persisted_off["idleColdReadMinutes"], 0)
+            self.assertEqual(
+                ac.run_cli_config(
+                    [
+                        "--set",
+                        "idleColdReadMinutes=25",
+                        "--set",
+                        "idleColdReadMode=guard",
+                        "--set",
+                        "idleColdReadThreshold=180K",
+                    ],
+                    user_cfg_file=ufile,
+                ),
+                0,
+            )
+            persisted = json.loads(ufile.read_text(encoding="utf-8"))
+            self.assertEqual(persisted["idleColdReadMinutes"], 25)
+            self.assertEqual(persisted["idleColdReadMode"], "guard")
+            self.assertEqual(persisted["idleColdReadThreshold"], "180K")
+            before = ufile.read_text(encoding="utf-8")
+            for argv in (
+                ["--set", "idleColdReadMinutes=-5"],
+                ["--set", "idleColdReadMinutes=1441"],
+                ["--set", "idleColdReadMode=bad"],
+                ["--set", "idleColdReadThreshold=garbage"],
+            ):
+                with self.subTest(argv=argv):
+                    self.assertEqual(ac.run_cli_config(argv, user_cfg_file=ufile), 2)
+            self.assertEqual(ufile.read_text(encoding="utf-8"), before)
+
+            cfg = dict(
+                ac.DEFAULT_CONFIG,
+                thresholdsByModel={
+                    "claude": {"idleColdReadMinutes": 5, "idleColdReadThreshold": "30%"}
+                },
+            )
+            eff = ac.resolve_effective_config_for_model(cfg, "Claude Sonnet")
+            self.assertEqual(eff["idleColdReadMinutes"], 5)
+            self.assertEqual(eff["idleColdReadThreshold"], "30%")
+            other = ac.resolve_effective_config_for_model(cfg, "Gemini Neon")
+            self.assertEqual(other["idleColdReadMinutes"], 0)
+            self.assertEqual(other["idleColdReadThreshold"], "35%")
+
+    def test_idle_cold_read_guard_modes_threshold_compact_priority_and_failopen(self) -> None:
+        import datetime
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            missing_log = tmp / "missing.log"
+            base_ts = int(time.time()) - 3600
+            cfg_advise = dict(
+                ac.DEFAULT_CONFIG,
+                language="zh",
+                idleColdReadMinutes=10,
+                idleColdReadMode="advise",
+                idleColdReadThreshold="35%",
+                accountSwitchGuard="off",
+            )
+
+            # Advise mode: non-blocking card, minutes/bar//compact wording, state + claim persisted
+            case = tmp / "advise"
+            app_dir, art_dir = create_switch_env(case, "cid-idle-adv", 220_000, base_ts)
+            toasts: list[tuple[str, str]] = []
+            payload = {
+                "invocationNum": 0,
+                "conversationId": "cid-idle-adv",
+                "artifactDirectoryPath": str(art_dir),
+                "lastUserInput": "继续",
+            }
+            res = ac.evaluate_pre_hook(
+                payload,
+                cfg=dict(cfg_advise, desktopToast=True),
+                app_data_dir=app_dir,
+                now=base_ts + 25 * 60.0,
+                toast_sender=lambda t, b: (toasts.append((t, b)) or True),
+                ls_log_path=missing_log,
+            )
+            self.assertNotIn("terminationBehavior", res)
+            md = res["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertIn("已闲置 25 分钟", md)
+            self.assertIn("/compact", md)
+            self.assertIn("不拦截", md)
+            self.assertEqual(len(toasts), 1)
+            self.assertIn("25", toasts[0][1])
+            st_path = art_dir / "scratch" / ".auto_compact_state.json"
+            st = ac.load_state(st_path)["cid-idle-adv"]
+            self.assertEqual(st["idleColdReadHandledLastCallTs"], base_ts)
+            self.assertEqual(st["idleColdReadLastAction"], "advised")
+            self.assertEqual(st["idleColdReadLastMinutes"], 25.0)
+            claim = ac._idle_cold_claim_path(st_path, "cid-idle-adv", base_ts)
+            self.assertTrue(claim.is_file())
+            claim_payload = json.loads(claim.read_text(encoding="utf-8"))
+            self.assertEqual(claim_payload["owner"], "auto-compact")
+            self.assertEqual(claim_payload["ts"], float(base_ts))
+            self.assertEqual(claim_payload["tier"], "high")
+            self.assertFalse(claim_payload["blocked"])
+            # Second invocation for the same last_llm_call_ts is deduped
+            self.assertEqual(
+                ac.evaluate_pre_hook(
+                    payload,
+                    cfg=cfg_advise,
+                    app_data_dir=app_dir,
+                    now=base_ts + 26 * 60.0,
+                    ls_log_path=missing_log,
+                ),
+                {},
+            )
+
+            # Threshold respected: 150k < 35% (~179.2k) does not fire
+            case_thr = tmp / "threshold"
+            app_dir_t, art_t = create_switch_env(case_thr, "cid-idle-low", 150_000, base_ts)
+            self.assertEqual(
+                ac.evaluate_pre_hook(
+                    {
+                        "invocationNum": 0,
+                        "conversationId": "cid-idle-low",
+                        "artifactDirectoryPath": str(art_t),
+                        "lastUserInput": "继续",
+                    },
+                    cfg=cfg_advise,
+                    app_data_dir=app_dir_t,
+                    now=base_ts + 25 * 60.0,
+                    ls_log_path=missing_log,
+                ),
+                {},
+            )
+            # Per-model threshold/minutes override can lower the firing floor
+            app_dir_ov, art_ov = create_switch_env(
+                case_thr, "cid-idle-ov", 150_000, base_ts, model_name="Claude Sonnet"
+            )
+            res_ov = ac.evaluate_pre_hook(
+                {
+                    "invocationNum": 0,
+                    "conversationId": "cid-idle-ov",
+                    "artifactDirectoryPath": str(art_ov),
+                    "lastUserInput": "继续",
+                },
+                cfg=dict(
+                    cfg_advise,
+                    thresholdsByModel={
+                        "claude": {"idleColdReadMinutes": 5, "idleColdReadThreshold": "25%"}
+                    },
+                ),
+                app_data_dir=app_dir_ov,
+                now=base_ts + 6 * 60.0,
+                ls_log_path=missing_log,
+            )
+            self.assertEqual(len(res_ov.get("injectSteps", [])), 1)
+            self.assertIn("已闲置 6 分钟", res_ov["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
+
+            # Short idle (< idleColdReadMinutes) does not fire
+            case_short = tmp / "short"
+            app_dir_s, art_s = create_switch_env(case_short, "cid-idle-short", 220_000, base_ts)
+            self.assertEqual(
+                ac.evaluate_pre_hook(
+                    {
+                        "invocationNum": 0,
+                        "conversationId": "cid-idle-short",
+                        "artifactDirectoryPath": str(art_s),
+                        "lastUserInput": "继续",
+                    },
+                    cfg=cfg_advise,
+                    app_data_dir=app_dir_s,
+                    now=base_ts + 9 * 60.0,
+                    ls_log_path=missing_log,
+                ),
+                {},
+            )
+
+            # Guard mode: one-shot soft-block with terminate; resend proceeds
+            case_guard = tmp / "guard"
+            app_dir_g, art_g = create_switch_env(case_guard, "cid-idle-guard", 220_000, base_ts)
+            cfg_guard = dict(cfg_advise, idleColdReadMode="guard")
+            payload_g = {
+                "invocationNum": 0,
+                "conversationId": "cid-idle-guard",
+                "artifactDirectoryPath": str(art_g),
+                "lastUserInput": "继续",
+            }
+            res_g = ac.evaluate_pre_hook(
+                payload_g,
+                cfg=cfg_guard,
+                app_data_dir=app_dir_g,
+                now=base_ts + 10 * 60.0 + 1.0,
+                ls_log_path=missing_log,
+            )
+            self.assertEqual(res_g.get("terminationBehavior"), "terminate")
+            md_g = res_g["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertIn("已拦下", md_g)
+            self.assertIn("再发一次", md_g)
+            st_g_path = art_g / "scratch" / ".auto_compact_state.json"
+            st_g = ac.load_state(st_g_path)["cid-idle-guard"]
+            self.assertEqual(st_g["idleColdReadLastAction"], "guard_blocked")
+            self.assertEqual(st_g["idleColdReadLastTier"], "high")
+            self.assertEqual(
+                ac.evaluate_pre_hook(
+                    payload_g,
+                    cfg=cfg_guard,
+                    app_data_dir=app_dir_g,
+                    now=base_ts + 10 * 60.0 + 5.0,
+                    ls_log_path=missing_log,
+                ),
+                {},
+            )
+
+            # Handoff tier when at maxAutoCompactions
+            case_ho = tmp / "handoff"
+            app_dir_h, art_h = create_switch_env(
+                case_ho, "cid-idle-ho", 220_000, base_ts, compactions=4
+            )
+            res_h = ac.evaluate_pre_hook(
+                {
+                    "invocationNum": 0,
+                    "conversationId": "cid-idle-ho",
+                    "artifactDirectoryPath": str(art_h),
+                    "lastUserInput": "继续",
+                },
+                cfg=dict(cfg_advise, maxAutoCompactions=4, language="en"),
+                app_data_dir=app_dir_h,
+                now=base_ts + 25 * 60.0,
+                ls_log_path=missing_log,
+            )
+            md_h = res_h["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertIn("idle 25m", md_h)
+            self.assertIn("handoff", md_h)
+            self.assertNotIn("terminationBehavior", res_h)
+            self.assertEqual(
+                ac.load_state(art_h / "scratch" / ".auto_compact_state.json")["cid-idle-ho"][
+                    "idleColdReadLastTier"
+                ],
+                "handoff",
+            )
+
+            # /compact is always exempt, records handled ts and creates atomic idle claim
+            case_mc = tmp / "manual"
+            app_dir_m, art_m = create_switch_env(case_mc, "cid-idle-mc", 220_000, base_ts)
+            self.assertEqual(
+                ac.evaluate_pre_hook(
+                    {
+                        "invocationNum": 0,
+                        "conversationId": "cid-idle-mc",
+                        "artifactDirectoryPath": str(art_m),
+                        "lastUserInput": "/compact next step",
+                    },
+                    cfg=cfg_guard,
+                    app_data_dir=app_dir_m,
+                    now=base_ts + 25 * 60.0,
+                    ls_log_path=missing_log,
+                ),
+                {},
+            )
+            st_m_path = art_m / "scratch" / ".auto_compact_state.json"
+            st_m = ac.load_state(st_m_path)["cid-idle-mc"]
+            self.assertEqual(st_m["idleColdReadHandledLastCallTs"], base_ts)
+            self.assertEqual(st_m["idleColdReadLastAction"], "manual_compact")
+            self.assertTrue(ac._idle_cold_claim_path(st_m_path, "cid-idle-mc", base_ts).is_file())
+            self.assertEqual(
+                ac.evaluate_pre_hook(
+                    {
+                        "invocationNum": 0,
+                        "conversationId": "cid-idle-mc",
+                        "artifactDirectoryPath": str(art_m),
+                        "lastUserInput": "继续",
+                    },
+                    cfg=cfg_guard,
+                    app_data_dir=app_dir_m,
+                    now=base_ts + 26 * 60.0,
+                    ls_log_path=missing_log,
+                ),
+                {},
+            )
+
+            # Account-switch guard takes priority and suppresses idle notification that turn
+            case_sw = tmp / "switch-priority"
+            case_sw.mkdir(parents=True, exist_ok=True)
+            sw_dt = datetime.datetime.fromtimestamp(int(time.time()) - 900)
+            sw_ts = sw_dt.timestamp()
+            log_path = write_switch_log(case_sw, sw_dt)
+            app_dir_w, art_w = create_switch_env(
+                case_sw, "cid-idle-swprio", 220_000, int(sw_ts - 700)
+            )
+            res_sw = ac.evaluate_pre_hook(
+                {
+                    "invocationNum": 0,
+                    "conversationId": "cid-idle-swprio",
+                    "artifactDirectoryPath": str(art_w),
+                    "lastUserInput": "继续",
+                },
+                cfg=dict(
+                    ac.DEFAULT_CONFIG,
+                    language="zh",
+                    accountSwitchGuard="guard",
+                    accountSwitchThreshold="40%",
+                    idleColdReadMinutes=10,
+                    idleColdReadMode="guard",
+                    idleColdReadThreshold="35%",
+                ),
+                app_data_dir=app_dir_w,
+                now=sw_ts + 25.0,
+                ls_log_path=log_path,
+            )
+            self.assertEqual(res_sw.get("terminationBehavior"), "terminate")
+            md_sw = res_sw["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertIn("切号", md_sw)
+            st_w_path = art_w / "scratch" / ".auto_compact_state.json"
+            st_w = ac.load_state(st_w_path)["cid-idle-swprio"]
+            self.assertNotIn("idleColdReadHandledLastCallTs", st_w)
+            self.assertFalse(ac._idle_cold_claim_path(st_w_path, "cid-idle-swprio", int(sw_ts - 700)).exists())
+
+            # State save failure fails open (never terminate)
+            case_fail = tmp / "failopen"
+            app_dir_f, art_f = create_switch_env(case_fail, "cid-idle-failopen", 220_000, base_ts)
+            with mock.patch.object(ac, "save_state", side_effect=OSError("disk full")):
+                res_f = ac.evaluate_pre_hook(
+                    {
+                        "invocationNum": 0,
+                        "conversationId": "cid-idle-failopen",
+                        "artifactDirectoryPath": str(art_f),
+                        "lastUserInput": "继续",
+                    },
+                    cfg=cfg_guard,
+                    app_data_dir=app_dir_f,
+                    now=base_ts + 25 * 60.0,
+                    ls_log_path=missing_log,
+                )
+            self.assertEqual(res_f, {})
+            self.assertNotIn("terminationBehavior", res_f)
+
+            # noticeStyle off + no toast in guard mode still terminates with errorMessage
+            case_silent = tmp / "guard-silent"
+            app_dir_sil, art_sil = create_switch_env(case_silent, "cid-idle-silent", 220_000, base_ts)
+            res_sil = ac.evaluate_pre_hook(
+                {
+                    "invocationNum": 0,
+                    "conversationId": "cid-idle-silent",
+                    "artifactDirectoryPath": str(art_sil),
+                    "lastUserInput": "继续",
+                },
+                cfg=dict(cfg_guard, noticeStyle="off", desktopToast=False),
+                app_data_dir=app_dir_sil,
+                now=base_ts + 25 * 60.0,
+                ls_log_path=missing_log,
+            )
+            self.assertEqual(res_sil.get("terminationBehavior"), "terminate")
+            self.assertIn("errorMessage", res_sil["injectSteps"][0])
+
+    def test_idle_cold_claim_protocol_dedup_and_fail_open(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            missing_log = tmp / "missing.log"
+            base_ts = int(time.time()) - 3600
+            st_path = tmp / "brain" / "cid-claim-helper" / "scratch" / ".auto_compact_state.json"
+            claim_path = ac._idle_cold_claim_path(st_path, "cid-claim-helper", 1234.9)
+            self.assertEqual(
+                claim_path.name,
+                f".agy_idle_cold_{ac._account_switch_claim_prefix('cid-claim-helper')}_1234.claim",
+            )
+            self.assertTrue(
+                ac._try_claim_idle_cold(
+                    st_path,
+                    "cid-claim-helper",
+                    1000.0,
+                    "auto-compact",
+                    {"tier": "high", "blocked": False},
+                    5000.0,
+                )
+            )
+            claim_file = ac._idle_cold_claim_path(st_path, "cid-claim-helper", 1000.0)
+            payload = json.loads(claim_file.read_text(encoding="utf-8"))
+            self.assertEqual(payload["owner"], "auto-compact")
+            self.assertEqual(payload["ts"], 1000.0)
+            self.assertEqual(payload["claimedAt"], 5000.0)
+            self.assertEqual(payload["tier"], "high")
+            self.assertFalse(payload["blocked"])
+            self.assertFalse(
+                ac._try_claim_idle_cold(
+                    st_path, "cid-claim-helper", 1000.0, "compact-guard", {}, 5001.0
+                )
+            )
+            old_claim = st_path.parent / ".agy_idle_cold_old_500.claim"
+            old_claim.write_text("{}", encoding="utf-8")
+            old_mtime = 5000.0 - 86401.0
+            os.utime(old_claim, (old_mtime, old_mtime))
+            fresh_claim = st_path.parent / ".agy_idle_cold_fresh_700.claim"
+            fresh_claim.write_text("{}", encoding="utf-8")
+            fresh_mtime = 5000.0 - 100.0
+            os.utime(fresh_claim, (fresh_mtime, fresh_mtime))
+            self.assertTrue(
+                ac._try_claim_idle_cold(st_path, "cid-new", 900.0, "auto-compact", {}, 5000.0)
+            )
+            self.assertFalse(old_claim.exists())
+            self.assertTrue(fresh_claim.exists())
+
+            with mock.patch.object(ac.os, "open", side_effect=PermissionError("denied")):
+                self.assertTrue(
+                    ac._try_claim_idle_cold(
+                        st_path, "cid-fail", 800.0, "auto-compact", {}, 5000.0
+                    )
+                )
+
+            # Sibling claim already exists -> silent dedup, no duplicate guard notice
+            case = tmp / "sibling-race"
+            app_dir, art_dir = create_switch_env(case, "cid-idle-race", 220_000, base_ts)
+            race_st = art_dir / "scratch" / ".auto_compact_state.json"
+            self.assertTrue(
+                ac._try_claim_idle_cold(
+                    race_st,
+                    "cid-idle-race",
+                    base_ts,
+                    "compact-guard",
+                    {"tier": "high", "blocked": True},
+                    base_ts + 25 * 60.0,
+                )
+            )
+            res_race = ac.evaluate_pre_hook(
+                {
+                    "invocationNum": 0,
+                    "conversationId": "cid-idle-race",
+                    "artifactDirectoryPath": str(art_dir),
+                    "lastUserInput": "继续",
+                },
+                cfg=dict(
+                    ac.DEFAULT_CONFIG,
+                    accountSwitchGuard="off",
+                    idleColdReadMinutes=10,
+                    idleColdReadMode="guard",
+                ),
+                app_data_dir=app_dir,
+                now=base_ts + 25 * 60.0,
+                ls_log_path=missing_log,
+            )
+            self.assertEqual(res_race, {})
+            st_race = ac.load_state(race_st)["cid-idle-race"]
+            self.assertEqual(st_race["idleColdReadLastAction"], "deduped_by_sibling")
+            self.assertEqual(st_race["idleColdReadHandledLastCallTs"], base_ts)
+
+            # Advise mode with noticeStyle=off and desktopToast=False must not create a claim
+            case_silent = tmp / "advise-silent"
+            app_dir_s, art_s = create_switch_env(case_silent, "cid-idle-adv-silent", 220_000, base_ts)
+            res_s = ac.evaluate_pre_hook(
+                {
+                    "invocationNum": 0,
+                    "conversationId": "cid-idle-adv-silent",
+                    "artifactDirectoryPath": str(art_s),
+                    "lastUserInput": "继续",
+                },
+                cfg=dict(
+                    ac.DEFAULT_CONFIG,
+                    accountSwitchGuard="off",
+                    idleColdReadMinutes=10,
+                    idleColdReadMode="advise",
+                    noticeStyle="off",
+                    desktopToast=False,
+                ),
+                app_data_dir=app_dir_s,
+                now=base_ts + 25 * 60.0,
+                ls_log_path=missing_log,
+            )
+            self.assertEqual(res_s, {})
+            st_s_path = art_s / "scratch" / ".auto_compact_state.json"
+            self.assertFalse(ac._idle_cold_claim_path(st_s_path, "cid-idle-adv-silent", base_ts).exists())
+
+    def test_idle_cold_read_notice_styles_and_bilingual_wording(self) -> None:
+        info = {
+            "totalInput": 220_000,
+            "ctxCap": 512_000,
+            "pct": 43.0,
+            "compactionCount": 1,
+            "tier": "high",
+            "idleMinutes": 25.0,
+        }
+        for lang in ("zh", "en"):
+            self.assertEqual(
+                ac.build_idle_cold_read_notice("high", info, lang, style="off", blocked=False), ""
+            )
+            self.assertEqual(
+                ac.build_idle_cold_read_notice("high", info, lang, style="off", blocked=True), ""
+            )
+            for style in ("card", "compact", "detailed"):
+                advise = ac.build_idle_cold_read_notice(
+                    "high", info, lang, style=style, blocked=False
+                )
+                blocked = ac.build_idle_cold_read_notice(
+                    "high", info, lang, style=style, blocked=True
+                )
+                self.assertIn("/compact", advise)
+                self.assertIn("/compact", blocked)
+                if lang == "zh":
+                    self.assertIn("已闲置 25 分钟", advise)
+                    self.assertIn("已闲置 25 分钟", blocked)
+                    self.assertIn("不拦截", advise)
+                    self.assertIn("再发一次", blocked)
+                else:
+                    self.assertIn("idle 25m", advise)
+                    self.assertIn("idle 25m", blocked)
+                    self.assertIn("non-blocking", advise.lower())
+                    self.assertIn("resend once", blocked)
+                if style == "card":
+                    self.assertIn("[!", advise)
+                elif style == "compact":
+                    self.assertTrue(advise.startswith("> "))
+                else:
+                    self.assertTrue(advise.startswith("**[Auto-Compact]"))
+            for tier in ("high", "handoff"):
+                for style in ("card", "compact", "detailed"):
+                    text = ac.build_idle_cold_read_notice(
+                        tier, info, lang, style=style, blocked=False
+                    )
+                    self.assertTrue(text)
+
+        plain_zh = ac._build_idle_cold_plain_block("high", info, "zh")
+        plain_en = ac._build_idle_cold_plain_block("handoff", info, "en")
+        self.assertIn("已闲置 25 分钟", plain_zh)
+        self.assertIn("idle 25m", plain_en)
+        t_title, t_body = ac._build_toast_message("idle_advised", info, "en")
+        self.assertIn("Idle", t_title)
+        self.assertIn("idle 25m", t_body)
+        t_title_b, t_body_b = ac._build_toast_message("idle_blocked", info, "zh")
+        self.assertIn("已拦下", t_title_b)
+        self.assertIn("已闲置 25 分钟", t_body_b)
+
+    def test_history_ring_buffer_privacy_summary_dryrun_and_doctor_readonly(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            app_dir = tmp / "app-hist"
+            for i in range(25):
+                ac._record_history_event(
+                    app_dir,
+                    {
+                        "ts": 1000.0 + i,
+                        "cidPrefix": f"abcdef123456{i:04d}",
+                        "action": "auto_compact" if i % 2 else "queued",
+                        "tier": "high",
+                        "pct": 50.0 + i,
+                        "totalInput": 250_000 + i,
+                        "ctxCap": 512_000,
+                        "cacheHitPct": 75.0,
+                        "prompt": "TOP SECRET PROMPT",
+                        "title": "Private conversation title",
+                        "path": "C:\\Users\\secret\\file.txt",
+                    },
+                )
+            history_file = app_dir / ".auto_compact_history.json"
+            self.assertTrue(history_file.is_file())
+            loaded = ac.load_history(app_dir)
+            self.assertEqual(len(loaded), 20)
+            self.assertEqual(loaded[0]["ts"], 1024.0)
+            self.assertEqual(loaded[-1]["ts"], 1005.0)
+            self.assertEqual(loaded[0]["cidPrefix"], "abcdef123456")
+            allowed_keys = {
+                "ts",
+                "cidPrefix",
+                "action",
+                "tier",
+                "pct",
+                "totalInput",
+                "ctxCap",
+                "cacheHitPct",
+            }
+            raw_text = history_file.read_text(encoding="utf-8")
+            for hidden in ("TOP SECRET", "Private conversation", "Users\\\\secret", "Users\\secret"):
+                self.assertNotIn(hidden, raw_text)
+            for entry in loaded:
+                self.assertEqual(set(entry.keys()), allowed_keys)
+                self.assertIsInstance(entry["pct"], float)
+                self.assertEqual(entry["pct"], round(entry["pct"], 1))
+
+            summary = ac.summarize_history(
+                [
+                    {"action": "auto_compact"},
+                    {"action": "auto_compact"},
+                    {"action": "queued"},
+                    {"action": "switch_blocked"},
+                    {"action": "switch_advised"},
+                    {"action": "idle_blocked"},
+                    {"action": "idle_advised"},
+                    {"action": "handoff_limit"},
+                ]
+            )
+            self.assertEqual(
+                summary,
+                {
+                    "totalEvents": 8,
+                    "autoCompacts": 2,
+                    "queued": 1,
+                    "coldReadsGuarded": 4,
+                    "handoffs": 1,
+                },
+            )
+
+            # dryRun stop hook must not write history; real stop hook records "queued" only
+            dry_case = tmp / "dry"
+            cid_dry = "dddd0000-0000-0000-0000-000000000001"
+            app_dry, art_dry = create_mock_env(dry_case, cid_dry, 10_000, 290_000, gen_idx=5)
+            dry_payload = {
+                "conversationId": cid_dry,
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "continuationActive": False,
+                "artifactDirectoryPath": str(art_dry),
+                "lastUserInput": "敏感的标题文本 SECRET",
+            }
+            ac.evaluate_stop_hook(
+                dry_payload,
+                cfg=dict(ac.DEFAULT_CONFIG, minCallsSinceCompact=0, dryRun=True),
+                app_data_dir=app_dry,
+                now=1000.0,
+                launcher=lambda _job: None,
+            )
+            self.assertFalse((app_dry / ".auto_compact_history.json").exists())
+
+            real_case = tmp / "real"
+            cid_real = "eeee0000-0000-0000-0000-000000000002"
+            app_real, art_real = create_mock_env(real_case, cid_real, 10_000, 290_000, gen_idx=5)
+            ac.evaluate_stop_hook(
+                dict(dry_payload, conversationId=cid_real, artifactDirectoryPath=str(art_real)),
+                cfg=dict(ac.DEFAULT_CONFIG, minCallsSinceCompact=0, dryRun=False),
+                app_data_dir=app_real,
+                now=1000.0,
+                launcher=lambda _job: None,
+            )
+            real_hist = ac.load_history(app_real)
+            self.assertEqual(len(real_hist), 1)
+            self.assertEqual(real_hist[0]["action"], "queued")
+            self.assertEqual(real_hist[0]["cidPrefix"], cid_real[:12])
+            self.assertNotIn("SECRET", (app_real / ".auto_compact_history.json").read_text(encoding="utf-8"))
+
+            # Real idle pre-hook action records idle_advised; dryRun pre-hook skips history
+            idle_case = tmp / "idle-hist"
+            base_ts = int(time.time()) - 3600
+            app_i, art_i = create_switch_env(idle_case, "cid-hist-idle", 220_000, base_ts)
+            ac.evaluate_pre_hook(
+                {
+                    "invocationNum": 0,
+                    "conversationId": "cid-hist-idle",
+                    "artifactDirectoryPath": str(art_i),
+                    "lastUserInput": "继续",
+                },
+                cfg=dict(
+                    ac.DEFAULT_CONFIG,
+                    accountSwitchGuard="off",
+                    idleColdReadMinutes=10,
+                    idleColdReadMode="advise",
+                ),
+                app_data_dir=app_i,
+                now=base_ts + 25 * 60.0,
+                ls_log_path=tmp / "missing.log",
+            )
+            idle_hist = ac.load_history(app_i)
+            self.assertEqual(len(idle_hist), 1)
+            self.assertEqual(idle_hist[0]["action"], "idle_advised")
+            self.assertEqual(idle_hist[0]["tier"], "high")
+
+            dry_idle_case = tmp / "dry-idle-hist"
+            app_di, art_di = create_switch_env(
+                dry_idle_case, "cid-hist-idle-dry", 220_000, base_ts
+            )
+            ac.evaluate_pre_hook(
+                {
+                    "invocationNum": 0,
+                    "conversationId": "cid-hist-idle-dry",
+                    "artifactDirectoryPath": str(art_di),
+                    "lastUserInput": "继续",
+                },
+                cfg=dict(
+                    ac.DEFAULT_CONFIG,
+                    accountSwitchGuard="off",
+                    idleColdReadMinutes=10,
+                    idleColdReadMode="advise",
+                    dryRun=True,
+                ),
+                app_data_dir=app_di,
+                now=base_ts + 25 * 60.0,
+                ls_log_path=tmp / "missing.log",
+            )
+            self.assertFalse((app_di / ".auto_compact_history.json").exists())
+
+            # run_doctor reads history strictly read-only and exposes status/summary/warnings
+            doctor_case = tmp / "doctor-hist"
+            diag_dir = doctor_case / "diag_app"
+            (diag_dir / "brain").mkdir(parents=True)
+            with mock.patch.dict(os.environ, {"AUTO_COMPACT_LS_LOG_PATH": ""}):
+                report_empty = ac.run_doctor(
+                    workspace_dir=doctor_case,
+                    plugin_root=ROOT,
+                    user_cfg_file=doctor_case / "missing-user.json",
+                    app_data_dir=diag_dir,
+                    live_probe=False,
+                )
+            self.assertFalse((diag_dir / ".auto_compact_history.json").exists())
+            self.assertEqual(report_empty["recentHistory"], [])
+            self.assertEqual(
+                report_empty["historySummary"],
+                {"totalEvents": 0, "autoCompacts": 0, "queued": 0, "coldReadsGuarded": 0, "handoffs": 0},
+            )
+            self.assertIn("idleColdReadThreshold", report_empty["resolvedOn512k"])
+            self.assertIn("idleColdReadThreshold", report_empty["resolvedOn200k"])
+            idle_status = report_empty["idleColdReadStatus"]
+            for key in ("mode", "minutes", "threshold", "resolvedOn512k", "resolvedOn200k"):
+                self.assertIn(key, idle_status)
+            self.assertIn("healthWarnings", report_empty)
+
+            ac._record_history_event(
+                diag_dir,
+                {
+                    "ts": 2001.0,
+                    "cidPrefix": "1234567890ab",
+                    "action": "idle_blocked",
+                    "tier": "high",
+                    "pct": 43.0,
+                    "totalInput": 220_000,
+                    "ctxCap": 512_000,
+                    "cacheHitPct": None,
+                },
+            )
+            ac._record_history_event(
+                diag_dir,
+                {
+                    "ts": 2002.0,
+                    "cidPrefix": "1234567890ab",
+                    "action": "auto_compact",
+                    "tier": "",
+                    "pct": 58.0,
+                    "totalInput": 297_000,
+                    "ctxCap": 512_000,
+                    "cacheHitPct": 80.0,
+                },
+            )
+            hist_before = (diag_dir / ".auto_compact_history.json").read_text(encoding="utf-8")
+            with mock.patch.dict(os.environ, {"AUTO_COMPACT_LS_LOG_PATH": ""}):
+                report_with_hist = ac.run_doctor(
+                    workspace_dir=doctor_case,
+                    plugin_root=ROOT,
+                    user_cfg_file=doctor_case / "missing-user.json",
+                    app_data_dir=diag_dir,
+                    live_probe=False,
+                )
+            self.assertEqual(
+                (diag_dir / ".auto_compact_history.json").read_text(encoding="utf-8"), hist_before
+            )
+            self.assertEqual(len(report_with_hist["recentHistory"]), 2)
+            self.assertEqual(report_with_hist["recentHistory"][0]["ts"], 2002.0)
+            self.assertEqual(
+                report_with_hist["historySummary"],
+                {
+                    "totalEvents": 2,
+                    "autoCompacts": 1,
+                    "queued": 0,
+                    "coldReadsGuarded": 1,
+                    "handoffs": 0,
+                },
+            )
+
+    def test_compute_health_warnings_all_codes_and_healthy_default(self) -> None:
+        self.assertEqual(
+            ac.compute_health_warnings(dict(ac.DEFAULT_CONFIG), ls_log_found=True), []
+        )
+        self.assertEqual(ac.compute_health_warnings(dict(ac.DEFAULT_CONFIG)), [])
+
+        def codes(cfg: dict, **kwargs) -> set:
+            warnings = ac.compute_health_warnings(cfg, **kwargs)
+            for item in warnings:
+                self.assertEqual(set(item.keys()), {"code", "severity", "en", "zh"})
+                self.assertIn(item["severity"], ("warn", "info"))
+                self.assertTrue(item["en"].strip())
+                self.assertTrue(item["zh"].strip())
+            return {item["code"] for item in warnings}
+
+        self.assertIn(
+            "reset_above_trigger",
+            codes(dict(ac.DEFAULT_CONFIG, trigger="40%", resetBelow="50%")),
+        )
+        self.assertIn(
+            "reset_above_trigger",
+            codes(dict(ac.DEFAULT_CONFIG, trigger="55%", resetBelow="55%")),
+        )
+        self.assertNotIn(
+            "reset_above_trigger",
+            codes(dict(ac.DEFAULT_CONFIG, trigger="55%", resetBelow="off")),
+        )
+        self.assertIn(
+            "switch_above_trigger",
+            codes(dict(ac.DEFAULT_CONFIG, accountSwitchThreshold="60%", trigger="55%")),
+        )
+        self.assertNotIn(
+            "switch_above_trigger",
+            codes(
+                dict(ac.DEFAULT_CONFIG, accountSwitchGuard="off", accountSwitchThreshold="60%")
+            ),
+        )
+        self.assertNotIn(
+            "switch_above_trigger",
+            codes(dict(ac.DEFAULT_CONFIG, accountSwitchThreshold="40%", trigger="55%")),
+        )
+        self.assertIn(
+            "ls_log_missing", codes(dict(ac.DEFAULT_CONFIG), ls_log_found=False)
+        )
+        self.assertNotIn(
+            "ls_log_missing",
+            codes(dict(ac.DEFAULT_CONFIG, accountSwitchGuard="off"), ls_log_found=False),
+        )
+        self.assertNotIn(
+            "ls_log_missing", codes(dict(ac.DEFAULT_CONFIG), ls_log_found=None)
+        )
+        off_codes = codes(
+            dict(ac.DEFAULT_CONFIG, idleColdReadMinutes=10, idleColdReadMode="off"),
+            ls_log_found=True,
+        )
+        self.assertIn("idle_mode_off_with_minutes", off_codes)
+        self.assertNotIn("idle_threshold_off_with_minutes", off_codes)
+        thr_codes = codes(
+            dict(
+                ac.DEFAULT_CONFIG,
+                idleColdReadMinutes=10,
+                idleColdReadMode="advise",
+                idleColdReadThreshold="off",
+            ),
+            ls_log_found=True,
+        )
+        self.assertIn("idle_threshold_off_with_minutes", thr_codes)
+        self.assertNotIn("idle_mode_off_with_minutes", thr_codes)
+        self.assertNotIn(
+            "idle_threshold_off_with_minutes",
+            codes(
+                dict(
+                    ac.DEFAULT_CONFIG,
+                    idleColdReadMinutes=10,
+                    idleColdReadMode="guard",
+                    idleColdReadThreshold="35%",
+                ),
+                ls_log_found=True,
+            ),
+        )
 
     def test_cli_fail_open_on_malformed_stdin(self) -> None:
         for mode, expected in (("stop", {"decision": "allow"}), ("pre", {})):

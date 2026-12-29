@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Auto-Compact v1.5.1 visual settings panel MCP App server (stdlib only).
+"""Auto-Compact v1.6.0 visual settings panel MCP App server (stdlib only).
 
 Implements:
 - MCP 2025-03-26 stdio JSON-RPC (newline-delimited UTF-8)
@@ -27,7 +27,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import auto_compact as ac  # noqa: E402
 
 SERVER_NAME = "auto-compact-settings"
-VERSION = "1.5.1"
+VERSION = "1.6.0"
 PROTOCOL_VERSION = "2025-03-26"
 UI_PROTOCOL_VERSION = "2026-01-26"
 APP_URI = "ui://auto-compact/settings.html"
@@ -61,7 +61,29 @@ _FLOAT_KEYS = frozenset({
     "focusPollSeconds",
     "idleSeconds",
 })
-_THRESHOLD_KEYS = frozenset({"trigger", "resetBelow", "accountSwitchThreshold"})
+_THRESHOLD_KEYS = frozenset({
+    "trigger",
+    "resetBelow",
+    "accountSwitchThreshold",
+    "idleColdReadThreshold",
+})
+_MAX_IDLE_COLD_READ_MINUTES = 1440
+_RESOLVABLE_OVERRIDE_KEYS = tuple(
+    getattr(
+        ac,
+        "_RESOLVABLE_MODEL_OVERRIDE_KEYS",
+        ac._MODEL_OVERRIDE_KEYS + ("idleColdReadMinutes", "idleColdReadThreshold"),
+    )
+)
+_VALID_IDLE_COLD_READ_MODES = tuple(
+    getattr(ac, "VALID_IDLE_COLD_READ_MODES", ("advise", "guard", "off"))
+)
+_THRESHOLD_RESOLVE_KEYS = (
+    "trigger",
+    "resetBelow",
+    "accountSwitchThreshold",
+    "idleColdReadThreshold",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -103,6 +125,12 @@ def _validate_float(key: str, value: Any) -> float:
     if num < 0:
         raise ValueError(f"{key} must be non-negative")
     return num
+
+
+def _validate_idle_minutes(key: str, value: Any) -> int:
+    if isinstance(value, str) and value.strip().lower() == "off":
+        return 0
+    return _validate_int(key, value, max_value=_MAX_IDLE_COLD_READ_MINUTES)
 
 
 def _validate_threshold(key: str, value: Any) -> Any:
@@ -153,14 +181,16 @@ def _validate_model_overrides(value: Any) -> Dict[str, Optional[Dict[str, Any]]]
         clean_override: Dict[str, Any] = {}
         for raw_key, raw_val in override.items():
             key = ac._LEGACY_KEY_MAP.get(str(raw_key), str(raw_key))
-            if key not in ac._MODEL_OVERRIDE_KEYS:
+            if key not in _RESOLVABLE_OVERRIDE_KEYS:
                 raise ValueError(
                     f"thresholdsByModel['{pattern}'] has unknown key '{raw_key}'. "
-                    f"Allowed: {', '.join(ac._MODEL_OVERRIDE_KEYS)}"
+                    f"Allowed: {', '.join(_RESOLVABLE_OVERRIDE_KEYS)}"
                 )
             field_name = f"thresholdsByModel.{norm}.{key}"
             if key in _THRESHOLD_KEYS:
                 clean_override[key] = _validate_threshold(field_name, raw_val)
+            elif key == "idleColdReadMinutes":
+                clean_override[key] = _validate_idle_minutes(field_name, raw_val)
             elif key == "backgroundWaitSeconds":
                 clean_override[key] = _validate_int(field_name, raw_val, max_value=_MAX_BG_WAIT)
             else:
@@ -186,6 +216,12 @@ def _validate_config_value(key: str, value: Any) -> Any:
     if key == "accountSwitchGuard":
         if not isinstance(value, str) or value.strip().lower() not in ac._VALID_ACCOUNT_SWITCH_MODES:
             raise ValueError(f"accountSwitchGuard must be one of: {', '.join(ac._VALID_ACCOUNT_SWITCH_MODES)}")
+        return value.strip().lower()
+    if key == "idleColdReadMinutes":
+        return _validate_idle_minutes(key, value)
+    if key == "idleColdReadMode":
+        if not isinstance(value, str) or value.strip().lower() not in _VALID_IDLE_COLD_READ_MODES:
+            raise ValueError(f"idleColdReadMode must be one of: {', '.join(_VALID_IDLE_COLD_READ_MODES)}")
         return value.strip().lower()
     if key == "language":
         if not isinstance(value, str) or value.strip().lower() not in _VALID_LANGUAGES:
@@ -262,7 +298,70 @@ def _workspace_from_args(args: Dict[str, Any]) -> Optional[Path]:
     return None
 
 
-def build_state_snapshot(cwd: Optional[Any] = None) -> Dict[str, Any]:
+def _resolve_threshold_map(cfg: Dict[str, Any], cap: int) -> Dict[str, Dict[str, Any]]:
+    resolved: Dict[str, Dict[str, Any]] = {}
+    for key in _THRESHOLD_RESOLVE_KEYS:
+        raw = cfg.get(key)
+        tokens = ac.parse_threshold(raw, cap)
+        resolved[key] = {
+            "raw": raw,
+            "tokens": tokens,
+            "label": ac.format_threshold_label(raw, tokens, cap),
+            "pct": int(round((tokens / cap) * 100.0)) if tokens else None,
+        }
+    return resolved
+
+
+def build_idle_cold_read_previews(
+    sample_info: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Dict[str, str]]:
+    idle_info = {
+        "totalInput": 200_000,
+        "ctxCap": 512_000,
+        "pct": 39.1,
+        "compactionCount": 1,
+        "idleMinutes": 25.0,
+        "cacheHitPct": 0.0,
+    }
+    if isinstance(sample_info, dict):
+        idle_info.update(sample_info)
+    previews: Dict[str, Dict[str, str]] = {"zh": {}, "en": {}}
+    for lang in ("zh", "en"):
+        for style in ac._VALID_NOTICE_STYLES:
+            previews[lang][style] = ac.build_idle_cold_read_notice(
+                "high", idle_info, lang, style=style, blocked=True
+            )
+    return previews
+
+
+def build_notice_previews(
+    sample_info: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    preview_info = {
+        "totalInput": 282_000,
+        "ctxCap": 512_000,
+        "pct": 55.1,
+        "compactionCount": 1,
+        "skipReason": "not_foreground",
+    }
+    if isinstance(sample_info, dict):
+        preview_info.update(sample_info)
+    notice_previews: Dict[str, Any] = {"zh": {}, "en": {}}
+    idle_previews = build_idle_cold_read_previews()
+    for lang in ("zh", "en"):
+        for style in ac._VALID_NOTICE_STYLES:
+            notice_previews[lang][style] = ac._build_pre_notice(
+                "skip", preview_info, lang, style=style
+            )
+        notice_previews[lang]["idle_cold_read"] = idle_previews[lang]
+    notice_previews["idle_cold_read"] = idle_previews
+    return notice_previews
+
+
+def build_state_snapshot(
+    cwd: Optional[Any] = None,
+    include_doctor: bool = True,
+) -> Dict[str, Any]:
     plugin_root = SCRIPT_DIR.parent
     workspace_dir: Optional[Path] = None
     if isinstance(cwd, Path):
@@ -278,37 +377,43 @@ def build_state_snapshot(cwd: Optional[Any] = None) -> Dict[str, Any]:
     )
     user_config = _read_user_config(ufile)
 
-    resolved_512k: Dict[str, Dict[str, Any]] = {}
-    for key in ("trigger", "resetBelow", "accountSwitchThreshold"):
-        raw = cfg.get(key)
-        tokens = ac.parse_threshold(raw, 512_000)
-        resolved_512k[key] = {
-            "raw": raw,
-            "tokens": tokens,
-            "label": ac.format_threshold_label(raw, tokens, 512_000),
-            "pct": int(round((tokens / 512_000) * 100.0)) if tokens else None,
-        }
-
-    resolved_200k: Dict[str, Dict[str, Any]] = {}
-    for key in ("trigger", "resetBelow", "accountSwitchThreshold"):
-        raw = cfg.get(key)
-        tokens = ac.parse_threshold(raw, 200_000)
-        resolved_200k[key] = {
-            "raw": raw,
-            "tokens": tokens,
-            "label": ac.format_threshold_label(raw, tokens, 200_000),
-            "pct": int(round((tokens / 200_000) * 100.0)) if tokens else None,
-        }
+    resolved_512k = _resolve_threshold_map(cfg, 512_000)
+    resolved_200k = _resolve_threshold_map(cfg, 200_000)
+    resolved_1m = _resolve_threshold_map(cfg, 1_000_000)
 
     doctor = ac.run_doctor(
         workspace_dir=workspace_dir,
         plugin_root=plugin_root,
         user_cfg_file=ufile,
-        live_probe=True,
+        live_probe=bool(include_doctor),
         _preloaded=(cfg, sources),
     )
     if "liveProbe" not in doctor:
         doctor["liveProbe"] = doctor.get("liveDesktopProbe")
+
+    default_idle_status = {
+        "mode": cfg.get("idleColdReadMode", ac.DEFAULT_CONFIG["idleColdReadMode"]),
+        "minutes": cfg.get("idleColdReadMinutes", ac.DEFAULT_CONFIG["idleColdReadMinutes"]),
+        "threshold": cfg.get("idleColdReadThreshold", ac.DEFAULT_CONFIG["idleColdReadThreshold"]),
+        "resolvedOn512k": resolved_512k["idleColdReadThreshold"]["label"],
+        "resolvedOn200k": resolved_200k["idleColdReadThreshold"]["label"],
+    }
+    recent_history = doctor.get("recentHistory")
+    if not isinstance(recent_history, list):
+        recent_history = []
+    history_summary = doctor.get("historySummary")
+    if not isinstance(history_summary, dict):
+        history_summary = ac.summarize_history(recent_history)
+    health_warnings = doctor.get("healthWarnings")
+    if not isinstance(health_warnings, list):
+        health_warnings = ac.compute_health_warnings(cfg, ctx_cap=512_000)
+    idle_cold_read_status = doctor.get("idleColdReadStatus")
+    if not isinstance(idle_cold_read_status, dict):
+        idle_cold_read_status = default_idle_status
+    doctor["recentHistory"] = recent_history
+    doctor["historySummary"] = history_summary
+    doctor["healthWarnings"] = health_warnings
+    doctor["idleColdReadStatus"] = idle_cold_read_status
 
     try:
         queue_path = ac.queue_file_path(Path.home() / ".gemini" / "antigravity")
@@ -342,6 +447,10 @@ def build_state_snapshot(cwd: Optional[Any] = None) -> Dict[str, Any]:
     except Exception:
         pass
 
+    notice_previews = build_notice_previews()
+    idle_cold_read_previews = notice_previews["idle_cold_read"]
+
+    account_switch_previews: Dict[str, Dict[str, str]] = {"zh": {}, "en": {}}
     preview_info = {
         "totalInput": 282_000,
         "ctxCap": 512_000,
@@ -349,14 +458,6 @@ def build_state_snapshot(cwd: Optional[Any] = None) -> Dict[str, Any]:
         "compactionCount": 1,
         "skipReason": "not_foreground",
     }
-    notice_previews: Dict[str, Dict[str, str]] = {"zh": {}, "en": {}}
-    for lang in ("zh", "en"):
-        for style in ac._VALID_NOTICE_STYLES:
-            notice_previews[lang][style] = ac._build_pre_notice(
-                "skip", preview_info, lang, style=style
-            )
-
-    account_switch_previews: Dict[str, Dict[str, str]] = {"zh": {}, "en": {}}
     for lang in ("zh", "en"):
         for style in ac._VALID_NOTICE_STYLES:
             account_switch_previews[lang][style] = ac._build_account_switch_notice(
@@ -374,11 +475,19 @@ def build_state_snapshot(cwd: Optional[Any] = None) -> Dict[str, Any]:
         "envOverrides": list(sources.get("envOverrides") or []),
         "resolvedAt512k": resolved_512k,
         "resolvedAt200k": resolved_200k,
+        "resolvedAt1M": resolved_1m,
         "validNoticeStyles": list(ac._VALID_NOTICE_STYLES),
         "validAccountSwitchModes": list(ac._VALID_ACCOUNT_SWITCH_MODES),
+        "validIdleColdReadModes": list(_VALID_IDLE_COLD_READ_MODES),
         "modelOverrideKeys": list(ac._MODEL_OVERRIDE_KEYS),
+        "resolvableModelOverrideKeys": list(_RESOLVABLE_OVERRIDE_KEYS),
         "doctor": doctor,
+        "idleColdReadStatus": idle_cold_read_status,
+        "recentHistory": recent_history,
+        "historySummary": history_summary,
+        "healthWarnings": health_warnings,
         "noticePreviews": notice_previews,
+        "idleColdReadPreviews": idle_cold_read_previews,
         "accountSwitchPreviews": account_switch_previews,
     }
 
@@ -394,6 +503,7 @@ def _snapshot_summary(snap: Dict[str, Any]) -> str:
         f"trigger={trigger_label}, resetBelow={reset_label}, "
         f"noticeStyle={cfg.get('noticeStyle')}, desktopToast={cfg.get('desktopToast')}, "
         f"accountSwitchGuard={cfg.get('accountSwitchGuard')} ({cfg.get('accountSwitchThreshold')}), "
+        f"idleColdRead={cfg.get('idleColdReadMode')} ({cfg.get('idleColdReadMinutes')}m, {cfg.get('idleColdReadThreshold')}), "
         f"backgroundQueue={cfg.get('backgroundQueue')} "
         f"(wait={cfg.get('backgroundWaitSeconds')}s)."
     )
@@ -484,6 +594,10 @@ SAVE_SETTINGS_TOOL = _tool_def(
                 "items": {"type": "string"},
                 "description": "Top-level keys to remove from the user config file.",
             },
+            "includeDoctor": {
+                "type": "boolean",
+                "description": "When false, skip the slow live desktop probe and return fast save confirmation.",
+            },
             "cwd": _CWD_PROP,
         },
         "additionalProperties": False,
@@ -535,6 +649,10 @@ MANAGE_QUEUE_TOOL = _tool_def(
         "properties": {
             "action": {"type": "string", "enum": ["remove", "clear"]},
             "conversationId": {"type": "string"},
+            "includeDoctor": {
+                "type": "boolean",
+                "description": "When false, skip the slow live desktop probe for faster queue updates.",
+            },
             "cwd": _CWD_PROP,
         },
         "required": ["action"],
@@ -579,8 +697,16 @@ def _tool_error(message: str) -> Dict[str, Any]:
     return _tool_result(f"Error: {message}", {"ok": False, "error": message}, is_error=True)
 
 
+def _validate_include_doctor(args: Dict[str, Any]) -> bool:
+    raw = args.get("includeDoctor", True)
+    if not isinstance(raw, bool):
+        raise ValueError("includeDoctor must be a boolean")
+    return raw
+
+
 def _handle_save_settings(args: Dict[str, Any]) -> Dict[str, Any]:
     workspace_dir = _workspace_from_args(args)
+    include_doctor = _validate_include_doctor(args)
     updates = _validate_updates(args.get("updates", {}))
     if args.get("thresholdsByModel") is not None:
         updates["thresholdsByModel"] = _validate_model_overrides(args["thresholdsByModel"])
@@ -599,7 +725,7 @@ def _handle_save_settings(args: Dict[str, Any]) -> Dict[str, Any]:
     ac._atomic_write_json(ufile, existing, raise_on_error=True)
 
     updated_keys = list(updates.keys())
-    snapshot = build_state_snapshot(workspace_dir)
+    snapshot = build_state_snapshot(workspace_dir, include_doctor=include_doctor)
     text = (
         f"Saved Auto-Compact settings: {len(updated_keys)} updated "
         f"({', '.join(updated_keys) if updated_keys else 'none'}), "
@@ -696,6 +822,7 @@ def _handle_test_toast(args: Dict[str, Any]) -> Dict[str, Any]:
 
 def _handle_manage_queue(args: Dict[str, Any]) -> Dict[str, Any]:
     workspace_dir = _workspace_from_args(args)
+    include_doctor = _validate_include_doctor(args)
     action = args.get("action")
     qpath = ac.queue_file_path(Path.home() / ".gemini" / "antigravity")
     if action == "remove":
@@ -711,7 +838,7 @@ def _handle_manage_queue(args: Dict[str, Any]) -> Dict[str, Any]:
     else:
         raise ValueError("action must be 'remove' or 'clear'")
 
-    snapshot = build_state_snapshot(workspace_dir)
+    snapshot = build_state_snapshot(workspace_dir, include_doctor=include_doctor)
     return _tool_result(
         f"Background queue {action}: removed {removed} conversation(s).",
         {"ok": True, "removedCount": removed, "state": snapshot},

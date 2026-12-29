@@ -68,7 +68,7 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual(resp["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual(
             resp["result"]["serverInfo"],
-            {"name": "auto-compact-settings", "version": "1.5.1"},
+            {"name": "auto-compact-settings", "version": "1.6.0"},
         )
         self.assertEqual(resp["result"]["capabilities"], {"tools": {}, "resources": {}})
 
@@ -167,7 +167,7 @@ class SettingsMcpTests(unittest.TestCase):
             self.assertEqual(res["content"][0]["type"], "text")
             self.assertTrue(res["content"][0]["text"].strip())
             snap = res["structuredContent"]
-            self.assertEqual(snap["version"], "1.5.1")
+            self.assertEqual(snap["version"], "1.6.0")
             self.assertEqual(snap["effectiveConfig"]["trigger"], "55%")
             self.assertEqual(snap["defaults"]["trigger"], "55%")
             self.assertEqual(snap["defaults"]["noticeStyle"], "card")
@@ -690,7 +690,7 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual(len(lines), 4)
         responses = [json.loads(ln) for ln in lines]
         self.assertEqual([r["id"] for r in responses], [1, 2, 3, 4])
-        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.5.1")
+        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.6.0")
         self.assertEqual(
             [t["name"] for t in responses[1]["result"]["tools"]],
             ["open_settings", "get_settings", "save_settings", "reset_settings", "test_toast", "manage_queue"],
@@ -699,7 +699,7 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual(contents["mimeType"], "text/html;profile=mcp-app")
         self.assertIn("ui/initialize", contents["text"])
         snap = responses[3]["result"]["structuredContent"]
-        self.assertEqual(snap["version"], "1.5.1")
+        self.assertEqual(snap["version"], "1.6.0")
         self.assertEqual(snap["effectiveConfig"]["trigger"], "55%")
 
     def test_node_launcher_stdio_when_node_available(self) -> None:
@@ -727,7 +727,7 @@ class SettingsMcpTests(unittest.TestCase):
         responses = [json.loads(ln) for ln in lines]
         self.assertEqual(len(responses), 2)
         self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "auto-compact-settings")
-        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.5.1")
+        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.6.0")
         self.assertEqual(len(responses[1]["result"]["tools"]), 6)
 
     # ------------------------------------------------------------------
@@ -916,6 +916,230 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertTrue(bad.get("isError", False))
         self.assertEqual(self.user_cfg.read_text(encoding="utf-8"), before)
 
+    def test_save_validate_and_remove_idle_cold_read_settings(self) -> None:
+        res_off = _tool(
+            "save_settings",
+            {"updates": {"idleColdReadMinutes": "off", "idleColdReadMode": "guard", "idleColdReadThreshold": "180K"}},
+        )
+        self.assertFalse(res_off.get("isError", False))
+        snap = res_off["structuredContent"]["state"]
+        self.assertEqual(snap["effectiveConfig"]["idleColdReadMinutes"], 0)
+        self.assertEqual(snap["effectiveConfig"]["idleColdReadMode"], "guard")
+        self.assertEqual(snap["effectiveConfig"]["idleColdReadThreshold"], "180K")
+        self.assertEqual(snap["resolvedAt512k"]["idleColdReadThreshold"]["tokens"], 180_000)
+        self.assertEqual(snap["resolvedAt200k"]["idleColdReadThreshold"]["tokens"], 180_000)
+        self.assertEqual(snap["resolvedAt1M"]["idleColdReadThreshold"]["tokens"], 180_000)
+        persisted_off = json.loads(self.user_cfg.read_text(encoding="utf-8"))
+        self.assertEqual(persisted_off["idleColdReadMinutes"], 0)
+
+        res_save = _tool(
+            "save_settings",
+            {
+                "updates": {
+                    "idleColdReadMinutes": 45,
+                    "idleColdReadMode": "guard",
+                    "idleColdReadThreshold": "40%",
+                },
+                "thresholdsByModel": {
+                    "claude": {
+                        "idleColdReadMinutes": 15,
+                        "idleColdReadThreshold": "30%",
+                    }
+                },
+            },
+        )
+        self.assertFalse(res_save.get("isError", False))
+        sc = res_save["structuredContent"]
+        self.assertTrue(sc["ok"])
+        eff = sc["state"]["effectiveConfig"]
+        self.assertEqual(eff["idleColdReadMinutes"], 45)
+        self.assertEqual(eff["idleColdReadMode"], "guard")
+        self.assertEqual(eff["idleColdReadThreshold"], "40%")
+        self.assertEqual(eff["thresholdsByModel"]["claude"]["idleColdReadMinutes"], 15)
+        self.assertEqual(eff["thresholdsByModel"]["claude"]["idleColdReadThreshold"], "30%")
+        self.assertEqual(sc["state"]["resolvedAt512k"]["idleColdReadThreshold"]["tokens"], 204_800)
+        self.assertEqual(sc["state"]["resolvedAt200k"]["idleColdReadThreshold"]["tokens"], 80_000)
+        persisted = json.loads(self.user_cfg.read_text(encoding="utf-8"))
+        self.assertEqual(persisted["idleColdReadMinutes"], 45)
+        self.assertEqual(persisted["thresholdsByModel"]["claude"]["idleColdReadThreshold"], "30%")
+
+        before_bad = self.user_cfg.read_text(encoding="utf-8")
+        bad_cases = [
+            {"updates": {"idleColdReadMinutes": -1}},
+            {"updates": {"idleColdReadMinutes": 1441}},
+            {"updates": {"idleColdReadMinutes": 9999}},
+            {"updates": {"idleColdReadMinutes": 1.5}},
+            {"updates": {"idleColdReadMinutes": True}},
+            {"updates": {"idleColdReadMode": "block"}},
+            {"updates": {"idleColdReadMode": "guardian"}},
+            {"updates": {"idleColdReadThreshold": "150%"}},
+            {"updates": {"idleColdReadThreshold": "garbage"}},
+            {"updates": {"thresholdsByModel": {"claude": {"idleColdReadMinutes": -1}}}},
+            {"updates": {"thresholdsByModel": {"claude": {"idleColdReadMinutes": 2000}}}},
+            {"updates": {"thresholdsByModel": {"claude": {"idleColdReadThreshold": "nope"}}}},
+            {"updates": {"idleColdReadMode": "guard"}, "includeDoctor": "no"},
+        ]
+        for args in bad_cases:
+            with self.subTest(args=args):
+                bad = _tool("save_settings", args)
+                self.assertTrue(bad.get("isError", False), bad)
+                self.assertFalse(bad["structuredContent"]["ok"])
+                self.assertTrue(bad["structuredContent"]["error"])
+        self.assertEqual(self.user_cfg.read_text(encoding="utf-8"), before_bad)
+
+        res_remove = _tool(
+            "save_settings",
+            {"removeKeys": ["idleColdReadMinutes", "idleColdReadMode", "idleColdReadThreshold"]},
+        )
+        self.assertFalse(res_remove.get("isError", False))
+        sc_remove = res_remove["structuredContent"]
+        self.assertEqual(
+            sorted(sc_remove["removedKeys"]),
+            ["idleColdReadMinutes", "idleColdReadMode", "idleColdReadThreshold"],
+        )
+        persisted_after = json.loads(self.user_cfg.read_text(encoding="utf-8"))
+        for key in ("idleColdReadMinutes", "idleColdReadMode", "idleColdReadThreshold"):
+            self.assertNotIn(key, persisted_after)
+        eff_after = sc_remove["state"]["effectiveConfig"]
+        self.assertEqual(eff_after["idleColdReadMinutes"], ac.DEFAULT_CONFIG["idleColdReadMinutes"])
+        self.assertEqual(eff_after["idleColdReadMode"], ac.DEFAULT_CONFIG["idleColdReadMode"])
+        self.assertEqual(eff_after["idleColdReadThreshold"], ac.DEFAULT_CONFIG["idleColdReadThreshold"])
+
+    def test_snapshot_idle_cold_read_history_warnings_and_fast_save(self) -> None:
+        snap = _tool("get_settings", {})["structuredContent"]
+        self.assertEqual(snap["validIdleColdReadModes"], ["advise", "guard", "off"])
+        for resolved_key in ("resolvedAt512k", "resolvedAt200k", "resolvedAt1M"):
+            self.assertIn("idleColdReadThreshold", snap[resolved_key])
+            self.assertEqual(
+                set(snap[resolved_key]["idleColdReadThreshold"].keys()),
+                {"raw", "tokens", "label", "pct"},
+            )
+        self.assertEqual(snap["resolvedAt512k"]["idleColdReadThreshold"]["tokens"], 179_200)
+        self.assertEqual(snap["resolvedAt200k"]["idleColdReadThreshold"]["tokens"], 70_000)
+        self.assertEqual(snap["resolvedAt1M"]["idleColdReadThreshold"]["tokens"], 350_000)
+        self.assertIn("idleColdReadStatus", snap)
+        self.assertEqual(snap["idleColdReadStatus"]["mode"], "advise")
+        self.assertEqual(snap["idleColdReadStatus"]["minutes"], 0)
+        self.assertEqual(snap["idleColdReadStatus"]["threshold"], "35%")
+        self.assertIn("idleColdReadStatus", snap["doctor"])
+        self.assertIn("recentHistory", snap)
+        self.assertIn("recentHistory", snap["doctor"])
+        self.assertIn("historySummary", snap)
+        for key in ("totalEvents", "autoCompacts", "queued", "coldReadsGuarded", "handoffs"):
+            self.assertIn(key, snap["historySummary"])
+            self.assertIn(key, snap["doctor"]["historySummary"])
+        self.assertIn("healthWarnings", snap)
+        self.assertIn("healthWarnings", snap["doctor"])
+
+        previews = snap["noticePreviews"]
+        self.assertIn("idle_cold_read", previews)
+        self.assertIn("idle_cold_read", previews["en"])
+        self.assertIn("idle_cold_read", previews["zh"])
+        idle_en = previews["idle_cold_read"]["en"]
+        idle_zh = previews["idle_cold_read"]["zh"]
+        self.assertEqual(idle_en["off"], "")
+        self.assertEqual(idle_zh["off"], "")
+        self.assertIn("idle 25m", idle_en["card"])
+        self.assertIn("39%", idle_en["card"])
+        self.assertIn("0%", idle_en["card"])
+        self.assertIn("已闲置 25 分钟", idle_zh["card"])
+        self.assertIn("en", snap["idleColdReadPreviews"])
+        self.assertIn("card", snap["idleColdReadPreviews"]["en"])
+        self.assertIn("idle 25m", snap["idleColdReadPreviews"]["en"]["card"])
+
+        # Misconfiguration surfaces in healthWarnings (top-level and doctor).
+        _tool(
+            "save_settings",
+            {"updates": {"idleColdReadMinutes": 10, "idleColdReadMode": "off"}},
+        )
+        warn_snap = _tool("get_settings", {})["structuredContent"]
+        codes = {w.get("code") for w in warn_snap["healthWarnings"]}
+        self.assertIn("idle_mode_off_with_minutes", codes)
+        self.assertIn("idle_mode_off_with_minutes", {w.get("code") for w in warn_snap["doctor"]["healthWarnings"]})
+
+        # includeDoctor=False must skip the slow live desktop probe.
+        with mock.patch.object(
+            ac,
+            "probe_live_desktop",
+            side_effect=AssertionError("live desktop probe should not run"),
+        ) as probe_mock:
+            fast = _tool(
+                "save_settings",
+                {"updates": {"idleColdReadMinutes": 25}, "includeDoctor": False},
+            )
+            probe_mock.assert_not_called()
+        self.assertFalse(fast.get("isError", False))
+        fast_state = fast["structuredContent"]["state"]
+        self.assertEqual(fast_state["effectiveConfig"]["idleColdReadMinutes"], 25)
+        self.assertEqual(fast_state["userConfig"]["idleColdReadMinutes"], 25)
+        self.assertIn("trigger", fast_state["resolvedAt512k"])
+        self.assertIn("trigger", fast_state["resolvedAt200k"])
+        self.assertIn("en", fast_state["noticePreviews"])
+        self.assertIn("healthWarnings", fast_state)
+        self.assertIsInstance(fast_state["recentHistory"], list)
+        self.assertIsInstance(fast_state["historySummary"], dict)
+        self.assertEqual(fast_state["doctor"]["liveProbe"], {"skipped": True})
+
+        with mock.patch.object(
+            ac,
+            "probe_live_desktop",
+            return_value={"supported": False, "reason": "unit-test"},
+        ) as probe_mock_full:
+            full = _tool("save_settings", {"updates": {"idleColdReadMinutes": 30}})
+            probe_mock_full.assert_called()
+        self.assertFalse(full.get("isError", False))
+
+    def test_settings_ui_v160_markers_and_inline_script(self) -> None:
+        html = (ROOT / "assets" / "settings-ui.html").read_text(encoding="utf-8")
+        for marker in (
+            "200K",
+            "512K",
+            "1M",
+            "set-ruler-cap",
+            "RULER_SCALE_OPTIONS",
+            "idleColdReadMinutes",
+            "idleColdReadMode",
+            "idleColdReadThreshold",
+            "idle_cold_read",
+            "idleGuardTitle",
+            "swGuardStrip",
+            "sw-flow",
+            "healthWarnings",
+            "historySummary",
+            "recentHistory",
+            "Copy Diagnostics",
+            "copy-diagnostics",
+            "toggle-aux-pane",
+            "data-dirty-tab",
+            "tab-dirty-dot",
+            "updateDirtyTabDots",
+        ):
+            self.assertIn(marker, html, marker)
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        scripts = re.findall(
+            r"<script(?![^>]*\bsrc\s*=)[^>]*>(.*?)</script>",
+            html,
+            re.S | re.I,
+        )
+        self.assertTrue(scripts)
+        for index, source in enumerate(scripts):
+            js_path = self.tmp / f"v160-inline-{index}.js"
+            js_path.write_text(source, encoding="utf-8")
+            proc = subprocess.run(
+                [node_bin, "--check", str(js_path)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"inline script {index} failed node --check:\n{proc.stderr or proc.stdout}",
+            )
+
     def test_manifest_and_mcp_config(self) -> None:
         mcp_cfg = json.loads((ROOT / "mcp_config.json").read_text(encoding="utf-8"))
         self.assertEqual(
@@ -930,7 +1154,7 @@ class SettingsMcpTests(unittest.TestCase):
             },
         )
         plugin = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(plugin["version"], "1.5.1")
+        self.assertEqual(plugin["version"], "1.6.0")
         prompts = plugin.get("suggestedPrompts", [])
         self.assertEqual(len(prompts), 3)
         self.assertIn("visual settings", prompts[0].lower())

@@ -52,9 +52,9 @@ Google Antigravity 桌面端内置自动压缩要拖到 **`~495k–512k`（`~97%
 
 ---
 
-## 可视化设置面板（MCP App） — v1.5.1
+## 可视化设置面板（MCP App） — v1.6.0
 
-Auto-Compact v1.5.1 内置零外部依赖的 **Antigravity MCP App** 可视化设置面板，可通过以下入口打开：
+Auto-Compact v1.6.0 内置零外部依赖的 **Antigravity MCP App** 可视化设置面板，可通过以下入口打开：
 1. **左侧边栏 → 插件（Plugins）** 全页视图（`global` 入口）；
 2. **侧边面板 `+` 菜单 → 概览（Overview）→ 插件**（`aux_pane` 入口）；
 3. 插件详情页的 **Suggested Prompts** 快捷提示（**Open Auto-Compact visual settings panel**）。
@@ -87,13 +87,12 @@ Auto-Compact v1.5.1 内置零外部依赖的 **Antigravity MCP App** 可视化�
 
 ---
 
-## v1.5.1 重点升级
+## v1.6.0 重点升级
 
-- **Hook 热路径提速与安全门加固**：
-  - 引入重模块延迟导入与按需打开 `conversation_summaries.db`，消除非必要写盘并确保 `--doctor` 严格只读；
-  - 去除 Gate 3 跨标签 16 字前缀误匹配，保护 Windows 多格式剪贴板（图片/文件/表格）并加入 `OpenClipboard` 恢复重试与 UTF-16-LE 输入，macOS 改为输入法安全的剪贴板粘贴，修复后台队列 watcher 退出竞态并补齐文件锁、低上下文 `handoff` 防误拦以及 200K 模型 `callsSinceCompact` 准确计数。
-- **MCP 设置面板与服务端打磨**：
-  - 消除打开面板时的重复探测（`250ms` `tool-result` 宽限计时），修复暗色对比度与宿主主题变量同步，补齐标尺图钉防重叠与 `Handoff Limit` 预览，支持继承模型规则删除持久化（`null` tombstone）、保存时自动清理 legacy 旧键以及 CI 内联 JS 语法校验。
+- **长时闲置 / KV 缓存 TTL 冷读守卫（`idleColdReadMinutes` / `idleColdReadMode` / `idleColdReadThreshold`）**：默认关闭（`0` 分钟，零侵入），开启后在离开高上下文会话超过设定分钟数返回时提前提醒或单次软拦截，支持按模型覆盖（例如给 Claude 设为 `5` 分钟）、`/compact` 永久豁免以及与 Compact Guard 的 `.agy_idle_cold_*.claim` 原子互斥协同。
+- **轻量化事件历史统计 & `--doctor` 健康告警**：内置严格脱敏的 20 条本地事件环形记录（`.auto_compact_history.json`）与收益统计条（自动压缩/冷读保护/交接次数），并在 `--doctor` 与诊断页展示 5 项可操作配置健康告警（`healthWarnings`）。
+- **可视化设置面板 v1.6.0 交互升级**：上下文标尺支持 `200K | 512K | 1M` 多窗口实时切换、切号守卫 3 档流程可视化条、4 档草稿实时联动预览（含 `idle_cold_read`）、标签页未保存点提示、最近会话 `Warm`/`Cold` 缓存健康与 `Queued` 排队徽章、一键复制脱敏诊断报告、一键在侧边栏打开配置文件，以及快速保存选项。
+- **延续 v1.5.1 基建**：Hook 懒加载提速、严格只读 `--doctor`、Windows/macOS 五重安全门加固、队列所有权文件锁、WCAG AA 对比度与自定义主题同步、CI 内联 JS 语法校验。
 - **持久化多会话后台队列（`backgroundQueue: true`，`backgroundWaitSeconds: 1800`）**：彻底解决多标签页并行开发时超过 180 秒失焦窗口导致漏压缩的问题。单实例共享 Watcher（带心跳续期原子锁）统一守护全部排队会话（支持 `0..86400s` 及按模型覆盖）：切到 B 标签页时先压缩 B、同时保留 A 排队；稍后切回 A 时再无缝压缩 A；队列清空后守护进程自动退出。手动 `/compact` 或发送新消息会立刻清理该会话的排队记录。将 `backgroundQueue` 设为 `false` 可随时回退 v1.2 单任务模式。
 - **4 种可定制提醒卡片样式（`noticeStyle`: `card` | `compact` | `detailed` | `off`）**：
   - `card` *（默认）*：两行式原生 GitHub Alert 卡片（`> [!NOTE]` / `> [!IMPORTANT]`）+ 10 格进度条（`▰▰▰▰▰▰▱▱▱▱`），在 Antigravity 聊天窗口自带彩色左边框与徽章。
@@ -225,6 +224,11 @@ python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --reset
   "noticeStyle": "card",
   "desktopToast": false,
   "deduplicateWithCompactGuard": true,
+  "accountSwitchGuard": "guard",
+  "accountSwitchThreshold": "40%",
+  "idleColdReadMinutes": 0,
+  "idleColdReadMode": "advise",
+  "idleColdReadThreshold": "35%",
   "dryRun": false,
   "language": "auto",
   "thresholdsByModel": {}
