@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Auto-Compact v1.7.0 visual settings panel MCP App server (stdlib only).
+"""Auto-Compact v1.7.1 visual settings panel MCP App server (stdlib only).
 
 Implements:
 - MCP 2025-03-26 stdio JSON-RPC (newline-delimited UTF-8)
@@ -27,7 +27,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import auto_compact as ac  # noqa: E402
 
 SERVER_NAME = "auto-compact-settings"
-VERSION = "1.7.0"
+VERSION = "1.7.1"
 PROTOCOL_VERSION = "2025-03-26"
 _SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26")
 UI_PROTOCOL_VERSION = "2026-01-26"

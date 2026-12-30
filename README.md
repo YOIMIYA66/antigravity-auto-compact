@@ -92,6 +92,7 @@ Live `cacheHitPct` and switch telemetry (`guard_blocked`, `advised`, `deduped_by
 
 ## What's New in v1.7.0
 
+- **v1.7.1 Patch**: Hidden tab panels in the sidebar Settings MCP App UI no longer intercept clicks (`pointer-events: none` on inactive panels), and Antigravity Plugins page README badges are compacted into a single-line metadata bar.
 - **Opt-In Auto-Handoff & Fresh Conversation (`autoHandoffMode`: `"off"` default / `"ask"` / `"auto"`)**:
   - **Default `"off"` (Zero Token Injection preserved)**: out of the box, Auto-Compact still injects `0` model tokens and shows a read-only handoff advisory card when `maxAutoCompactions` is reached.
   - **Empirically calibrated inflection (`4` compactions)**: post-compaction baselines stay lean through compactions `#1–#4`, then inflate at `#5+` alongside multi-hop summary drift. When enabled, once compactions reach the inflection point and context hits `trigger` on a clean turn end (`NO_TOOL_CALL`, `fullyIdle`, `continuationActive == false`, non-subagent, non-`dryRun`), the `Stop` hook fires a **single-shot** official `{"decision": "continue", "reason": "..."}` (persisted atomically before returning, failing closed to `allow` on state/budget write errors so it can never loop):

@@ -91,6 +91,7 @@ Auto-Compact v1.7.0 内置零外部依赖的 **Antigravity MCP App** 可视化�
 
 ## v1.7.0 自动交接与新开会话（可选开启）
 
+- **v1.7.1 修复**：侧边栏设置 MCP App 界面中已隐藏的标签面板不再拦截点击（非活动面板 `pointer-events: none`），并压缩 Antigravity 插件页 README 徽章为单行元数据条。
 - **可选自动交接（`autoHandoffMode`：默认 `"off"` / `"ask"` / `"auto"`）**：
   - **默认 `"off"`（保持零模型 Token 注入）**：开箱即用，达到 `maxAutoCompactions` 时仍只展示只读交接建议卡片，每轮注入 `0` Token。
   - **实测拐点（`4` 次压缩）**：压缩 `#1–#4` 后摘要底座保持精简，`#5+` 开始膨胀并伴随多跳摘要漂移。开启后在达到拐点且上下文再次触达 `trigger` 的干净回合末尾（`NO_TOOL_CALL`、`fullyIdle`、`continuationActive == false`、非子代理、非 `dryRun`），`Stop` Hook 触发**一次性**官方 `{"decision": "continue", "reason": "..."}`（返回前原子持久化；状态/预算写入失败时 fail-closed 回退为 `allow`，绝不死循环）：
