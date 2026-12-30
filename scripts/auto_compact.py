@@ -146,7 +146,7 @@ COMPACTION_STEP_TYPE = 23
 _CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
 _THRESH_RE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*(%|k|m)?\s*$", re.IGNORECASE)
 _SAFE_LOCK_PREFIX_RE = re.compile(r"[^A-Za-z0-9_-]")
-_COMPACT_CMD_RE = re.compile(r"^\s*/compact(?:\s|$)", re.IGNORECASE)
+_COMPACT_CMD_RE = re.compile(r"^\s*/(?:compact|handoff)(?:\s|$)", re.IGNORECASE)
 
 _TRUNC_ANTIGRAVITY_SUFFIX_RE = re.compile(
     r"\s+[-—|]\s+antig(?:r(?:a(?:v(?:i(?:t(?:y)?)?)?)?)?)?(?:\s*(?:\.{2,3}|…))?\s*$"
@@ -1801,7 +1801,11 @@ def load_state(path: Path) -> Dict[str, Any]:
 
 
 def save_state(path: Path, state: Dict[str, Any], *, raise_on_error: bool = False) -> None:
-    if path.name == "auto_compact_state.json" and isinstance(state, dict) and len(state) > 500:
+    if (
+        path.name in ("auto_compact_state.json", ".auto_compact_state.json")
+        and isinstance(state, dict)
+        and len(state) > 500
+    ):
         state = _prune_state_dict(state, 500)
     _atomic_write_json(path, state, raise_on_error=raise_on_error)
 
@@ -1852,6 +1856,23 @@ def remove_from_queue(queue_path: Path, cid: str) -> bool:
         return True
 
 
+def update_queue_job_soft_reason(queue_path: Path, cid: str, reason: str) -> bool:
+    if not cid or not reason:
+        return False
+    with _locked_file(queue_path):
+        status, q = _read_json_dict_with_status(queue_path)
+        if status != "ok" or not isinstance(q, dict):
+            return False
+        job = q.get(cid)
+        if not isinstance(job, dict):
+            return False
+        if job.get("lastSoftReason") == reason:
+            return False
+        job["lastSoftReason"] = reason
+        save_queue(queue_path, q)
+        return True
+
+
 def clear_queue(queue_path: Path) -> int:
     with _locked_file(queue_path):
         status, q = _read_json_dict_with_status(queue_path)
@@ -1860,6 +1881,107 @@ def clear_queue(queue_path: Path) -> int:
         removed = len(q) if status == "ok" and isinstance(q, dict) else 0
         _atomic_write_json(queue_path, {}, raise_on_error=True)
         return removed
+
+
+_HANDOFF_LATCH_RESET_KEYS = (
+    "autoHandoffTriggered",
+    "autoHandoffTriggeredAt",
+    "autoHandoffModeUsed",
+    "handoffLimitReached",
+    "bgStallSince",
+)
+
+
+def _handoff_state_files(app_data_dir: Path) -> List[Path]:
+    app_dir = Path(app_data_dir)
+    candidates: List[Path] = []
+    brain_dir = app_dir / "brain"
+    if brain_dir.is_dir():
+        try:
+            candidates.extend(sorted(brain_dir.glob("*/scratch/.auto_compact_state.json")))
+        except OSError:
+            pass
+    for fallback in (
+        app_dir / ".auto_compact_state.json",
+        app_dir / "auto_compact_state.json",
+    ):
+        if fallback.is_file():
+            candidates.append(fallback)
+    unique: List[Path] = []
+    seen: set = set()
+    for path in candidates:
+        key = str(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(path)
+    return unique
+
+
+def reset_handoff_latch(
+    app_data_dir: Path,
+    conversation_id_or_prefix: str,
+) -> Dict[str, Any]:
+    query = str(conversation_id_or_prefix or "").strip()
+    if not query:
+        return {"status": "not_found", "matched": [], "reason": "invalid_argument"}
+    app_dir = Path(app_data_dir)
+    matched: List[str] = []
+    state_files: List[str] = []
+    removed_claims: List[str] = []
+    for st_path in _handoff_state_files(app_dir):
+        with _locked_file(st_path):
+            all_state = load_state(st_path)
+            if not isinstance(all_state, dict) or not all_state:
+                continue
+            changed = False
+            for cid in list(all_state.keys()):
+                if not isinstance(cid, str):
+                    continue
+                if not (cid == query or cid.startswith(query)):
+                    continue
+                conv = all_state.get(cid)
+                if not isinstance(conv, dict):
+                    continue
+                cleared_any = False
+                for key in _HANDOFF_LATCH_RESET_KEYS:
+                    if key in conv:
+                        conv.pop(key, None)
+                        cleared_any = True
+                if cleared_any:
+                    changed = True
+                if cid not in matched:
+                    matched.append(cid)
+                if str(st_path) not in state_files:
+                    state_files.append(str(st_path))
+                claim_prefix = _account_switch_claim_prefix(cid)
+                claim_dirs = [st_path.parent, app_dir / ".agy_claims", app_dir]
+                seen_dirs: set = set()
+                for cdir in claim_dirs:
+                    cdir_key = str(cdir)
+                    if cdir_key in seen_dirs:
+                        continue
+                    seen_dirs.add(cdir_key)
+                    try:
+                        for claim in cdir.glob(f".agy_handoff_{claim_prefix}_*.claim"):
+                            try:
+                                claim.unlink(missing_ok=True)
+                                removed_claims.append(str(claim))
+                            except OSError:
+                                pass
+                    except OSError:
+                        pass
+            if changed:
+                save_state(st_path, all_state)
+    if not matched:
+        return {"status": "not_found", "matched": [], "query": query}
+    return {
+        "status": "reset",
+        "matched": matched,
+        "stateFiles": state_files,
+        "removedClaims": removed_claims,
+        "clearedKeys": list(_HANDOFF_LATCH_RESET_KEYS),
+    }
 
 
 def handoff_budget_file_path(app_data_dir: Path) -> Path:
@@ -3992,9 +4114,7 @@ def evaluate_stop_hook(
                 if desktop_supported and fg_ok and title_ok:
                     if bg_stall_since != 0.0 or "bgStallSince" in conv_state:
                         _set("bgStallSince", 0.0)
-                elif desktop_supported and fg_ok and not title_ok:
-                    headless_should_fire = True
-                elif desktop_supported and not fg_ok:
+                elif desktop_supported and (not fg_ok or not title_ok):
                     if (
                         headless_stall_sec == 0
                         or idle_sec >= float(headless_stall_sec)
@@ -4058,19 +4178,19 @@ def evaluate_stop_hook(
                     _set("lastOutcomeAt", now_ts)
                     _set("autoHandoffBudgetBlockReason", block_reason)
                     _set("lastPct", round(pct, 1))
+                    _set(
+                        "pendingSkipNotice",
+                        {
+                            "skipReason": block_reason,
+                            "totalInput": total_input,
+                            "ctxCap": ctx_cap,
+                            "pct": round(pct, 1),
+                            "compactionCount": compactions,
+                            "recordedAt": now_ts,
+                        },
+                    )
                     if trigger_kind == "compaction_limit":
                         _set("handoffLimitReached", True)
-                        _set(
-                            "pendingSkipNotice",
-                            {
-                                "skipReason": block_reason,
-                                "totalInput": total_input,
-                                "ctxCap": ctx_cap,
-                                "pct": round(pct, 1),
-                                "compactionCount": compactions,
-                                "recordedAt": now_ts,
-                            },
-                        )
                         _flush()
                         if bool(eff_cfg.get("desktopToast", False)):
                             block_info = {
@@ -4092,6 +4212,7 @@ def evaluate_stop_hook(
                                 now=now_ts,
                             )
                         return allow
+                    _flush()
                 else:
                     budget_allowed = True
                     model_slug = resolve_conversation_model_slug(
@@ -4421,6 +4542,7 @@ _SIBLING_REAL_ACTIONS = frozenset({
     "idle_blocked",
     "idle_advised",
     "manual_compact",
+    "suppressed_by_switch",
 })
 
 
@@ -4861,7 +4983,7 @@ def evaluate_pre_hook(
                     lct = float(last_llm_call_ts)
                     conv_state["idleColdReadHandledLastCallTs"] = lct
                     conv_state["idleColdReadLastTier"] = tier
-                    conv_state["idleColdReadLastAction"] = action_name
+                    conv_state["idleColdReadLastAction"] = "suppressed_by_switch"
                     conv_state["idleColdReadLastMinutes"] = round(
                         max(0.0, now_ts - lct) / 60.0, 1
                     )
@@ -5446,37 +5568,46 @@ def probe_live_desktop() -> Dict[str, Any]:
         try:
             import subprocess
 
-            p1 = subprocess.run(
-                [
-                    "osascript",
-                    "-e",
-                    'tell application "System Events" to get name of first application process whose frontmost is true',
-                ],
+            probe_script = (
+                'tell application "System Events"\n'
+                'set frontApp to first application process whose frontmost is true\n'
+                'set appName to name of frontApp\n'
+                'if appName contains "Antigravity" or appName contains "antigravity" then\n'
+                '  try\n'
+                '    return appName & linefeed & (name of front window of frontApp)\n'
+                '  on error\n'
+                '    return appName\n'
+                '  end try\n'
+                'end if\n'
+                'return appName\n'
+                'end tell'
+            )
+            proc = subprocess.run(
+                ["osascript", "-e", probe_script],
                 capture_output=True,
                 text=True,
-                timeout=3,
+                timeout=4,
                 check=False,
             )
-            app_name = p1.stdout.strip() if p1.returncode == 0 else ""
-            p2 = subprocess.run(
-                [
-                    "osascript",
-                    "-e",
-                    'tell application "System Events" to tell (first application process whose frontmost is true) to get name of front window',
-                ],
-                capture_output=True,
-                text=True,
-                timeout=3,
-                check=False,
-            )
-            win_title = p2.stdout.strip() if p2.returncode == 0 else ""
+            out = proc.stdout.strip() if proc.returncode == 0 else ""
+            normalized = out.replace("\r\n", "\n").replace("\r", "\n")
+            if "\n" in normalized:
+                app_part, win_part = normalized.split("\n", 1)
+            elif "\t" in normalized:
+                app_part, win_part = normalized.split("\t", 1)
+            elif "|||" in normalized:
+                app_part, win_part = normalized.split("|||", 1)
+            else:
+                app_part, win_part = normalized, ""
+            app_name = app_part.strip()
+            win_title = win_part.strip()
             probe: Dict[str, Any] = {
                 "supported": True,
                 "processName": app_name,
                 "windowTitle": win_title,
                 "isAntigravityForeground": "antigravity" in app_name.lower(),
             }
-            if p1.returncode != 0:
+            if proc.returncode != 0:
                 probe["accessibilityHint"] = "Grant Accessibility permission to Antigravity/Terminal in System Settings."
             return probe
         except Exception as exc:
@@ -6305,9 +6436,37 @@ def _extract_cwd_arg(argv: List[str]) -> Optional[Path]:
     return None
 
 
-def run_cli_config(argv: List[str], user_cfg_file: Optional[Path] = None) -> int:
+def run_cli_config(
+    argv: List[str],
+    user_cfg_file: Optional[Path] = None,
+    app_data_dir: Optional[Path] = None,
+) -> int:
     ufile = user_cfg_file if user_cfg_file is not None else user_config_path()
     ws_dir = _extract_cwd_arg(argv)
+
+    reset_handoff_target: Optional[str] = None
+    for i, arg in enumerate(argv):
+        if arg == "--reset-handoff":
+            if i + 1 < len(argv) and not argv[i + 1].startswith("--"):
+                reset_handoff_target = argv[i + 1].strip()
+            else:
+                reset_handoff_target = ""
+            break
+        if arg.startswith("--reset-handoff="):
+            reset_handoff_target = arg.split("=", 1)[1].strip()
+            break
+    if reset_handoff_target is not None:
+        if not reset_handoff_target:
+            _write_cli_json(
+                {"status": "not_found", "matched": [], "reason": "invalid_argument"}
+            )
+            return 1
+        resolved_app_dir = (
+            app_data_dir if app_data_dir is not None else resolve_app_data_dir({})
+        )
+        result = reset_handoff_latch(resolved_app_dir, reset_handoff_target)
+        _write_cli_json(result)
+        return 0 if result.get("status") == "reset" else 1
 
     if "--doctor" in argv:
         report = run_doctor(workspace_dir=ws_dir, user_cfg_file=ufile)
@@ -6425,7 +6584,11 @@ def run_cli_config(argv: List[str], user_cfg_file: Optional[Path] = None) -> int
 
 
 def main() -> int:
-    if len(sys.argv) > 1 and any(a in ("--show", "--set", "--reset", "--doctor") for a in sys.argv[1:]):
+    if len(sys.argv) > 1 and any(
+        a in ("--show", "--set", "--reset", "--doctor", "--reset-handoff")
+        or a.startswith("--reset-handoff=")
+        for a in sys.argv[1:]
+    ):
         return run_cli_config(sys.argv[1:])
     mode = sys.argv[1].strip().lower() if len(sys.argv) > 1 else "stop"
     try:

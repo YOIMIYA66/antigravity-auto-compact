@@ -250,6 +250,7 @@ if sys.platform == "win32":
     VK_A = 0x41
     VK_C = 0x43
     VK_I = 0x49
+    SW_RESTORE = 9
 
     ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
 
@@ -327,6 +328,8 @@ if sys.platform == "win32":
     user32.IsWindow.restype = wintypes.BOOL
     user32.SetForegroundWindow.argtypes = [wintypes.HWND]
     user32.SetForegroundWindow.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
     user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
     user32.AttachThreadInput.restype = wintypes.BOOL
     user32.BringWindowToTop.argtypes = [wintypes.HWND]
@@ -659,8 +662,8 @@ if sys.platform == "win32":
         _win_send_vk(VK_RETURN, True)
         return True, "triggered"
 
-    def _win_enum_antigravity_windows() -> List[Tuple[int, str]]:
-        """Enumerate visible, non-minimized windows belonging to Antigravity."""
+    def _win_enum_antigravity_windows(include_minimized: bool = False) -> List[Tuple[int, str]]:
+        """Enumerate visible Antigravity windows (optionally including minimized ones)."""
         results: List[Tuple[int, str]] = []
         try:
             @WNDENUMPROC
@@ -668,9 +671,11 @@ if sys.platform == "win32":
                 try:
                     if not hwnd:
                         return True
+                    if not user32.IsWindow(hwnd):
+                        return True
                     if not user32.IsWindowVisible(hwnd):
                         return True
-                    if user32.IsIconic(hwnd):
+                    if not include_minimized and user32.IsIconic(hwnd):
                         return True
                     if _is_antigravity_proc(_win_process_name_for_hwnd(int(hwnd))):
                         results.append((int(hwnd), _win_window_title(int(hwnd))))
@@ -683,8 +688,10 @@ if sys.platform == "win32":
             pass
         return results
 
-    def _win_find_matching_antigravity_window(expected_title: str) -> int:
-        for hwnd, title in _win_enum_antigravity_windows():
+    def _win_find_matching_antigravity_window(
+        expected_title: str, include_minimized: bool = False
+    ) -> int:
+        for hwnd, title in _win_enum_antigravity_windows(include_minimized=include_minimized):
             if titles_match(title, expected_title):
                 return int(hwnd)
         return 0
@@ -772,13 +779,18 @@ if sys.platform == "win32":
         prev_proc_low = (prev_proc or "").strip().lower()
         if prev_proc_low in ("lockapp.exe", "logonui.exe") or prev_proc_low.endswith(".scr"):
             return False, "not_foreground"
-        agy_hwnd = _win_find_matching_antigravity_window(str(job.get("expectedTitle", "")))
+        agy_hwnd = _win_find_matching_antigravity_window(
+            str(job.get("expectedTitle", "")), include_minimized=True
+        )
         if not agy_hwnd:
             return False, "different_tab"
+        sleep_fn = sleeper if sleeper is not None else time.sleep
+        if user32.IsIconic(agy_hwnd):
+            user32.ShowWindow(agy_hwnd, SW_RESTORE)
+            sleep_fn(0.15)
         if not _win_focus_window(agy_hwnd):
             return False, "not_foreground"
         runner = gate_runner if gate_runner is not None else execute_windows_gates
-        sleep_fn = sleeper if sleeper is not None else time.sleep
         try:
             sleep_fn(0.15)
             return runner(job)
@@ -1075,38 +1087,6 @@ def _probe_idle_seconds() -> Optional[float]:
     return None
 
 
-def _maybe_send_trigger_toast(
-    job: Dict[str, Any],
-    toast_sender: Optional[Callable[[str, str], bool]] = None,
-) -> None:
-    cfg = job.get("cfg") if isinstance(job.get("cfg"), dict) else {}
-    if not cfg.get("desktopToast", False) or "triggered" not in ac.CRITICAL_TOAST_TYPES:
-        return
-    lang = ac.detect_language(
-        str(cfg.get("language", "auto")),
-        str(job.get("expectedTitle", "")),
-    )
-    info = {
-        "totalInput": job.get("totalInput", 0),
-        "ctxCap": job.get("ctxCap", ac.DEFAULT_CTX_CAP),
-        "pct": job.get("pct", 0.0),
-        "compactionCount": job.get("expectedCompactions", 0),
-        "expectedTitle": job.get("expectedTitle", ""),
-    }
-    title, body = ac._build_toast_message("triggered", info, lang)
-    app_dir_str = job.get("appDataDir")
-    app_dir = Path(app_dir_str) if app_dir_str else None
-    ac.send_toast_with_dedup(
-        app_dir,
-        title,
-        body,
-        conversation_id=str(job.get("conversationId") or ""),
-        handoff=False,
-        dry_run=bool(cfg.get("dryRun", False)),
-        toast_sender=toast_sender if toast_sender is not None else ac.send_desktop_toast,
-    )
-
-
 def _db_matches_expected(app_dir: Path, cid: str, job: Dict[str, Any]) -> bool:
     metrics = ac.read_conversation_metrics(
         app_dir,
@@ -1224,7 +1204,6 @@ def run_job(
 
             ok, reason = _run_gate_safely(runner, job)
             if ok:
-                _maybe_send_trigger_toast(job, toast_sender=toast_sender)
                 return ok, reason
             if reason not in SOFT_GATE_REASONS:
                 return ok, reason
@@ -1284,6 +1263,16 @@ def run_queue_watcher(
         last_db_check.pop(cid, None)
         draft_hits.pop(cid, None)
         draft_backoff_until.pop(cid, None)
+
+    def _set_reason(cid: str, reason: str) -> None:
+        prev_reason = last_reasons.get(cid)
+        if prev_reason == reason:
+            return
+        last_reasons[cid] = reason
+        try:
+            ac.update_queue_job_soft_reason(queue_path, cid, reason)
+        except Exception:
+            pass
 
     while True:
         if lock_enabled:
@@ -1351,9 +1340,9 @@ def run_queue_watcher(
                     )
                     if not (fg_ok and title_ok):
                         if require_fg and not fg_ok:
-                            last_reasons[cid] = "not_foreground"
+                            _set_reason(cid, "not_foreground")
                         elif require_title and not title_ok:
-                            last_reasons[cid] = "different_tab"
+                            _set_reason(cid, "different_tab")
                         prev_check = last_db_check.get(cid)
                         if prev_check is None or (now_mono - prev_check) >= db_recheck_interval:
                             last_db_check[cid] = now_mono
@@ -1389,7 +1378,7 @@ def run_queue_watcher(
                     )
 
                     if fg_missing and not afk_try:
-                        last_reasons[cid] = "not_foreground"
+                        _set_reason(cid, "not_foreground")
                         continue
 
                     if (
@@ -1397,7 +1386,7 @@ def run_queue_watcher(
                         and require_title
                         and not titles_match(win_title, str(job.get("expectedTitle", "")))
                     ):
-                        last_reasons[cid] = "different_tab"
+                        _set_reason(cid, "different_tab")
                         continue
 
                     # Honor per-job settleDelaySeconds before firing gates
@@ -1410,7 +1399,7 @@ def run_queue_watcher(
 
                     # Skip repeated strict draft probes during document backoff
                     if float(clock()) < draft_backoff_until.get(cid, 0.0):
-                        last_reasons[cid] = "draft_present"
+                        _set_reason(cid, "draft_present")
                         continue
 
                     # Always re-verify live DB right before triggering
@@ -1439,7 +1428,6 @@ def run_queue_watcher(
                         record_outcome(job, True, "triggered")
                         outcomes[cid] = "triggered"
                         active_jobs.pop(cid, None)
-                        _maybe_send_trigger_toast(job, toast_sender=toast_sender)
                         triggered_or_removed = True
                         # Only trigger one conversation per tick; remaining queued tabs continue next tick
                         break
@@ -1458,9 +1446,9 @@ def run_queue_watcher(
                         draft_hits[cid] = hits
                         backoff = min(120.0, 30.0 * (2 ** (hits - 1)))
                         draft_backoff_until[cid] = float(clock()) + backoff
-                        last_reasons[cid] = "draft_present"
+                        _set_reason(cid, "draft_present")
                     else:
-                        last_reasons[cid] = reason
+                        _set_reason(cid, reason)
 
                 if triggered_or_removed and not active_jobs:
                     # Re-check queue immediately without unnecessary extra sleep

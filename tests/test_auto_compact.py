@@ -3518,7 +3518,9 @@ class AutoCompactTests(unittest.TestCase):
             st_w = ac.load_state(st_w_path)["cid-idle-swprio"]
             # P0-7: account-switch guard handoff marks idle handled to avoid a duplicate idle block
             self.assertEqual(st_w.get("idleColdReadHandledLastCallTs"), float(sw_ts - 700))
-            self.assertEqual(st_w.get("idleColdReadLastAction"), "guard_blocked")
+            self.assertEqual(st_w.get("idleColdReadLastAction"), "suppressed_by_switch")
+            self.assertEqual(st_w.get("idleColdReadLastTier"), "high")
+            self.assertIsNotNone(st_w.get("idleColdReadLastMinutes"))
             self.assertTrue(ac._idle_cold_claim_path(st_w_path, "cid-idle-swprio", int(sw_ts - 700)).exists())
 
             # State save failure fails open (never terminate)
@@ -4432,7 +4434,9 @@ class Wave1WorkerAndGuardTests(unittest.TestCase):
             self.assertEqual(second, {})
             st2 = ac.load_state(st_path)[cid]
             self.assertEqual(st2["accountSwitchLastAction"], "guard_blocked")
-            self.assertEqual(st2["idleColdReadLastAction"], "guard_blocked")
+            self.assertEqual(st2["idleColdReadLastAction"], "suppressed_by_switch")
+            self.assertEqual(st2["idleColdReadLastTier"], st["accountSwitchLastTier"])
+            self.assertEqual(st2["idleColdReadLastMinutes"], st["idleColdReadLastMinutes"])
             self.assertEqual(len(ac.load_history(app_dir)), 1)
 
     def test_idle_guard_honors_skip_subagents_per_model_compact_and_word_boundary(self) -> None:
@@ -6608,9 +6612,9 @@ class V170AutoHandoffAndAfkTests(unittest.TestCase):
                 launcher=launched.append,
                 desktop_probe=lambda: {
                     "supported": True,
-                    "isAntigravityForeground": True,
-                    "windowTitle": "Other Tab - Antigravity",
-                    "idleSeconds": 0.0,
+                    "isAntigravityForeground": False,
+                    "windowTitle": "Chrome",
+                    "idleSeconds": 300.0,
                 },
                 toast_sender=lambda t, b: toasts_hl.append((t, b)) or True,
             )
@@ -6622,6 +6626,8 @@ class V170AutoHandoffAndAfkTests(unittest.TestCase):
             self.assertFalse(st_hl.get("autoHandoffTriggered", False))
             self.assertEqual(st_hl.get("autoHandoffBudgetBlockReason"), "min_interval")
             self.assertFalse(st_hl.get("handoffLimitReached", False))
+            self.assertIsInstance(st_hl.get("pendingSkipNotice"), dict)
+            self.assertEqual(st_hl.get("pendingSkipNotice", {}).get("skipReason"), "min_interval")
             self.assertEqual(toasts_hl, [])
 
     def test_headless_handoff_cases_and_warnings(self) -> None:
@@ -6673,7 +6679,8 @@ class V170AutoHandoffAndAfkTests(unittest.TestCase):
             self.assertIn("cid-hl-a", ac.load_queue(ac.queue_file_path(app_a)))
             self.assertTrue(any(j.get("conversationId") == "cid-hl-a" for j in launched_a))
 
-            # Case B (Spec-B1): foreground on a different tab triggers immediately on Turn 1 child
+            # Case B: brief different-tab switch must NOT fire headless immediately; it latches
+            # bgStallSince and fires only after headlessHandoffStallSeconds elapses.
             app_b, art_b = create_mock_env(
                 tmp / "case-b",
                 "cid-hl-b",
@@ -6684,22 +6691,35 @@ class V170AutoHandoffAndAfkTests(unittest.TestCase):
                 model_name="Gemini Neon (High)",
             )
             st_b_path = art_b / "scratch" / ".auto_compact_state.json"
+            probe_b = lambda: {
+                "supported": True,
+                "isAntigravityForeground": True,
+                "windowTitle": "Parent Conversation - Antigravity",
+                "idleSeconds": 0.0,
+            }
             res_b = ac.evaluate_stop_hook(
                 _stop_payload("cid-hl-b", art_b, "[handoff-depth:1] continue from parent"),
                 cfg=cfg_hl,
                 app_data_dir=app_b,
                 now=1000.0,
                 launcher=lambda _j: None,
-                desktop_probe=lambda: {
-                    "supported": True,
-                    "isAntigravityForeground": True,
-                    "windowTitle": "Parent Conversation - Antigravity",
-                    "idleSeconds": 0.0,
-                },
+                desktop_probe=probe_b,
             )
-            self.assertEqual(res_b.get("decision"), "continue")
-            self.assertIn("Headless Background Handoff Triggered", res_b.get("reason", ""))
-            self.assertIn("handoff-depth-2", res_b.get("reason", ""))
+            self.assertEqual(res_b, {"decision": "allow"})
+            st_b_latched = ac.load_state(st_b_path)["cid-hl-b"]
+            self.assertEqual(st_b_latched.get("bgStallSince"), 1000.0)
+            self.assertFalse(st_b_latched.get("autoHandoffTriggered", False))
+            res_b2 = ac.evaluate_stop_hook(
+                _stop_payload("cid-hl-b", art_b, "[handoff-depth:1] continue from parent"),
+                cfg=cfg_hl,
+                app_data_dir=app_b,
+                now=1300.1,
+                launcher=lambda _j: None,
+                desktop_probe=probe_b,
+            )
+            self.assertEqual(res_b2.get("decision"), "continue")
+            self.assertIn("Headless Background Handoff Triggered", res_b2.get("reason", ""))
+            self.assertIn("handoff-depth-2", res_b2.get("reason", ""))
             st_b = ac.load_state(st_b_path)["cid-hl-b"]
             self.assertTrue(st_b.get("autoHandoffTriggered"))
             self.assertEqual(st_b.get("autoHandoffTriggerKind"), "headless_fallback")
@@ -7229,7 +7249,7 @@ class V170AutoHandoffAndAfkTests(unittest.TestCase):
                 tw._win_try_afk_auto_focus(dict(base_job, afkIdleSeconds=5)),
                 (False, "different_tab"),
             )
-            find_w.assert_called_once_with("AFK Target Tab")
+            find_w.assert_called_once_with("AFK Target Tab", include_minimized=True)
 
         # Modifier held skips
         with mock.patch.object(tw, "_win_idle_seconds", return_value=60.0), mock.patch.object(
@@ -7287,6 +7307,7 @@ class V170AutoHandoffAndAfkTests(unittest.TestCase):
                     tw, "_win_focus_window", return_value=True
                 ) as focus_w, mock.patch.object(tw, "user32") as fake_user32:
                     fake_user32.IsWindow.return_value = True
+                    fake_user32.IsIconic.return_value = False
                     ok, reason = tw._win_try_afk_auto_focus(
                         base_job, gate_runner=fake_gate, sleeper=sleeps.append
                     )
@@ -7310,6 +7331,7 @@ class V170AutoHandoffAndAfkTests(unittest.TestCase):
             tw, "_win_focus_window", return_value=True
         ), mock.patch.object(tw, "user32") as fake_user32:
             fake_user32.IsWindow.return_value = False
+            fake_user32.IsIconic.return_value = False
             ok, reason = tw._win_try_afk_auto_focus(
                 base_job, gate_runner=lambda j: (True, "triggered"), sleeper=lambda _d: None
             )
@@ -7447,6 +7469,7 @@ class V170AutoHandoffAndAfkTests(unittest.TestCase):
                 tw, "_win_focus_window", return_value=True
             ) as focus_win, mock.patch.object(tw, "user32") as fake_user32:
                 fake_user32.IsWindow.return_value = True
+                fake_user32.IsIconic.return_value = False
                 outcomes_on = tw.run_queue_watcher(
                     qpath_on,
                     ac.bg_watcher_lock_path(qpath_on),
@@ -7483,6 +7506,737 @@ class V170AutoHandoffAndAfkTests(unittest.TestCase):
                 )
             self.assertEqual((ok, reason), (False, "unsupported_os"))
             direct_fn.assert_not_called()
+
+class Wave1BackendReliabilityTests(unittest.TestCase):
+    """Regressions for Wave 1 AFK minimized restore, stall gating, latch reset, and telemetry."""
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only AFK auto-focus")
+    def test_afk_minimized_window_restores_with_sw_restore_before_focus(self) -> None:
+        self.assertEqual(tw.SW_RESTORE, 9)
+        base_job = {
+            "conversationId": "cid-afk-min",
+            "expectedTitle": "AFK Minimized Tab",
+            "afkAutoFocus": True,
+            "afkIdleSeconds": 45,
+            "cfg": {"afkAutoFocus": True, "afkIdleSeconds": 45},
+        }
+        events: list = []
+        fake_user32 = mock.MagicMock()
+        fake_user32.IsWindow.return_value = True
+        fake_user32.IsIconic.side_effect = lambda hwnd: int(hwnd) == 4242
+        fake_user32.ShowWindow.side_effect = lambda hwnd, cmd: events.append(
+            ("show", int(hwnd), int(cmd))
+        ) or True
+        fake_user32.SetForegroundWindow.side_effect = lambda hwnd: events.append(
+            ("setfg", int(hwnd))
+        ) or True
+
+        def fake_sleep(dt: float) -> None:
+            events.append(("sleep", dt))
+
+        def fake_focus(hwnd: int) -> bool:
+            events.append(("focus", hwnd))
+            return True
+
+        def fake_gate(job: dict) -> tuple[bool, str]:
+            events.append(("gate", job["conversationId"]))
+            return True, "triggered"
+
+        with mock.patch.object(tw, "_win_idle_seconds", return_value=60.0), mock.patch.object(
+            tw, "_win_any_modifier_held", return_value=False
+        ), mock.patch.object(
+            tw, "_win_foreground_info", return_value=(999, "chrome.exe", "Chrome")
+        ), mock.patch.object(
+            tw, "_win_find_matching_antigravity_window", return_value=4242
+        ) as find_w, mock.patch.object(
+            tw, "_win_focus_window", side_effect=fake_focus
+        ), mock.patch.object(tw, "user32", fake_user32):
+            ok, reason = tw._win_try_afk_auto_focus(
+                base_job, gate_runner=fake_gate, sleeper=fake_sleep
+            )
+        self.assertEqual((ok, reason), (True, "triggered"))
+        find_w.assert_called_once_with("AFK Minimized Tab", include_minimized=True)
+        fake_user32.IsIconic.assert_any_call(4242)
+        self.assertIn(("show", 4242, tw.SW_RESTORE), events)
+        show_idx = events.index(("show", 4242, tw.SW_RESTORE))
+        first_sleep_idx = events.index(("sleep", 0.15))
+        focus_idx = events.index(("focus", 4242))
+        gate_idx = events.index(("gate", "cid-afk-min"))
+        self.assertLess(show_idx, first_sleep_idx)
+        self.assertLess(first_sleep_idx, focus_idx)
+        self.assertLess(focus_idx, gate_idx)
+        self.assertEqual([e for e in events if e[0] == "sleep"], [("sleep", 0.15), ("sleep", 0.15)])
+        self.assertIn(("setfg", 999), events)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only AFK auto-focus")
+    def test_win_enum_include_minimized_includes_iconic_visible_windows(self) -> None:
+        windows = {
+            101: {"visible": True, "iconic": True, "title": "Minimized - Antigravity"},
+            102: {"visible": True, "iconic": False, "title": "Visible - Antigravity"},
+            103: {"visible": False, "iconic": True, "title": "Hidden - Antigravity"},
+            104: {"visible": True, "iconic": True, "title": "Minimized Chrome"},
+        }
+        fake_user32 = mock.MagicMock()
+        fake_user32.IsWindow.side_effect = lambda hwnd: int(hwnd) in windows
+        fake_user32.IsWindowVisible.side_effect = lambda hwnd: windows[int(hwnd)]["visible"]
+        fake_user32.IsIconic.side_effect = lambda hwnd: windows[int(hwnd)]["iconic"]
+
+        def fake_enum(cb, lparam):
+            for hwnd in windows:
+                cb(hwnd, lparam)
+            return True
+
+        fake_user32.EnumWindows.side_effect = fake_enum
+        procs = {101: "antigravity.exe", 102: "antigravity.exe", 103: "antigravity.exe", 104: "chrome.exe"}
+        with mock.patch.object(tw, "user32", fake_user32), mock.patch.object(
+            tw, "_win_process_name_for_hwnd", side_effect=lambda h: procs[int(h)]
+        ), mock.patch.object(
+            tw, "_win_window_title", side_effect=lambda h: windows[int(h)]["title"]
+        ):
+            default_windows = tw._win_enum_antigravity_windows()
+            all_windows = tw._win_enum_antigravity_windows(include_minimized=True)
+            found_min = tw._win_find_matching_antigravity_window(
+                "Minimized - Antigravity", include_minimized=True
+            )
+            found_default = tw._win_find_matching_antigravity_window("Minimized - Antigravity")
+        self.assertEqual(default_windows, [(102, "Visible - Antigravity")])
+        self.assertEqual(
+            sorted(all_windows),
+            [(101, "Minimized - Antigravity"), (102, "Visible - Antigravity")],
+        )
+        self.assertEqual(found_min, 101)
+        self.assertEqual(found_default, 0)
+
+    def _headless_cfg(self, **overrides) -> dict:
+        cfg = dict(
+            ac.DEFAULT_CONFIG,
+            trigger="50%",
+            autoHandoffMode="auto",
+            maxAutoCompactions=4,
+            headlessHandoffFallback=True,
+            headlessHandoffThreshold="70%",
+            headlessHandoffStallSeconds=300,
+            headlessHandoffMinGenCount=6,
+            minCallsSinceCompact=0,
+            cooldownSeconds=0,
+            language="en",
+        )
+        cfg.update(overrides)
+        return cfg
+
+    def test_different_tab_honors_headless_handoff_stall_seconds(self) -> None:
+        history_7 = [(10_000, 30_000)] * 7
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cfg = self._headless_cfg()
+            app_dir, art_dir = create_mock_env(
+                tmp / "stall",
+                "cid-dt-stall",
+                48_000,
+                336_000,
+                compactions=0,
+                extra_history=history_7,
+                model_name="Gemini Neon (High)",
+            )
+            st_path = art_dir / "scratch" / ".auto_compact_state.json"
+            probe = lambda: {
+                "supported": True,
+                "isAntigravityForeground": True,
+                "windowTitle": "Other Tab - Antigravity",
+                "idleSeconds": 0.0,
+            }
+            launched: list = []
+            res1 = ac.evaluate_stop_hook(
+                _stop_payload("cid-dt-stall", art_dir, "continue"),
+                cfg=cfg,
+                app_data_dir=app_dir,
+                now=1000.0,
+                launcher=launched.append,
+                desktop_probe=probe,
+            )
+            self.assertEqual(res1, {"decision": "allow"})
+            st1 = ac.load_state(st_path)["cid-dt-stall"]
+            self.assertEqual(st1.get("bgStallSince"), 1000.0)
+            self.assertFalse(st1.get("autoHandoffTriggered", False))
+
+            res2 = ac.evaluate_stop_hook(
+                _stop_payload("cid-dt-stall", art_dir, "continue"),
+                cfg=cfg,
+                app_data_dir=app_dir,
+                now=1299.0,
+                launcher=launched.append,
+                desktop_probe=probe,
+            )
+            self.assertEqual(res2, {"decision": "allow"})
+            st2 = ac.load_state(st_path)["cid-dt-stall"]
+            self.assertEqual(st2.get("bgStallSince"), 1000.0)
+            self.assertFalse(st2.get("autoHandoffTriggered", False))
+
+            res3 = ac.evaluate_stop_hook(
+                _stop_payload("cid-dt-stall", art_dir, "continue"),
+                cfg=cfg,
+                app_data_dir=app_dir,
+                now=1300.5,
+                launcher=launched.append,
+                desktop_probe=probe,
+            )
+            self.assertEqual(res3.get("decision"), "continue")
+            self.assertIn("Headless Background Handoff Triggered", res3.get("reason", ""))
+            st3 = ac.load_state(st_path)["cid-dt-stall"]
+            self.assertTrue(st3.get("autoHandoffTriggered"))
+            self.assertEqual(st3.get("autoHandoffTriggerKind"), "headless_fallback")
+
+            # headlessHandoffStallSeconds == 0 fires immediately on a different tab
+            app_z, art_z = create_mock_env(
+                tmp / "zero",
+                "cid-dt-zero",
+                48_000,
+                336_000,
+                compactions=0,
+                extra_history=history_7,
+                model_name="Gemini Neon (High)",
+            )
+            res_z = ac.evaluate_stop_hook(
+                _stop_payload("cid-dt-zero", art_z, "continue"),
+                cfg=self._headless_cfg(headlessHandoffStallSeconds=0),
+                app_data_dir=app_z,
+                now=1000.0,
+                launcher=lambda _j: None,
+                desktop_probe=probe,
+            )
+            self.assertEqual(res_z.get("decision"), "continue")
+            st_z = ac.load_state(art_z / "scratch" / ".auto_compact_state.json")["cid-dt-zero"]
+            self.assertTrue(st_z.get("autoHandoffTriggered"))
+            self.assertEqual(st_z.get("autoHandoffTriggerKind"), "headless_fallback")
+
+    def test_reset_handoff_latch_and_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            app_dir = tmp / "antigravity"
+            brain_cid = "handoff-brain-0001"
+            fallback_cid = "handoff-fallback-0002"
+            other_cid = "other-conversation-0003"
+            scratch = app_dir / "brain" / brain_cid / "scratch"
+            scratch.mkdir(parents=True, exist_ok=True)
+            st_brain = scratch / ".auto_compact_state.json"
+            ac.save_state(
+                st_brain,
+                {
+                    brain_cid: {
+                        "autoHandoffTriggered": True,
+                        "autoHandoffTriggeredAt": 1234.0,
+                        "autoHandoffModeUsed": "auto",
+                        "handoffLimitReached": True,
+                        "bgStallSince": 999.0,
+                        "compactionCount": 3,
+                        "lastOutcome": "auto_handoff",
+                        "historyEvents": [{"action": "auto_handoff"}],
+                        "triggeredInCycle": True,
+                    },
+                    other_cid: {
+                        "autoHandoffTriggered": True,
+                        "handoffLimitReached": True,
+                        "compactionCount": 1,
+                    },
+                },
+            )
+            st_fallback = app_dir / "auto_compact_state.json"
+            ac.save_state(
+                st_fallback,
+                {
+                    fallback_cid: {
+                        "autoHandoffTriggered": True,
+                        "autoHandoffModeUsed": "ask",
+                        "handoffLimitReached": True,
+                        "bgStallSince": 555.0,
+                        "compactionCount": 2,
+                        "lastOutcome": "auto_handoff",
+                    }
+                },
+            )
+            claims_dir = app_dir / ".agy_claims"
+            claims_dir.mkdir(parents=True, exist_ok=True)
+            prefix_brain = ac._account_switch_claim_prefix(brain_cid)
+            prefix_fallback = ac._account_switch_claim_prefix(fallback_cid)
+            c_brain_1 = scratch / f".agy_handoff_{prefix_brain}_3.claim"
+            c_brain_2 = scratch / f".agy_handoff_{prefix_brain}_4.claim"
+            c_fallback = claims_dir / f".agy_handoff_{prefix_fallback}_2.claim"
+            c_other = scratch / ".agy_handoff_unrelatedconv_0.claim"
+            for cpath in (c_brain_1, c_brain_2, c_fallback, c_other):
+                cpath.write_text("{}", encoding="utf-8")
+
+            res = ac.reset_handoff_latch(app_dir, "handoff-")
+            self.assertEqual(res.get("status"), "reset")
+            self.assertEqual(set(res.get("matched", [])), {brain_cid, fallback_cid})
+            st_b = ac.load_state(st_brain)
+            conv_b = st_b[brain_cid]
+            for key in (
+                "autoHandoffTriggered",
+                "autoHandoffTriggeredAt",
+                "autoHandoffModeUsed",
+                "handoffLimitReached",
+                "bgStallSince",
+            ):
+                self.assertNotIn(key, conv_b)
+            self.assertEqual(conv_b.get("compactionCount"), 3)
+            self.assertEqual(conv_b.get("lastOutcome"), "auto_handoff")
+            self.assertEqual(conv_b.get("historyEvents"), [{"action": "auto_handoff"}])
+            self.assertTrue(conv_b.get("triggeredInCycle"))
+            self.assertTrue(st_b[other_cid].get("autoHandoffTriggered"))
+            conv_f = ac.load_state(st_fallback)[fallback_cid]
+            self.assertNotIn("autoHandoffTriggered", conv_f)
+            self.assertEqual(conv_f.get("compactionCount"), 2)
+            self.assertFalse(c_brain_1.exists())
+            self.assertFalse(c_brain_2.exists())
+            self.assertFalse(c_fallback.exists())
+            self.assertTrue(c_other.exists())
+
+            res_nf = ac.reset_handoff_latch(app_dir, "does-not-exist")
+            self.assertEqual(res_nf.get("status"), "not_found")
+            self.assertEqual(res_nf.get("matched"), [])
+
+            # CLI --reset-handoff returns 0 on reset and 1 when not found / invalid
+            cli_cid = "clireset-1234-5678"
+            cli_scratch = app_dir / "brain" / cli_cid / "scratch"
+            cli_scratch.mkdir(parents=True, exist_ok=True)
+            cli_st = cli_scratch / ".auto_compact_state.json"
+            ac.save_state(
+                cli_st,
+                {
+                    cli_cid: {
+                        "autoHandoffTriggered": True,
+                        "handoffLimitReached": True,
+                        "bgStallSince": 42.0,
+                        "compactionCount": 1,
+                    }
+                },
+            )
+            printed: list = []
+            with mock.patch.object(
+                ac, "resolve_app_data_dir", return_value=app_dir
+            ), mock.patch.object(ac, "_write_cli_json", side_effect=printed.append):
+                rc_ok = ac.run_cli_config(["--reset-handoff", "clireset"])
+                rc_missing = ac.run_cli_config(["--reset-handoff", "no-such-conversation"])
+                rc_invalid = ac.run_cli_config(["--reset-handoff"])
+            self.assertEqual(rc_ok, 0)
+            self.assertEqual(printed[0].get("status"), "reset")
+            self.assertIn(cli_cid, printed[0].get("matched", []))
+            cli_conv = ac.load_state(cli_st)[cli_cid]
+            self.assertNotIn("autoHandoffTriggered", cli_conv)
+            self.assertNotIn("handoffLimitReached", cli_conv)
+            self.assertEqual(cli_conv.get("compactionCount"), 1)
+            self.assertEqual(rc_missing, 1)
+            self.assertEqual(printed[1].get("status"), "not_found")
+            self.assertEqual(rc_invalid, 1)
+            self.assertEqual(printed[2].get("reason"), "invalid_argument")
+
+    def test_headless_budget_block_emits_pending_skip_notice_for_all_reasons(self) -> None:
+        history_7 = [(10_000, 30_000)] * 7
+        cases = [
+            (
+                "min_interval",
+                {"autoHandoffMinIntervalSeconds": 600, "autoHandoffMaxPerHour": 3, "autoHandoffMaxPerDay": 12},
+                {
+                    "events": [
+                        {"ts": 9990.0, "cidPrefix": "other", "projectKey": "default", "mode": "auto", "triggerKind": "headless_fallback", "depth": 1}
+                    ],
+                    "chains": {},
+                },
+            ),
+            (
+                "hourly_limit",
+                {"autoHandoffMinIntervalSeconds": 0, "autoHandoffMaxPerHour": 3, "autoHandoffMaxPerDay": 12},
+                {
+                    "events": [
+                        {"ts": 9990.0 + i, "cidPrefix": "other", "projectKey": "default", "mode": "auto", "triggerKind": "headless_fallback", "depth": 1}
+                        for i in range(3)
+                    ],
+                    "chains": {},
+                },
+            ),
+            (
+                "daily_limit",
+                {"autoHandoffMinIntervalSeconds": 0, "autoHandoffMaxPerHour": 100, "autoHandoffMaxPerDay": 2},
+                {
+                    "events": [
+                        {"ts": 9990.0 + i, "cidPrefix": "other", "projectKey": "default", "mode": "auto", "triggerKind": "headless_fallback", "depth": 1}
+                        for i in range(2)
+                    ],
+                    "chains": {},
+                },
+            ),
+            (
+                "chain_depth_limit",
+                {"autoHandoffMinIntervalSeconds": 0, "autoHandoffMaxPerHour": 100, "autoHandoffMaxPerDay": 100, "autoHandoffMaxChainDepth": 2},
+                {
+                    "events": [],
+                    "chains": {"default": {"depth": 2, "lastTs": 9999.0, "lastCidPrefix": "other"}},
+                },
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            for idx, (reason, cfg_overrides, budget_data) in enumerate(cases):
+                with self.subTest(reason=reason):
+                    cid = f"cid-hbudget-{idx}"
+                    app_dir, art_dir = create_mock_env(
+                        tmp / f"case-{idx}",
+                        cid,
+                        48_000,
+                        336_000,
+                        compactions=0,
+                        extra_history=history_7,
+                        model_name="Gemini Neon (High)",
+                    )
+                    ac._atomic_write_json(ac.handoff_budget_file_path(app_dir), budget_data)
+                    toasts: list = []
+                    launched: list = []
+                    res = ac.evaluate_stop_hook(
+                        _stop_payload(cid, art_dir, "continue"),
+                        cfg=self._headless_cfg(headlessHandoffStallSeconds=0, **cfg_overrides),
+                        app_data_dir=app_dir,
+                        now=10_000.0,
+                        launcher=launched.append,
+                        desktop_probe=lambda: {
+                            "supported": True,
+                            "isAntigravityForeground": False,
+                            "windowTitle": "Chrome",
+                            "idleSeconds": 0.0,
+                        },
+                        toast_sender=lambda t, b: toasts.append((t, b)) or True,
+                    )
+                    self.assertEqual(res, {"decision": "allow"})
+                    st = ac.load_state(art_dir / "scratch" / ".auto_compact_state.json")[cid]
+                    self.assertEqual(st.get("autoHandoffBudgetBlockReason"), reason)
+                    self.assertIsInstance(st.get("pendingSkipNotice"), dict)
+                    self.assertEqual(st.get("pendingSkipNotice", {}).get("skipReason"), reason)
+                    self.assertFalse(st.get("handoffLimitReached", False))
+                    self.assertEqual(toasts, [])
+                    self.assertIn(cid, ac.load_queue(ac.queue_file_path(app_dir)))
+
+    def test_handoff_slash_command_exempt_from_account_switch_and_idle_guards(self) -> None:
+        self.assertTrue(ac._COMPACT_CMD_RE.match("/handoff"))
+        self.assertTrue(ac._COMPACT_CMD_RE.match("  /handoff now"))
+        self.assertTrue(ac._COMPACT_CMD_RE.match("/HANDOFF"))
+        self.assertFalse(ac._COMPACT_CMD_RE.match("/handoff-status"))
+        self.assertFalse(ac._COMPACT_CMD_RE.match("/handoff-foo"))
+        self.assertFalse(ac._COMPACT_CMD_RE.match("/compaction"))
+        self.assertFalse(ac._COMPACT_CMD_RE.match("/compact-status"))
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            sw_dt = datetime.datetime.fromtimestamp(int(time.time()) - 900)
+            sw_ts = sw_dt.timestamp()
+            cfg = dict(
+                ac.DEFAULT_CONFIG,
+                language="en",
+                accountSwitchGuard="guard",
+                accountSwitchThreshold="40%",
+                idleColdReadMinutes=10,
+                idleColdReadMode="guard",
+                idleColdReadThreshold="35%",
+            )
+
+            # /handoff is exempt, marks switch+idle handled so next normal turn is not blocked
+            d1 = tmp / "sw-ok"
+            d1.mkdir()
+            log_path = write_switch_log(d1, sw_dt)
+            cid1 = "cid-handoff-ok"
+            last_call1 = int(sw_ts - 700)
+            app1, art1 = create_switch_env(d1, cid1, 220_000, last_call1)
+            st1_path = art1 / "scratch" / ".auto_compact_state.json"
+            res1 = ac.evaluate_pre_hook(
+                _pre_payload(cid1, art1, "/handoff"),
+                cfg=cfg,
+                app_data_dir=app1,
+                now=sw_ts + 25.0,
+                ls_log_path=log_path,
+            )
+            self.assertEqual(res1, {})
+            st1 = ac.load_state(st1_path)[cid1]
+            self.assertGreaterEqual(st1["accountSwitchHandledTs"], sw_ts - 1e-3)
+            self.assertEqual(st1["accountSwitchLastAction"], "manual_compact")
+            self.assertEqual(st1["idleColdReadHandledLastCallTs"], float(last_call1))
+            self.assertEqual(st1["idleColdReadLastAction"], "manual_compact")
+            res1_next = ac.evaluate_pre_hook(
+                _pre_payload(cid1, art1, "continue working"),
+                cfg=cfg,
+                app_data_dir=app1,
+                now=sw_ts + 30.0,
+                ls_log_path=log_path,
+            )
+            self.assertEqual(res1_next, {})
+
+            # /handoff-status is NOT exempt: account-switch guard still blocks once
+            d2 = tmp / "sw-block"
+            d2.mkdir()
+            log_path2 = write_switch_log(d2, sw_dt)
+            cid2 = "cid-handoff-status"
+            last_call2 = int(sw_ts - 700)
+            app2, art2 = create_switch_env(d2, cid2, 220_000, last_call2)
+            st2_path = art2 / "scratch" / ".auto_compact_state.json"
+            res2 = ac.evaluate_pre_hook(
+                _pre_payload(cid2, art2, "/handoff-status"),
+                cfg=cfg,
+                app_data_dir=app2,
+                now=sw_ts + 25.0,
+                ls_log_path=log_path2,
+            )
+            self.assertEqual(res2.get("terminationBehavior"), "terminate")
+            st2 = ac.load_state(st2_path)[cid2]
+            self.assertEqual(st2["accountSwitchLastAction"], "guard_blocked")
+            self.assertEqual(st2["idleColdReadLastAction"], "suppressed_by_switch")
+            self.assertNotEqual(st2["idleColdReadLastAction"], "manual_compact")
+
+            # Idle cold-read guard alone: /handoff is exempt, /handoff-status still blocks
+            d3 = tmp / "idle"
+            d3.mkdir()
+            missing_log = d3 / "missing.log"
+            base_ts = int(time.time()) - 3600
+            cid3 = "cid-idle-handoff"
+            app3, art3 = create_switch_env(d3, cid3, 220_000, base_ts)
+            st3_path = art3 / "scratch" / ".auto_compact_state.json"
+            cfg_idle = dict(
+                ac.DEFAULT_CONFIG,
+                language="en",
+                accountSwitchGuard="off",
+                idleColdReadMinutes=10,
+                idleColdReadMode="guard",
+                idleColdReadThreshold="35%",
+            )
+            res3 = ac.evaluate_pre_hook(
+                _pre_payload(cid3, art3, "/handoff next"),
+                cfg=cfg_idle,
+                app_data_dir=app3,
+                now=base_ts + 25 * 60.0,
+                ls_log_path=missing_log,
+            )
+            self.assertEqual(res3, {})
+            st3 = ac.load_state(st3_path)[cid3]
+            self.assertEqual(st3["idleColdReadHandledLastCallTs"], float(base_ts))
+            self.assertEqual(st3["idleColdReadLastAction"], "manual_compact")
+
+            d4 = tmp / "idle-status"
+            d4.mkdir()
+            cid4 = "cid-idle-handoff-status"
+            app4, art4 = create_switch_env(d4, cid4, 220_000, base_ts)
+            st4_path = art4 / "scratch" / ".auto_compact_state.json"
+            res4 = ac.evaluate_pre_hook(
+                _pre_payload(cid4, art4, "/handoff-status"),
+                cfg=cfg_idle,
+                app_data_dir=app4,
+                now=base_ts + 25 * 60.0,
+                ls_log_path=d4 / "missing.log",
+            )
+            self.assertEqual(res4.get("terminationBehavior"), "terminate")
+            st4 = ac.load_state(st4_path)[cid4]
+            self.assertEqual(st4["idleColdReadLastAction"], "guard_blocked")
+
+    def test_queue_soft_reason_persistence_and_real_expiry_reason(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            qpath = tmp / ".auto_compact_queue.json"
+            ac.enqueue_background_job(
+                qpath, {"conversationId": "cid-q-helper", "expectedTitle": "T"}, expires_at=2000.0, now=1000.0
+            )
+            self.assertTrue(ac.update_queue_job_soft_reason(qpath, "cid-q-helper", "user_active"))
+            self.assertEqual(ac.load_queue(qpath)["cid-q-helper"]["lastSoftReason"], "user_active")
+            with mock.patch.object(ac, "save_queue", wraps=ac.save_queue) as save_mock:
+                self.assertFalse(ac.update_queue_job_soft_reason(qpath, "cid-q-helper", "user_active"))
+                self.assertFalse(ac.update_queue_job_soft_reason(qpath, "missing-cid", "user_active"))
+                self.assertFalse(ac.update_queue_job_soft_reason(qpath, "", "user_active"))
+                save_mock.assert_not_called()
+            self.assertTrue(ac.update_queue_job_soft_reason(qpath, "cid-q-helper", "draft_present"))
+            self.assertEqual(ac.load_queue(qpath)["cid-q-helper"]["lastSoftReason"], "draft_present")
+
+            # Watcher persists soft reason and reports it on same-run expiry
+            cid = "cid-soft-reason"
+            app_dir, art_dir = create_mock_env(
+                tmp / "w1", cid, 10_000, 290_000, title="Soft Reason Tab", gen_idx=5
+            )
+            q1 = ac.queue_file_path(app_dir)
+            ac.save_queue(
+                q1,
+                {
+                    cid: {
+                        "conversationId": cid,
+                        "appDataDir": str(app_dir),
+                        "statePath": str(art_dir / "scratch" / ".auto_compact_state.json"),
+                        "expectedTitle": "Soft Reason Tab",
+                        "expectedGenIdx": 5,
+                        "expectedCompactions": 0,
+                        "totalInput": 300_000,
+                        "ctxCap": 512_000,
+                        "pct": 58.6,
+                        "enqueuedAt": 1000.0,
+                        "expiresAt": 1005.0,
+                        "cfg": {
+                            "requireForeground": True,
+                            "requireTitleMatch": True,
+                            "settleDelaySeconds": 0.0,
+                            "focusPollSeconds": 2.0,
+                        },
+                    }
+                },
+            )
+            wall = [1000.0]
+
+            def advance_wall(_dt: float) -> None:
+                wall[0] += 10.0
+
+            outcomes = tw.run_queue_watcher(
+                q1,
+                ac.bg_watcher_lock_path(q1),
+                clock=lambda: wall[0],
+                now_wall=lambda: wall[0],
+                sleeper=advance_wall,
+                foreground_probe=lambda: ("antigravity.exe", "Soft Reason Tab - Antigravity"),
+                gate_runner=lambda _j: (False, "user_active"),
+                lock_enabled=False,
+            )
+            self.assertEqual(outcomes, {cid: "user_active"})
+            self.assertEqual(ac.load_queue(q1), {})
+            st1 = ac.load_state(art_dir / "scratch" / ".auto_compact_state.json")[cid]
+            self.assertEqual(st1["pendingSkipNotice"]["skipReason"], "user_active")
+            self.assertEqual(st1["lastOutcome"], "user_active")
+
+            # Restarted watcher with no in-memory reason falls back to persisted lastSoftReason
+            cid2 = "cid-soft-expired"
+            app2, art2 = create_mock_env(
+                tmp / "w2", cid2, 10_000, 290_000, title="Restart Tab", gen_idx=0
+            )
+            q2 = ac.queue_file_path(app2)
+            ac.save_queue(
+                q2,
+                {
+                    cid2: {
+                        "conversationId": cid2,
+                        "appDataDir": str(app2),
+                        "statePath": str(art2 / "scratch" / ".auto_compact_state.json"),
+                        "expectedTitle": "Restart Tab",
+                        "expectedGenIdx": 0,
+                        "expectedCompactions": 0,
+                        "enqueuedAt": 1000.0,
+                        "expiresAt": 1005.0,
+                        "lastSoftReason": "draft_present",
+                        "cfg": {"settleDelaySeconds": 0.0, "focusPollSeconds": 2.0},
+                    }
+                },
+            )
+            outcomes2 = tw.run_queue_watcher(
+                q2,
+                ac.bg_watcher_lock_path(q2),
+                clock=lambda: 1010.0,
+                now_wall=lambda: 1010.0,
+                sleeper=lambda _dt: None,
+                foreground_probe=lambda: ("antigravity.exe", "Restart Tab - Antigravity"),
+                gate_runner=lambda _j: (True, "triggered"),
+                lock_enabled=False,
+            )
+            self.assertEqual(outcomes2, {cid2: "draft_present"})
+            st2 = ac.load_state(art2 / "scratch" / ".auto_compact_state.json")[cid2]
+            self.assertEqual(st2["pendingSkipNotice"]["skipReason"], "draft_present")
+
+            # Job with neither in-memory nor persisted reason still reports not_foreground
+            cid3 = "cid-soft-default"
+            app3, art3 = create_mock_env(
+                tmp / "w3", cid3, 10_000, 290_000, title="Default Tab", gen_idx=0
+            )
+            q3 = ac.queue_file_path(app3)
+            ac.save_queue(
+                q3,
+                {
+                    cid3: {
+                        "conversationId": cid3,
+                        "appDataDir": str(app3),
+                        "statePath": str(art3 / "scratch" / ".auto_compact_state.json"),
+                        "expectedTitle": "Default Tab",
+                        "expectedGenIdx": 0,
+                        "expectedCompactions": 0,
+                        "enqueuedAt": 1000.0,
+                        "expiresAt": 1005.0,
+                        "cfg": {"settleDelaySeconds": 0.0, "focusPollSeconds": 2.0},
+                    }
+                },
+            )
+            outcomes3 = tw.run_queue_watcher(
+                q3,
+                ac.bg_watcher_lock_path(q3),
+                clock=lambda: 1010.0,
+                now_wall=lambda: 1010.0,
+                sleeper=lambda _dt: None,
+                foreground_probe=lambda: ("antigravity.exe", "Default Tab - Antigravity"),
+                gate_runner=lambda _j: (True, "triggered"),
+                lock_enabled=False,
+            )
+            self.assertEqual(outcomes3, {cid3: "not_foreground"})
+
+    def test_save_state_prunes_dot_auto_compact_state_filename(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            state = {
+                f"cid-{i:04d}": {"lastOutcomeAt": float(i), "compactionCount": 0}
+                for i in range(510)
+            }
+            dot_path = tmp / ".auto_compact_state.json"
+            ac.save_state(dot_path, dict(state))
+            dot_loaded = ac.load_state(dot_path)
+            self.assertEqual(len(dot_loaded), 500)
+            self.assertIn("cid-0509", dot_loaded)
+            self.assertNotIn("cid-0000", dot_loaded)
+
+            plain_path = tmp / "auto_compact_state.json"
+            ac.save_state(plain_path, dict(state))
+            self.assertEqual(len(ac.load_state(plain_path)), 500)
+
+            custom_path = tmp / "custom_state.json"
+            ac.save_state(custom_path, dict(state))
+            self.assertEqual(len(ac.load_state(custom_path)), 510)
+
+    def test_probe_live_desktop_macos_uses_single_osascript_call(self) -> None:
+        with mock.patch.object(ac.sys, "platform", "darwin"), mock.patch(
+            "subprocess.run",
+            return_value=mock.Mock(
+                returncode=0, stdout="Antigravity\nMy Chat - Antigravity", stderr=""
+            ),
+        ) as run_mock:
+            probe = ac.probe_live_desktop()
+        self.assertEqual(run_mock.call_count, 1)
+        cmd = run_mock.call_args.args[0]
+        self.assertEqual(cmd[:2], ["osascript", "-e"])
+        script = cmd[2]
+        self.assertIn("frontmost", script)
+        self.assertIn("front window", script)
+        self.assertTrue(probe.get("supported"))
+        self.assertEqual(probe.get("processName"), "Antigravity")
+        self.assertEqual(probe.get("windowTitle"), "My Chat - Antigravity")
+        self.assertTrue(probe.get("isAntigravityForeground"))
+
+        with mock.patch.object(ac.sys, "platform", "darwin"), mock.patch(
+            "subprocess.run",
+            return_value=mock.Mock(returncode=0, stdout="Safari", stderr=""),
+        ) as run_mock2:
+            probe_non_agy = ac.probe_live_desktop()
+        self.assertEqual(run_mock2.call_count, 1)
+        self.assertEqual(probe_non_agy.get("processName"), "Safari")
+        self.assertEqual(probe_non_agy.get("windowTitle"), "")
+        self.assertFalse(probe_non_agy.get("isAntigravityForeground"))
+
+        with mock.patch.object(ac.sys, "platform", "darwin"), mock.patch(
+            "subprocess.run",
+            return_value=mock.Mock(returncode=1, stdout="", stderr="denied"),
+        ) as run_mock3:
+            probe_err = ac.probe_live_desktop()
+        self.assertEqual(run_mock3.call_count, 1)
+        self.assertIn("accessibilityHint", probe_err)
+
+    def test_dead_trigger_toast_removed_and_worker_signatures_preserved(self) -> None:
+        self.assertFalse(hasattr(tw, "_maybe_send_trigger_toast"))
+        import inspect
+
+        self.assertIn("toast_sender", inspect.signature(tw.run_job).parameters)
+        self.assertIn("toast_sender", inspect.signature(tw.run_queue_watcher).parameters)
+
 
 if __name__ == "__main__":
     unittest.main()
