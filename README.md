@@ -6,8 +6,9 @@
   <p>
     <a href="./README_zh.md">中文文档</a> ·
     <a href="#architecture">Architecture</a> ·
-    <a href="#visual-settings-panel-mcp-app--v160">Visual Settings</a> ·
+    <a href="#visual-settings-panel-mcp-app--v170">Visual Settings</a> ·
     <a href="#account-switch-cold-read-guard">Switch Guard</a> ·
+    <a href="#whats-new-in-v170">v1.7.0 Auto-Handoff</a> ·
     <a href="#empirical-defaults-512k-replay">Empirical Defaults</a> ·
     <a href="#the-5-safety-gates">5 Safety Gates</a> ·
     <a href="#auto-compact-vs-compact-guard">Plugin Matrix</a> ·
@@ -31,13 +32,14 @@
 
 Google Antigravity Desktop's built-in auto-compaction only fires near **`~495k–512k` (`~97%`)**, and desktop App hooks currently cannot invoke `/compact` natively inside the executor loop.
 
-**Auto-Compact v1.6** bridges that gap using the **lowest-risk local architecture possible**:
-1. **Zero client binary patching, zero Electron DOM injection, zero undocumented internal RPCs, zero network calls.**
+**Auto-Compact v1.7** bridges that gap using the **lowest-risk local architecture possible**:
+1. **Zero client binary patching, zero Electron DOM injection, zero undocumented internal RPCs, zero network calls** (opt-in `autoHandoffMode=auto` only calls Antigravity's official local `CreateConversation` API).
 2. **Official `Stop` + `PreInvocation` lifecycle hooks** read local SQLite strictly read-only (`?mode=ro`).
 3. **Persistent Multi-Conversation Background Queue (`backgroundQueue: true`, `backgroundWaitSeconds: 1800`)**: send a prompt in Conversation A, switch to Conversation B or C for 5–20 minutes, and come back later — a single lightweight shared watcher tracks all queued conversations without stealing focus or touching your clipboard, auto-prunes stale entries if SQLite advances or you send a new message, and compacts each queued conversation cleanly the instant you switch back to its tab and pause `idleSeconds`.
 4. **Full 5-gate parity on both Windows and macOS** before sending Antigravity's official **`Ctrl/Cmd+I` → `/compact ` → `Enter`** sequence — identical to typing `/compact` by hand.
-5. **Customizable Notice Styles (`card` / `compact` / `detailed` / `off`) + Optional Native Desktop Toast (`desktopToast`)**: crisp 2-line native GitHub Alert Callout cards (`> [!NOTE]` / `> [!IMPORTANT]`) with a 10-segment visual progress bar (`▰`/`▱`), zero model token injection (`0` tokens), and optional OS toast notifications.
+5. **Customizable Notice Styles (`card` / `compact` / `detailed` / `off`) + Optional Native Desktop Toast (`desktopToast`)**: crisp 2-line native GitHub Alert Callout cards (`> [!NOTE]` / `> [!IMPORTANT]`) with a 10-segment visual progress bar (`▰`/`▱`), zero model token injection (`0` tokens), and critical-only OS toast notifications (auto-handoff / compaction limit) with shared `.agy_toast_dedup.json` duplicate suppression.
 6. **Account-Switch Cold-Read Guard (`accountSwitchGuard`, default `"guard"`)**: zero-privacy local `language_server.log` tail detection with a 3-tier `PreInvocation` strategy that protects you from high-cost `0%` KV-cache cold reads after switching Google accounts.
+7. **Opt-In Auto-Handoff & Headless Fallback (`autoHandoffMode`, default `"off"`)**: one-shot `Stop` continuation to write a sanitized handoff doc and start a clean conversation (`"ask"` / `"auto"`), guarded by Python-enforced global circuit breakers, plus an optional background `headlessHandoffFallback` and opt-in Windows-only `afkAutoFocus` / `afkIdleSeconds`.
 
 > Pairs seamlessly with our 100% zero-automation reminder plugin **[Compact Guard](https://github.com/YOIMIYA66/antigravity-compact-guard)** (`48%` early heads-up → `55%` safe auto-compact → `62%` redline fallback, with automatic cross-plugin card deduplication!).
 
@@ -53,19 +55,19 @@ Google Antigravity Desktop's built-in auto-compaction only fires near **`~495k�
 
 ---
 
-## Visual Settings Panel (MCP App) — v1.6.0
+## Visual Settings Panel (MCP App) — v1.7.0
 
-Auto-Compact v1.6.0 ships a zero-external-dependency **Antigravity MCP App** visual settings panel. Open it from:
+Auto-Compact v1.7.0 ships a zero-external-dependency **Antigravity MCP App** visual settings panel. Open it from:
 1. **Left Sidebar → Plugins** (full-page `global` entrypoint),
 2. **Side Panel `+` menu → Overview → Plugins** (`aux_pane` entrypoint), or
 3. The plugin detail page's **Suggested Prompts** chip (**Open Auto-Compact visual settings panel**).
 
 Everything is configurable in one place:
-- Master `enabled` switch, `dryRun` simulation, 4 `noticeStyle` cards (`card` / `compact` / `detailed` / `off`) with **live preview** across **4 interactive live preview tiers** (`safety-gate skip`, `account-switch`, `handoff`, and `idle_cold_read`, with live `guard`/`advise` mode switching), `desktopToast` with a one-click **Send Test Toast** button, and a bilingual `中文 / English` UI.
-- Multi-conversation `backgroundQueue`, `backgroundWaitSeconds` presets, and a **live queue panel** to remove or clear queued conversations.
+- Master `enabled` switch, `dryRun` simulation, 4 `noticeStyle` cards (`card` / `compact` / `detailed` / `off`) with **live preview** across **4 interactive live preview tiers** (`safety-gate skip`, `account-switch`, `handoff`, and `idle_cold_read`, with live `guard`/`advise` mode switching), critical-only `desktopToast` (auto-handoff / compaction limit, shared `.agy_toast_dedup.json`) with a one-click **Send Test Toast** button, and a bilingual `中文 / English` UI.
+- Multi-conversation `backgroundQueue`, `backgroundWaitSeconds` presets, a **live queue panel** to remove or clear queued conversations, and opt-in **AFK Auto-Focus** controls (`afkAutoFocus`, `afkIdleSeconds`, Windows-only).
 - Trigger/reset thresholds with live resolved token badges (`≈ 282K / 512K`), cooldowns, and all 5 safety gates.
-- Account-switch cold-read guard controls (`guard` / `advise` / `off`, threshold `40%`, dimmed threshold block with an explanatory note when off), long-idle KV-cache TTL cold-read guard controls (`idleColdReadMinutes`, `idleColdReadMode`, `idleColdReadThreshold`), and editable per-model `thresholdsByModel` rules (including per-model `accountSwitchThreshold`, `idleColdReadMinutes`, `idleColdReadMode`, and `idleColdReadThreshold`).
-- Live `--doctor` diagnostics: desktop probe, Switch Guard Mode with resolved 512K threshold, `idleColdReadStatus`, config layers, sibling Compact Guard detection, the sanitized 20-event `recentHistory` ring buffer, actionable `healthWarnings`, and recent conversations showing live `cacheHitPct` and switch-action telemetry (`guard_blocked` / `advised` / `deduped_by_sibling` / `manual_compact`).
+- Account-switch cold-read guard controls (`guard` / `advise` / `off`, threshold `40%`, dimmed threshold block with an explanatory note when off), long-idle KV-cache TTL cold-read guard controls (`idleColdReadMinutes`, `idleColdReadMode`, `idleColdReadThreshold`), opt-in **Auto-Handoff & Fresh Conversation** controls (`autoHandoffMode` `off` / `ask` / `auto`, global **circuit breakers** disclosure for hourly/daily/interval/chain-depth caps, and opt-in **headless background fallback** with live resolved threshold badge), and editable per-model `thresholdsByModel` rules (including per-model `accountSwitchThreshold`, `idleColdReadMinutes`, `idleColdReadMode`, and `idleColdReadThreshold`).
+- Live `--doctor` diagnostics: desktop probe, Switch Guard Mode with resolved 512K threshold, `idleColdReadStatus`, `autoHandoffStatus` (mode, headless fallback, 24h budget ledger) and `afkAutoFocus` telemetry, config layers, sibling Compact Guard detection, the sanitized 20-event `recentHistory` ring buffer, actionable `healthWarnings`, and recent conversations showing live `cacheHitPct` and switch-action telemetry (`guard_blocked` / `advised` / `deduped_by_sibling` / `manual_compact`).
 
 The panel runs as a local stdio MCP server (`mcp_config.json` → `scripts/mcp_launcher.mjs` → `scripts/settings_mcp.py`; Python 3 stdlib only, Node.js built-ins only). App-only tools (`get_settings`, `save_settings`, `reset_settings`, `test_toast`, `manage_queue`) declare `_meta.ui.visibility: ["app"]`, so they stay hidden from the model inside the Antigravity App. The UI is a single self-contained HTML file (`assets/settings-ui.html`) with zero external scripts, fonts, or CDN links.
 
@@ -88,6 +90,28 @@ Live `cacheHitPct` and switch telemetry (`guard_blocked`, `advised`, `deduped_by
 
 ---
 
+## What's New in v1.7.0
+
+- **Opt-In Auto-Handoff & Fresh Conversation (`autoHandoffMode`: `"off"` default / `"ask"` / `"auto"`)**:
+  - **Default `"off"` (Zero Token Injection preserved)**: out of the box, Auto-Compact still injects `0` model tokens and shows a read-only handoff advisory card when `maxAutoCompactions` is reached.
+  - **Empirically calibrated inflection (`4` compactions)**: post-compaction baselines stay lean through compactions `#1–#4`, then inflate at `#5+` alongside multi-hop summary drift. When enabled, once compactions reach the inflection point and context hits `trigger` on a clean turn end (`NO_TOOL_CALL`, `fullyIdle`, `continuationActive == false`, non-subagent, non-`dryRun`), the `Stop` hook fires a **single-shot** official `{"decision": "continue", "reason": "..."}` (persisted atomically before returning, failing closed to `allow` on state/budget write errors so it can never loop):
+    - `"ask"`: writes a concise, sanitized handoff doc under `~/.agents/handoffs/<project-key>/`, prints the copyable opener prompt, and asks before creating a new conversation.
+    - `"auto"`: writes the handoff doc and calls Antigravity's official local `CreateConversation` API only when genuinely approved and unfinished work remains (verified lowercase model slug; completed milestones stop cleanly without spawning a new conversation).
+  - **Global Python-Enforced Circuit Breakers (`.auto_compact_handoff_budget.json`)**: prevents runaway cross-conversation chains with locked global caps across all conversations — `autoHandoffMaxPerHour` (default `3`, `0..100`), `autoHandoffMaxPerDay` (default `12`, `0..500`), `autoHandoffMinIntervalSeconds` (default `600`, `0..86400`), and `autoHandoffMaxChainDepth` (default `3`, `0..20`, tracked per project with 6h inactivity reset plus `[handoff-depth:N]` tag parsing).
+  - **Opt-In Headless Background Fallback (`headlessHandoffFallback`: `false` default; `headlessHandoffThreshold`: `"70%"`; `headlessHandoffMinGenCount`: `6` (`1..200`); `headlessHandoffStallSeconds`: `300` (`0..86400`))**: closes the background-tab loop gap (e.g. a fresh conversation spawned by `CreateConversation` while Desktop UI stays on another tab) without stealing OS window focus — using live desktop probe telemetry, if a conversation stalls unable to desktop-compact for the configured stall window, has enough generations, and reaches the fallback threshold, it fires headless auto-handoff through the exact same global circuit breakers.
+- **Critical-Only Desktop Toast with Shared Dedup**: `desktopToast` now fires only for critical events (`auto_handoff`, `handoff_limit`), with duplicate suppression on the shared `.agy_toast_dedup.json` consumed by sibling Compact Guard — quiet during routine triggers, queueing, and safety-gate skips.
+- **Opt-In Windows AFK Auto-Focus (`afkAutoFocus`: `false` default; `afkIdleSeconds`: `45`, `15..3600`)**:
+  - Windows-only opt-in. Only activates when keyboard/mouse idle `>= afkIdleSeconds`, the screen is unlocked, no modifier is held, and Antigravity's window title already matches the queued tab; it restores the previous foreground window immediately afterward.
+- **Diagnostics & Settings Panel**: `--doctor`, the Visual Settings Panel, and `settings_mcp` snapshots expose `autoHandoffStatus` (including live 24h `budgetStatus`), `afkAutoFocus` / `afkIdleSeconds`, resolved `headlessHandoffThreshold` on 512K/200K/1M, `auto_handoff` history events, and health warnings (`auto_handoff_no_threshold`, `auto_handoff_trigger_off`, `headless_fallback_with_handoff_off`, `headless_threshold_off`, `headless_below_trigger`).
+- **v1.6.1 Hardening Highlights**:
+  - Log-rotation & 72h account-switch cache TTL correctness, including canonicalized scan cache invalidation.
+  - Windows Gate 5 non-text clipboard safety and post-Gate-5 active-title re-check before sending keystrokes.
+  - Queue watcher resilience (gate exceptions, adaptive poll backoff for active users, dead-watcher respawn from `Stop`, stale lock handling).
+  - Settings MCP hardening: ownership-checked locked config save/reset, locked `clear_queue`, `PLUGIN_ROOT` fallback, protocol allowlist, `lowerLayerModelKeys`, and `commandText` control-character validation; node launcher `windowsHide: true`.
+  - CI hygiene gates: version/key parity, LF endings, I18N key parity, README anchors/links, and inline JS syntax checks.
+
+---
+
 ## What's New in v1.6.0
 
 - **Long-Idle / KV-Cache TTL Cold-Read Guard (`idleColdReadMinutes`, `idleColdReadMode`, `idleColdReadThreshold`)**: Opt-in (`0` = off by default) `PreInvocation` protection when returning to a high-context session after a long pause (per-model overridable via `thresholdsByModel`, e.g., `5m` for Claude), with 4 notice styles, `/compact` exemption, and atomic `.agy_idle_cold_*.claim` coordination with Compact Guard.
@@ -101,7 +125,7 @@ Live `cacheHitPct` and switch telemetry (`guard_blocked`, `advised`, `deduped_by
   - `compact`: 1-line `>` blockquote pill for ultra-minimal or CLI TUI workflows.
   - `detailed`: classic multi-line explanatory format.
   - `off`: suppresses inline `metadata.user_markdown` cards completely.
-- **Optional Native Desktop Toast (`desktopToast: false`)**: Non-blocking, fail-open, zero-dependency OS notifications (Windows WinRT Toast, macOS `osascript`, Linux `notify-send`) on successful trigger, safety-gate skip, or handoff limit — even when `noticeStyle: "off"`.
+- **Optional Native Desktop Toast (`desktopToast: false`)**: Non-blocking, fail-open, zero-dependency OS notifications (Windows WinRT Toast, macOS `osascript`, Linux `notify-send`) for **critical events only** (auto-handoff and compaction-limit pause) with shared `.agy_toast_dedup.json` duplicate suppression — stays quiet during routine triggers, background queueing, and safety-gate skips, even when `noticeStyle: "off"`.
 - **Enhanced `--doctor` Diagnostics**: Reports `noticeStyle`, `desktopToast`, `backgroundQueue`, `backgroundWaitSeconds`, `accountSwitchStatus`, `idleColdReadStatus`, live queued conversations, shared background watcher status, the sanitized 20-event `recentHistory` ring buffer, and actionable `healthWarnings`.
 
 ---
@@ -182,8 +206,9 @@ Per-model overrides in `thresholdsByModel` apply on top using longest case-insen
 
 Supported `AUTO_COMPACT_*` environment variables:
 - **Config paths & runtime**: `AUTO_COMPACT_CONFIG`, `AUTO_COMPACT_QUEUE_PATH`, `AUTO_COMPACT_LS_LOG_PATH`, `AUTO_COMPACT_PYTHON`, `AUTO_COMPACT_UI_HTML`
-- **Thresholds & model rules**: `AUTO_COMPACT_TRIGGER` / `AUTO_COMPACT_TRIGGER_PCT`, `AUTO_COMPACT_RESET_BELOW` / `AUTO_COMPACT_RESET_BELOW_PCT`, `AUTO_COMPACT_ACCOUNT_SWITCH_THRESHOLD`, `AUTO_COMPACT_IDLE_COLD_READ_THRESHOLD`, `AUTO_COMPACT_THRESHOLDS_BY_MODEL`
+- **Thresholds & model rules**: `AUTO_COMPACT_TRIGGER` / `AUTO_COMPACT_TRIGGER_PCT`, `AUTO_COMPACT_RESET_BELOW` / `AUTO_COMPACT_RESET_BELOW_PCT`, `AUTO_COMPACT_ACCOUNT_SWITCH_THRESHOLD`, `AUTO_COMPACT_IDLE_COLD_READ_THRESHOLD`, `AUTO_COMPACT_HEADLESS_HANDOFF_THRESHOLD`, `AUTO_COMPACT_THRESHOLDS_BY_MODEL`
 - **Cold-read guards**: `AUTO_COMPACT_ACCOUNT_SWITCH_GUARD`, `AUTO_COMPACT_IDLE_COLD_READ_MINUTES`, `AUTO_COMPACT_IDLE_COLD_READ_MODE`
+- **Auto-handoff, headless fallback & AFK**: `AUTO_COMPACT_AUTO_HANDOFF_MODE`, `AUTO_COMPACT_AUTO_HANDOFF_MAX_PER_HOUR`, `AUTO_COMPACT_AUTO_HANDOFF_MAX_PER_DAY`, `AUTO_COMPACT_AUTO_HANDOFF_MIN_INTERVAL_SEC`, `AUTO_COMPACT_AUTO_HANDOFF_MAX_CHAIN_DEPTH`, `AUTO_COMPACT_HEADLESS_HANDOFF_FALLBACK`, `AUTO_COMPACT_HEADLESS_HANDOFF_STALL_SEC` (alias `AUTO_COMPACT_HEADLESS_HANDOFF_MIN_STALL_SEC`), `AUTO_COMPACT_HEADLESS_HANDOFF_MIN_GEN_COUNT`, `AUTO_COMPACT_AFK_AUTO_FOCUS`, `AUTO_COMPACT_AFK_IDLE_SECONDS`
 - **Queue, timing & cooldowns**: `AUTO_COMPACT_COOLDOWN_SEC`, `AUTO_COMPACT_SOFT_RETRY_SEC`, `AUTO_COMPACT_MIN_CALLS`, `AUTO_COMPACT_MAX_COMPACTIONS`, `AUTO_COMPACT_WAIT_FOR_FOCUS_SEC`, `AUTO_COMPACT_BACKGROUND_WAIT_SEC`, `AUTO_COMPACT_SETTLE_SEC`, `AUTO_COMPACT_FOCUS_POLL_SEC`, `AUTO_COMPACT_IDLE_SEC`
 - **Switches & notices**: `AUTO_COMPACT_ENABLED`, `AUTO_COMPACT_DRY_RUN`, `AUTO_COMPACT_REQUIRE_FOREGROUND`, `AUTO_COMPACT_REQUIRE_TITLE_MATCH`, `AUTO_COMPACT_STRICT_DRAFT_CHECK`, `AUTO_COMPACT_SKIP_SUBAGENTS`, `AUTO_COMPACT_NOTIFY_ON_SKIP`, `AUTO_COMPACT_DEDUPLICATE_COMPACT_GUARD` (alias `AUTO_COMPACT_DEDUPLICATE_WITH_COMPACT_GUARD`), `AUTO_COMPACT_BACKGROUND_QUEUE`, `AUTO_COMPACT_DESKTOP_TOAST`, `AUTO_COMPACT_NOTICE_STYLE`, `AUTO_COMPACT_COMMAND_TEXT`, `AUTO_COMPACT_LANG`
 
@@ -200,6 +225,9 @@ python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --show
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set trigger=280K --set backgroundWaitSeconds=1800 --set noticeStyle=card --set desktopToast=true
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set 'thresholdsByModel={"claude":{"trigger":"62%","cooldownSeconds":1200,"backgroundWaitSeconds":1800}}'
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set idleColdReadMinutes=30 --set idleColdReadMode=advise --set idleColdReadThreshold=35%
+
+# Opt-in auto-handoff, headless background fallback, and Windows AFK auto-focus
+python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set autoHandoffMode=ask --set headlessHandoffFallback=true --set afkAutoFocus=true --set afkIdleSeconds=45
 
 # Test all 5 safety gates without sending keystrokes (Dry-Run)
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set dryRun=true
@@ -239,6 +267,17 @@ python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --reset
   "idleColdReadMinutes": 0,
   "idleColdReadMode": "advise",
   "idleColdReadThreshold": "35%",
+  "autoHandoffMode": "off",
+  "autoHandoffMaxPerHour": 3,
+  "autoHandoffMaxPerDay": 12,
+  "autoHandoffMinIntervalSeconds": 600,
+  "autoHandoffMaxChainDepth": 3,
+  "headlessHandoffFallback": false,
+  "headlessHandoffThreshold": "70%",
+  "headlessHandoffMinGenCount": 6,
+  "headlessHandoffStallSeconds": 300,
+  "afkAutoFocus": false,
+  "afkIdleSeconds": 45,
   "dryRun": false,
   "language": "auto",
   "thresholdsByModel": {}

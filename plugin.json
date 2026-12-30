@@ -1,8 +1,8 @@
 {
   "name": "auto-compact",
   "displayName": "Auto-Compact",
-  "version": "1.6.0",
-  "description": "Low-risk, 5-gate automatic /compact plugin for Google Antigravity Desktop with visual MCP App settings panel, persistent multi-conversation background queue, wait-for-focus polling, customizable notice styles & optional desktop toast, account-switch & long-idle KV-cache TTL cold-read guards, sanitized 20-event local telemetry history, --doctor health warnings, workspace & per-model thresholds, Compact Guard deduplication, macOS 5-gate parity, zero client patching, and zero model token injection.",
+  "version": "1.7.0",
+  "description": "Low-risk, 5-gate automatic /compact plugin for Google Antigravity Desktop with visual MCP App settings panel, persistent multi-conversation background queue, wait-for-focus polling, customizable notice styles & critical-only desktop toast, workspace & per-model thresholds, opt-in auto-handoff with global circuit breakers, headless background fallback, opt-in Windows AFK auto-focus, Compact Guard deduplication, macOS 5-gate parity, zero client patching, and zero model token injection by default.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "YOIMIYA66",

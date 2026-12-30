@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "enabled": True,

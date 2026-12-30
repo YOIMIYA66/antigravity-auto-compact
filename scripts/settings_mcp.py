@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Auto-Compact v1.6.0 visual settings panel MCP App server (stdlib only).
+"""Auto-Compact v1.7.0 visual settings panel MCP App server (stdlib only).
 
 Implements:
 - MCP 2025-03-26 stdio JSON-RPC (newline-delimited UTF-8)
@@ -27,7 +27,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import auto_compact as ac  # noqa: E402
 
 SERVER_NAME = "auto-compact-settings"
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 PROTOCOL_VERSION = "2025-03-26"
 _SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26")
 UI_PROTOCOL_VERSION = "2026-01-26"
@@ -47,6 +47,8 @@ _BOOL_KEYS = frozenset({
     "notifyOnSkip",
     "desktopToast",
     "deduplicateWithCompactGuard",
+    "headlessHandoffFallback",
+    "afkAutoFocus",
     "dryRun",
 })
 _INT_KEYS = frozenset({
@@ -56,7 +58,30 @@ _INT_KEYS = frozenset({
     "maxAutoCompactions",
     "waitForFocusSeconds",
     "backgroundWaitSeconds",
+    "autoHandoffMaxPerHour",
+    "autoHandoffMaxPerDay",
+    "autoHandoffMinIntervalSeconds",
+    "autoHandoffMaxChainDepth",
+    "headlessHandoffMinGenCount",
+    "headlessHandoffStallSeconds",
+    "afkIdleSeconds",
 })
+_INT_RANGES = {
+    "backgroundWaitSeconds": (0, _MAX_BG_WAIT),
+    "autoHandoffMaxPerHour": (0, int(getattr(ac, "MAX_AUTO_HANDOFF_PER_HOUR", 100))),
+    "autoHandoffMaxPerDay": (0, int(getattr(ac, "MAX_AUTO_HANDOFF_PER_DAY", 500))),
+    "autoHandoffMinIntervalSeconds": (0, int(getattr(ac, "MAX_AUTO_HANDOFF_MIN_INTERVAL", 86400))),
+    "autoHandoffMaxChainDepth": (0, int(getattr(ac, "MAX_AUTO_HANDOFF_CHAIN_DEPTH", 20))),
+    "headlessHandoffMinGenCount": (
+        int(getattr(ac, "MIN_HEADLESS_MIN_GEN_COUNT", 1)),
+        int(getattr(ac, "MAX_HEADLESS_MIN_GEN_COUNT", 200)),
+    ),
+    "headlessHandoffStallSeconds": (0, int(getattr(ac, "MAX_HEADLESS_STALL_SECONDS", 86400))),
+    "afkIdleSeconds": (
+        int(getattr(ac, "MIN_AFK_IDLE_SECONDS", 15)),
+        int(getattr(ac, "MAX_AFK_IDLE_SECONDS", 3600)),
+    ),
+}
 _FLOAT_KEYS = frozenset({
     "settleDelaySeconds",
     "focusPollSeconds",
@@ -67,6 +92,7 @@ _THRESHOLD_KEYS = frozenset({
     "resetBelow",
     "accountSwitchThreshold",
     "idleColdReadThreshold",
+    "headlessHandoffThreshold",
 })
 _MAX_IDLE_COLD_READ_MINUTES = 1440
 _RESOLVABLE_OVERRIDE_KEYS = tuple(
@@ -79,11 +105,15 @@ _RESOLVABLE_OVERRIDE_KEYS = tuple(
 _VALID_IDLE_COLD_READ_MODES = tuple(
     getattr(ac, "VALID_IDLE_COLD_READ_MODES", ("advise", "guard", "off"))
 )
+_VALID_AUTO_HANDOFF_MODES = tuple(
+    getattr(ac, "VALID_AUTO_HANDOFF_MODES", ("off", "ask", "auto"))
+)
 _THRESHOLD_RESOLVE_KEYS = (
     "trigger",
     "resetBelow",
     "accountSwitchThreshold",
     "idleColdReadThreshold",
+    "headlessHandoffThreshold",
 )
 
 
@@ -105,7 +135,12 @@ def _validate_bool(key: str, value: Any) -> bool:
     return value
 
 
-def _validate_int(key: str, value: Any, max_value: Optional[int] = None) -> int:
+def _validate_int(
+    key: str,
+    value: Any,
+    max_value: Optional[int] = None,
+    min_value: int = 0,
+) -> int:
     if not _is_number(value):
         raise ValueError(f"{key} must be a non-negative number")
     num = float(value)
@@ -114,6 +149,8 @@ def _validate_int(key: str, value: Any, max_value: Optional[int] = None) -> int:
     if num != int(num):
         raise ValueError(f"{key} must be an integer")
     result = int(num)
+    if result < min_value:
+        raise ValueError(f"{key} must be >= {min_value}")
     if max_value is not None and result > max_value:
         raise ValueError(f"{key} must be <= {max_value}")
     return result
@@ -212,8 +249,10 @@ def _validate_config_value(key: str, value: Any) -> Any:
     if key in _BOOL_KEYS:
         return _validate_bool(key, value)
     if key in _INT_KEYS:
-        max_value = _MAX_BG_WAIT if key == "backgroundWaitSeconds" else None
-        return _validate_int(key, value, max_value=max_value)
+        bounds = _INT_RANGES.get(key)
+        if bounds is not None:
+            return _validate_int(key, value, max_value=bounds[1], min_value=bounds[0])
+        return _validate_int(key, value)
     if key in _FLOAT_KEYS:
         return _validate_float(key, value)
     if key in _THRESHOLD_KEYS:
@@ -231,6 +270,10 @@ def _validate_config_value(key: str, value: Any) -> Any:
     if key == "idleColdReadMode":
         if not isinstance(value, str) or value.strip().lower() not in _VALID_IDLE_COLD_READ_MODES:
             raise ValueError(f"idleColdReadMode must be one of: {', '.join(_VALID_IDLE_COLD_READ_MODES)}")
+        return value.strip().lower()
+    if key == "autoHandoffMode":
+        if not isinstance(value, str) or value.strip().lower() not in _VALID_AUTO_HANDOFF_MODES:
+            raise ValueError(f"autoHandoffMode must be one of: {', '.join(_VALID_AUTO_HANDOFF_MODES)}")
         return value.strip().lower()
     if key == "language":
         if not isinstance(value, str) or value.strip().lower() not in _VALID_LANGUAGES:
@@ -477,10 +520,55 @@ def build_state_snapshot(
     idle_cold_read_status = doctor.get("idleColdReadStatus")
     if not isinstance(idle_cold_read_status, dict):
         idle_cold_read_status = default_idle_status
+    default_auto_handoff_status = {
+        "mode": cfg.get("autoHandoffMode", ac.DEFAULT_CONFIG["autoHandoffMode"]),
+        "maxPerHour": cfg.get("autoHandoffMaxPerHour", ac.DEFAULT_CONFIG["autoHandoffMaxPerHour"]),
+        "maxPerDay": cfg.get("autoHandoffMaxPerDay", ac.DEFAULT_CONFIG["autoHandoffMaxPerDay"]),
+        "minIntervalSeconds": cfg.get(
+            "autoHandoffMinIntervalSeconds",
+            ac.DEFAULT_CONFIG["autoHandoffMinIntervalSeconds"],
+        ),
+        "maxChainDepth": cfg.get(
+            "autoHandoffMaxChainDepth",
+            ac.DEFAULT_CONFIG["autoHandoffMaxChainDepth"],
+        ),
+        "headlessFallback": bool(
+            cfg.get("headlessHandoffFallback", ac.DEFAULT_CONFIG["headlessHandoffFallback"])
+        ),
+        "headlessThreshold": cfg.get(
+            "headlessHandoffThreshold",
+            ac.DEFAULT_CONFIG["headlessHandoffThreshold"],
+        ),
+        "headlessResolvedOn512k": resolved_512k["headlessHandoffThreshold"]["label"],
+        "headlessResolvedOn200k": resolved_200k["headlessHandoffThreshold"]["label"],
+        "headlessStallSeconds": cfg.get(
+            "headlessHandoffStallSeconds",
+            ac.DEFAULT_CONFIG["headlessHandoffStallSeconds"],
+        ),
+        "headlessMinGenCount": cfg.get(
+            "headlessHandoffMinGenCount",
+            ac.DEFAULT_CONFIG["headlessHandoffMinGenCount"],
+        ),
+        "budgetStatus": {},
+    }
+    auto_handoff_status = doctor.get("autoHandoffStatus")
+    if not isinstance(auto_handoff_status, dict):
+        auto_handoff_status = default_auto_handoff_status
+    afk_auto_focus = doctor.get("afkAutoFocus")
+    if not isinstance(afk_auto_focus, bool):
+        afk_auto_focus = bool(
+            cfg.get("afkAutoFocus", ac.DEFAULT_CONFIG["afkAutoFocus"])
+        )
+    afk_idle_seconds = doctor.get("afkIdleSeconds")
+    if not isinstance(afk_idle_seconds, int) or isinstance(afk_idle_seconds, bool):
+        afk_idle_seconds = cfg.get("afkIdleSeconds", ac.DEFAULT_CONFIG["afkIdleSeconds"])
     doctor["recentHistory"] = recent_history
     doctor["historySummary"] = history_summary
     doctor["healthWarnings"] = health_warnings
     doctor["idleColdReadStatus"] = idle_cold_read_status
+    doctor["autoHandoffStatus"] = auto_handoff_status
+    doctor["afkAutoFocus"] = afk_auto_focus
+    doctor["afkIdleSeconds"] = afk_idle_seconds
 
     try:
         queue_path = ac.queue_file_path(Path.home() / ".gemini" / "antigravity")
@@ -538,11 +626,15 @@ def build_state_snapshot(
         "validNoticeStyles": list(ac._VALID_NOTICE_STYLES),
         "validAccountSwitchModes": list(ac._VALID_ACCOUNT_SWITCH_MODES),
         "validIdleColdReadModes": list(_VALID_IDLE_COLD_READ_MODES),
+        "validAutoHandoffModes": list(_VALID_AUTO_HANDOFF_MODES),
         "modelOverrideKeys": list(_RESOLVABLE_OVERRIDE_KEYS),
         "resolvableModelOverrideKeys": list(_RESOLVABLE_OVERRIDE_KEYS),
         "lowerLayerModelKeys": lower_layer_model_keys,
         "doctor": doctor,
         "idleColdReadStatus": idle_cold_read_status,
+        "autoHandoffStatus": auto_handoff_status,
+        "afkAutoFocus": afk_auto_focus,
+        "afkIdleSeconds": afk_idle_seconds,
         "recentHistory": recent_history,
         "historySummary": history_summary,
         "healthWarnings": health_warnings,
@@ -567,6 +659,11 @@ def _snapshot_summary(snap: Dict[str, Any]) -> str:
         f"noticeStyle={cfg.get('noticeStyle')}, desktopToast={cfg.get('desktopToast')}, "
         f"accountSwitchGuard={cfg.get('accountSwitchGuard')} ({cfg.get('accountSwitchThreshold')}), "
         f"idleColdRead={cfg.get('idleColdReadMode')} ({cfg.get('idleColdReadMinutes')}m, {cfg.get('idleColdReadThreshold')}), "
+        f"autoHandoff={cfg.get('autoHandoffMode')} "
+        f"(headless={cfg.get('headlessHandoffFallback')}@{cfg.get('headlessHandoffThreshold')}, "
+        f"budget={cfg.get('autoHandoffMaxPerHour')}/h,{cfg.get('autoHandoffMaxPerDay')}/d, "
+        f"depth<={cfg.get('autoHandoffMaxChainDepth')}), "
+        f"afkAutoFocus={cfg.get('afkAutoFocus')} ({cfg.get('afkIdleSeconds')}s), "
         f"backgroundQueue={cfg.get('backgroundQueue')} "
         f"(wait={cfg.get('backgroundWaitSeconds')}s)."
     )
@@ -603,7 +700,7 @@ _CWD_PROP = {
 OPEN_SETTINGS_TOOL = _tool_def(
     "open_settings",
     "Auto-Compact Settings",
-    f"Open the Auto-Compact v{VERSION} visual settings panel (master switch, live notice style preview, desktop toast test, background queue, thresholds, 5 safety gates, per-model overrides, and --doctor diagnostics).",
+    f"Open the Auto-Compact v{VERSION} visual settings panel (master switch, live notice style preview, desktop toast test, background queue, thresholds, 5 safety gates, opt-in auto-handoff & headless fallback, AFK auto-focus, per-model overrides, and --doctor diagnostics).",
     {
         "type": "object",
         "properties": {"cwd": _CWD_PROP},

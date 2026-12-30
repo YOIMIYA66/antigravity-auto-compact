@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Auto-Compact Settings</title>
-<!-- Auto-Compact Settings UI v1.6.0 -->
+<!-- Auto-Compact Settings UI v1.7.0 -->
 <style>
 :root {
   color-scheme: light dark;
@@ -610,7 +610,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   pointer-events: none;
 }
 .sub-block { display: flex; flex-direction: column; gap: 6px; transition: opacity 0.15s ease; }
-.sub-block.dimmed, .field-grid.dimmed { opacity: 0.52; }
+.sub-block.dimmed, .field-grid.dimmed, .row.dimmed { opacity: 0.52; }
 .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .field-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 6px; }
 .field-label { font-size: 12px; font-weight: 600; color: var(--text); }
@@ -983,7 +983,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   "use strict";
 
   var APP_URI = "ui://auto-compact/settings.html";
-  var UI_VERSION = "1.6.0";
+  var UI_VERSION = "1.7.0";
   var SAMPLE_CAP = 512000;
   var SMALL_CAP = 200000;
   var LARGE_CAP = 1000000;
@@ -996,7 +996,17 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   var NOTICE_STYLES = ["card", "compact", "detailed", "off"];
   var ACCOUNT_SWITCH_MODES = ["guard", "advise", "off"];
   var IDLE_COLD_READ_MODES = ["advise", "guard", "off"];
-  var THRESHOLD_KEYS = ["trigger", "resetBelow", "accountSwitchThreshold", "idleColdReadThreshold"];
+  var AUTO_HANDOFF_MODES = ["off", "ask", "auto"];
+  var RANGE_CHECKS = [
+    ["autoHandoffMaxPerHour", 0, 100],
+    ["autoHandoffMaxPerDay", 0, 500],
+    ["autoHandoffMinIntervalSeconds", 0, 86400],
+    ["autoHandoffMaxChainDepth", 0, 20],
+    ["headlessHandoffMinGenCount", 1, 200],
+    ["headlessHandoffStallSeconds", 0, 86400],
+    ["afkIdleSeconds", 15, 3600]
+  ];
+  var THRESHOLD_KEYS = ["trigger", "resetBelow", "accountSwitchThreshold", "idleColdReadThreshold", "headlessHandoffThreshold"];
   var MODEL_KEYS = ["trigger", "resetBelow", "accountSwitchThreshold", "idleColdReadThreshold", "idleColdReadMinutes", "idleColdReadMode", "cooldownSeconds", "minCallsSinceCompact", "maxAutoCompactions", "waitForFocusSeconds", "backgroundWaitSeconds"];
 
   var DEFAULT_CFG = {
@@ -1027,6 +1037,17 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     idleColdReadMinutes: 0,
     idleColdReadMode: "advise",
     idleColdReadThreshold: "35%",
+    autoHandoffMode: "off",
+    autoHandoffMaxPerHour: 3,
+    autoHandoffMaxPerDay: 12,
+    autoHandoffMinIntervalSeconds: 600,
+    autoHandoffMaxChainDepth: 3,
+    headlessHandoffFallback: false,
+    headlessHandoffThreshold: "70%",
+    headlessHandoffMinGenCount: 6,
+    headlessHandoffStallSeconds: 300,
+    afkAutoFocus: false,
+    afkIdleSeconds: 45,
     dryRun: false,
     language: "auto",
     thresholdsByModel: {}
@@ -1083,7 +1104,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       ariaSwModeGroup: "Account-switch guard mode",
       notifSection: "Notifications & language",
       toast: "Desktop toast notifications",
-      toastHint: "Native OS banner on trigger, safety-gate hold, or handoff limit.",
+      toastHint: "Critical OS banners only (auto-handoff or compaction limit) with shared duplicate suppression — quiet during routine triggers, queueing, and skips.",
       testToast: "Test toast",
       testToastSending: "Sending...",
       toastSent: "Test toast sent",
@@ -1334,7 +1355,46 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       openConfig: "Open",
       openConfigOk: "Opened config file",
       openConfigFailed: "Host does not support opening files directly",
-      dirtyTab: "Unsaved changes"
+      dirtyTab: "Unsaved changes",
+      autoHoTitle: "Auto-Handoff & Fresh Conversation (Opt-In)",
+      autoHoSub: "Once compactions reach the inflection point and context hits trigger again, run a one-shot Stop continuation to write a handoff doc and open a clean conversation.",
+      autoHoMode: "Handoff automation mode",
+      autoHoModeOff: "Off (0-Token)",
+      autoHoModeAsk: "Write & Ask",
+      autoHoModeAuto: "Full Auto",
+      autoHoModeHintOff: "Default 0-token mode: never injects Stop continuations; shows an advisory handoff card only.",
+      autoHoModeHintAsk: "Writes a sanitized handoff doc + copyable opener block once at threshold, then asks before creating a new conversation.",
+      autoHoModeHintAuto: "Writes a sanitized handoff doc and calls Antigravity's native CreateConversation API automatically (1 continuation turn at threshold).",
+      autoHoOffNote: "Auto-handoff is off — 0 model tokens injected on all turns.",
+      ariaAutoHoModeGroup: "Auto-handoff mode",
+      autoHoHeadlessTitle: "Headless background fallback",
+      autoHoHeadlessHint: "If a background or unfocused conversation stalls unable to desktop-compact, bypass UI keystrokes and trigger headless auto-handoff at this threshold through the same global circuit breakers.",
+      autoHoHeadlessThr: "Fallback threshold",
+      autoHoHeadlessThrHint: "Must stay above trigger (recommended: 70%) so normal desktop compaction always tries first.",
+      autoHoHeadlessStall: "Min background stall",
+      autoHoHeadlessStallHint: "Seconds stalled unable to compact before headless fallback can fire (default: 300s).",
+      autoHoHeadlessGen: "Min LLM turns",
+      autoHoHeadlessGenHint: "Minimum generation rows in SQLite before headless fallback fires (1-200, default: 6).",
+      autoHoBreakersToggle: "Global circuit breakers (rate & chain-depth limits)",
+      autoHoMaxHour: "Max per hour",
+      autoHoMaxDay: "Max per day",
+      autoHoMinInterval: "Min interval",
+      autoHoMaxDepth: "Max chain depth",
+      autoHoBreakersHint: "Python-enforced global ledger across all conversations (0 disables an individual cap).",
+      afkTitle: "AFK Auto-Focus (Windows, Opt-In)",
+      afkToggle: "Enable AFK auto-focus",
+      afkHint: "Windows-only opt-in. Only activates when keyboard/mouse idle >= afkIdleSeconds, the screen is unlocked, no modifier is held, and Antigravity's window title already matches the queued tab. Restores the previous foreground window immediately afterward.",
+      afkIdle: "AFK idle threshold",
+      afkIdleHint: "Seconds of keyboard/mouse idle before AFK auto-focus may engage (15-3600, default 45).",
+      afkOffNote: "AFK auto-focus is off — background tabs wait for you to return manually.",
+      errIntRange: "Enter an integer between {min} and {max}.",
+      errAfkIdle: "Enter an integer between 15 and 3600.",
+      probeAutoHandoffKey: "Auto-Handoff",
+      probeAfkKey: "AFK Auto-Focus",
+      eventAutoHandoff: "auto-handoff",
+      outcomeAutoHandoff: "auto-handoff",
+      outcomeAutoHandoffDryRun: "auto-handoff (dry-run)",
+      outcomeAutoHandoffBudgetBlocked: "auto-handoff (budget limit)"
     },
     zh: {
       appTitle: "Auto-Compact",
@@ -1380,7 +1440,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       ariaSwModeGroup: "切号保护模式",
       notifSection: "桌面通知与语言",
       toast: "系统桌面 Toast 通知",
-      toastHint: "触发成功、闸门拦截或达到交接上限时发送原生通知。",
+      toastHint: "仅对关键事件（自动交接 / 达压缩上限）弹系统通知并自动去重，常规压缩、排队与跳过不打扰。",
       testToast: "发送测试通知",
       testToastSending: "发送中...",
       toastSent: "测试通知已发送",
@@ -1631,7 +1691,46 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       openConfig: "打开",
       openConfigOk: "已打开配置文件",
       openConfigFailed: "当前宿主不支持直接打开文件",
-      dirtyTab: "有未保存更改"
+      dirtyTab: "有未保存更改",
+      autoHoTitle: "自动交接与新开会话（可选开启）",
+      autoHoSub: "当压缩次数达到拐点且上下文再次触达触发线时，通过官方 Stop 续行一次性写入交接文档并打开干净的新会话。",
+      autoHoMode: "自动交接模式",
+      autoHoModeOff: "关闭（0-Token）",
+      autoHoModeAsk: "写交接并询问",
+      autoHoModeAuto: "全自动开新对话",
+      autoHoModeHintOff: "默认 0-Token 模式：绝不注入 Stop 续行指令，仅展示交接建议卡片。",
+      autoHoModeHintAsk: "达到阈值后自动写入脱敏交接文档并打印可复制开场词，确认后再新开会话。",
+      autoHoModeHintAuto: "达到阈值后自动写入交接文档，并调用 Antigravity 官方 CreateConversation 接口直接开启新会话（仅触发一次续行）。",
+      autoHoOffNote: "自动交接已关闭——全流程保持零模型 Token 注入。",
+      ariaAutoHoModeGroup: "自动交接模式",
+      autoHoHeadlessTitle: "后台无界面兜底交接",
+      autoHoHeadlessHint: "当后台或非聚焦标签页长期无法执行桌面 /compact 时，达到此阈值后绕过键鼠直接触发无界面自动交接，并共用同一套全局熔断器。",
+      autoHoHeadlessThr: "兜底触发阈值",
+      autoHoHeadlessThrHint: "建议高于 trigger（推荐 70%），确保常规桌面压缩始终优先尝试。",
+      autoHoHeadlessStall: "后台最小滞留时长",
+      autoHoHeadlessStallHint: "后台入队或无法压缩持续满该秒数后才允许兜底触发（默认 300 秒）。",
+      autoHoHeadlessGen: "最小模型调用轮次",
+      autoHoHeadlessGenHint: "会话至少累积该次数 LLM 调用后才允许兜底触发（1-200，默认 6 轮）。",
+      autoHoBreakersToggle: "全局安全熔断器（频率与链式深度硬上限）",
+      autoHoMaxHour: "每小时上限",
+      autoHoMaxDay: "每日上限",
+      autoHoMinInterval: "最小间隔",
+      autoHoMaxDepth: "最大链式深度",
+      autoHoBreakersHint: "由 Python 全局账本跨会话硬强制（填 0 表示关闭单项限制）。",
+      afkTitle: "AFK 自动聚焦（Windows 可选开启）",
+      afkToggle: "启用 AFK 自动聚焦",
+      afkHint: "仅 Windows 可选开启。只有当键鼠空闲 ≥ afkIdleSeconds、屏幕已解锁、未按住任何修饰键，且 Antigravity 窗口标题已与排队标签页匹配时才会激活；激活后立即恢复此前的前台窗口。",
+      afkIdle: "AFK 空闲阈值",
+      afkIdleHint: "键鼠需持续空闲的秒数，达到后才允许 AFK 自动聚焦生效（15-3600，默认 45）。",
+      afkOffNote: "AFK 自动聚焦已关闭——后台标签页会继续等待你手动切回。",
+      errIntRange: "请输入 {min} 到 {max} 之间的整数。",
+      errAfkIdle: "请输入 15 到 3600 之间的整数。",
+      probeAutoHandoffKey: "自动交接",
+      probeAfkKey: "AFK 自动聚焦",
+      eventAutoHandoff: "自动交接",
+      outcomeAutoHandoff: "已触发自动交接",
+      outcomeAutoHandoffDryRun: "自动交接（演练）",
+      outcomeAutoHandoffBudgetBlocked: "自动交接（熔断拦截）"
     }
   };
 
@@ -1664,6 +1763,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   var touched = {};
   var submitAttempted = false;
   var advOpen = false;
+  var breakersOpen = false;
   var previewTier = "skip";
   var rulerCap = SAMPLE_CAP;
   var hostCapabilities = null;
@@ -1835,7 +1935,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var ov = rawOverride;
       var row = { pattern: pat };
       MODEL_KEYS.forEach(function (k) {
-        var isThresh = k === "trigger" || k === "resetBelow" || k === "accountSwitchThreshold" || k === "idleColdReadThreshold";
+        var isThresh = THRESHOLD_KEYS.indexOf(k) !== -1;
         row[k] = ov[k] === undefined ? "" : (ov[k] === null ? (isThresh ? "off" : "") : String(ov[k]));
       });
       out.push(row);
@@ -1864,7 +1964,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       MODEL_KEYS.forEach(function (k) {
         var raw = String(row[k] == null ? "" : row[k]).trim();
         if (!raw) return;
-        if (k === "trigger" || k === "resetBelow" || k === "accountSwitchThreshold" || k === "idleColdReadThreshold") ov[k] = isOffToken(raw) ? "off" : raw;
+        if (THRESHOLD_KEYS.indexOf(k) !== -1) ov[k] = isOffToken(raw) ? "off" : raw;
         else if (k === "idleColdReadMode") ov[k] = raw.toLowerCase();
         else ov[k] = parseInt(raw, 10);
       });
@@ -1908,7 +2008,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   function collectErrors() {
     var errs = {};
     if (!draft) return errs;
-    ["trigger", "resetBelow", "accountSwitchThreshold", "idleColdReadThreshold"].forEach(function (k) {
+    THRESHOLD_KEYS.forEach(function (k) {
       var m = validateThreshold(draft[k]);
       if (m) errs[k] = m;
     });
@@ -1916,6 +2016,14 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var raw = String(draft[k] == null ? "" : draft[k]).trim();
       var n = Number(raw);
       if (raw === "" || !isFinite(n) || Math.floor(n) !== n || n < 0) errs[k] = t("errNonNegInt");
+    });
+    RANGE_CHECKS.forEach(function (rc) {
+      var key = rc[0], lo = rc[1], hi = rc[2];
+      var raw = String(draft[key] == null ? "" : draft[key]).trim();
+      var n = Number(raw);
+      if (raw === "" || !isFinite(n) || Math.floor(n) !== n || n < lo || n > hi) {
+        errs[key] = key === "afkIdleSeconds" ? t("errAfkIdle") : t("errIntRange", { min: lo, max: hi });
+      }
     });
     var idleMinRaw = String(draft.idleColdReadMinutes == null ? "" : draft.idleColdReadMinutes).trim();
     var idleMinN = Number(idleMinRaw);
@@ -1949,7 +2057,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       MODEL_KEYS.forEach(function (k) {
         var raw = String(row[k] == null ? "" : row[k]).trim();
         if (!raw) return;
-        if (k === "trigger" || k === "resetBelow" || k === "accountSwitchThreshold" || k === "idleColdReadThreshold") {
+        if (THRESHOLD_KEYS.indexOf(k) !== -1) {
           var tm = validateThreshold(raw);
           if (tm) errs["m-" + idx + "-" + k] = tm;
         } else if (k === "idleColdReadMinutes") {
@@ -1989,8 +2097,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
 
   var TAB_DIRTY_KEYS = {
     overview: ["enabled", "dryRun", "noticeStyle", "desktopToast", "notifyOnSkip", "language"],
-    queue: ["trigger", "resetBelow", "backgroundQueue", "backgroundWaitSeconds", "cooldownSeconds", "softSkipRetrySeconds", "minCallsSinceCompact", "maxAutoCompactions", "waitForFocusSeconds", "focusPollSeconds"],
-    safety: ["accountSwitchGuard", "accountSwitchThreshold", "idleColdReadMode", "idleColdReadMinutes", "idleColdReadThreshold", "requireForeground", "requireTitleMatch", "strictDraftCheck", "skipSubagents", "deduplicateWithCompactGuard", "idleSeconds", "settleDelaySeconds", "commandText", "thresholdsByModel"],
+    queue: ["trigger", "resetBelow", "backgroundQueue", "backgroundWaitSeconds", "cooldownSeconds", "softSkipRetrySeconds", "minCallsSinceCompact", "maxAutoCompactions", "waitForFocusSeconds", "focusPollSeconds", "afkAutoFocus", "afkIdleSeconds"],
+    safety: ["accountSwitchGuard", "accountSwitchThreshold", "idleColdReadMode", "idleColdReadMinutes", "idleColdReadThreshold", "autoHandoffMode", "autoHandoffMaxPerHour", "autoHandoffMaxPerDay", "autoHandoffMinIntervalSeconds", "autoHandoffMaxChainDepth", "headlessHandoffFallback", "headlessHandoffThreshold", "headlessHandoffMinGenCount", "headlessHandoffStallSeconds", "requireForeground", "requireTitleMatch", "strictDraftCheck", "skipSubagents", "deduplicateWithCompactGuard", "idleSeconds", "settleDelaySeconds", "commandText", "thresholdsByModel"],
     diagnostics: []
   };
 
@@ -2031,7 +2139,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     db_changed: "outcomeDbChanged",
     unsupported_os: "outcomeUnsupportedOs",
     dry_run: "outcomeDryRun",
-    handoff_limit: "outcomeHandoffLimit"
+    handoff_limit: "outcomeHandoffLimit",
+    auto_handoff: "outcomeAutoHandoff",
+    auto_handoff_dry_run: "outcomeAutoHandoffDryRun",
+    auto_handoff_budget_blocked: "outcomeAutoHandoffBudgetBlocked"
   };
 
   function outcomeLabel(raw) {
@@ -2048,6 +2159,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       idle_blocked: "eventIdleBlocked",
       idle_advised: "eventIdleAdvised",
       handoff_limit: "eventHandoff",
+      auto_handoff: "eventAutoHandoff",
       manual_compact: "eventManual"
     };
     return map[action] ? t(map[action]) : (action || t("eventOther"));
@@ -2090,9 +2202,15 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         idleColdReadMode: cfg.idleColdReadMode,
         idleColdReadMinutes: cfg.idleColdReadMinutes,
         idleColdReadThreshold: cfg.idleColdReadThreshold,
+        autoHandoffMode: cfg.autoHandoffMode,
+        headlessHandoffFallback: cfg.headlessHandoffFallback,
+        headlessHandoffThreshold: cfg.headlessHandoffThreshold,
+        afkAutoFocus: cfg.afkAutoFocus,
+        afkIdleSeconds: cfg.afkIdleSeconds,
         backgroundQueue: cfg.backgroundQueue
       },
       idleColdReadStatus: idle,
+      autoHandoffStatus: doc.autoHandoffStatus || (state && state.autoHandoffStatus) || {},
       healthWarnings: warnings,
       historySummary: doc.historySummary || (state && state.historySummary) || {},
       backgroundQueue: {
@@ -2448,10 +2566,25 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       validNoticeStyles: NOTICE_STYLES.slice(),
       validAccountSwitchModes: ACCOUNT_SWITCH_MODES.slice(),
       validIdleColdReadModes: IDLE_COLD_READ_MODES.slice(),
+      validAutoHandoffModes: AUTO_HANDOFF_MODES.slice(),
       modelOverrideKeys: MODEL_KEYS.slice(),
       resolvableModelOverrideKeys: MODEL_KEYS.slice(),
       lowerLayerModelKeys: [],
       idleColdReadStatus: { mode: "advise", minutes: 0, threshold: "35%" },
+      autoHandoffStatus: {
+        mode: "off",
+        maxPerHour: 3,
+        maxPerDay: 12,
+        minIntervalSeconds: 600,
+        maxChainDepth: 3,
+        headlessFallback: false,
+        headlessThreshold: "70%",
+        headlessStallSeconds: 300,
+        headlessMinGenCount: 6,
+        budgetStatus: {}
+      },
+      afkAutoFocus: false,
+      afkIdleSeconds: 45,
       recentHistory: [],
       historySummary: { totalEvents: 0, autoCompacts: 0, queued: 0, coldReadsGuarded: 0, handoffs: 0 },
       healthWarnings: [],
@@ -2459,6 +2592,20 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         liveProbe: { supported: true, processName: "antigravity.exe", windowTitle: "Antigravity Preview", isAntigravityForeground: true, idleSeconds: 1.2 },
         accountSwitchStatus: { guardMode: "guard", threshold: "40%", logFound: false, lastSwitchTimestamp: null, lastSwitchAttempt: null },
         idleColdReadStatus: { mode: "advise", minutes: 0, threshold: "35%" },
+        autoHandoffStatus: {
+          mode: "off",
+          maxPerHour: 3,
+          maxPerDay: 12,
+          minIntervalSeconds: 600,
+          maxChainDepth: 3,
+          headlessFallback: false,
+          headlessThreshold: "70%",
+          headlessStallSeconds: 300,
+          headlessMinGenCount: 6,
+          budgetStatus: {}
+        },
+        afkAutoFocus: false,
+        afkIdleSeconds: 45,
         siblingCompactGuardDetected: false,
         configSources: { pluginBundled: ["config.json"], workspace: { path: null, loaded: false }, pluginData: { path: null, loaded: false }, userGlobal: { path: "~/.gemini/config/auto-compact.json", loaded: false }, envOverrides: [] },
         backgroundQueueStatus: { watcherActive: false, queuedCount: 0, queuedConversations: [] },
@@ -2780,7 +2927,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   }
 
   function refreshLiveWidgets() {
-    ["trigger", "resetBelow", "accountSwitchThreshold", "idleColdReadThreshold"].forEach(function (k) {
+    ["trigger", "resetBelow", "accountSwitchThreshold", "idleColdReadThreshold", "headlessHandoffThreshold"].forEach(function (k) {
       var badge = document.querySelector('[data-badge="' + k + '"]');
       if (badge) {
         badge.textContent = tokenBadge(draft[k]);
@@ -2825,6 +2972,13 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       idleThrChips[n].classList.toggle("active", thrActive);
       idleThrChips[n].setAttribute("aria-pressed", thrActive ? "true" : "false");
     }
+    var hlThrVal = String(draft.headlessHandoffThreshold || "").trim().toLowerCase();
+    var hlThrChips = document.querySelectorAll('[data-action="ho-headless-preset"]');
+    for (var hln = 0; hln < hlThrChips.length; hln++) {
+      var hlActive = String(hlThrChips[hln].getAttribute("data-val") || "").trim().toLowerCase() === hlThrVal;
+      hlThrChips[hln].classList.toggle("active", hlActive);
+      hlThrChips[hln].setAttribute("aria-pressed", hlActive ? "true" : "false");
+    }
     var swStrip = document.getElementById("swGuardStrip");
     if (swStrip) swStrip.innerHTML = renderSwitchGuardStrip();
     var ruler = document.getElementById("rulerBox");
@@ -2847,9 +3001,11 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   function numInput(key, label, hint, opts) {
     opts = opts || {};
     var step = opts.step || (opts.float ? "0.1" : "1");
+    var minAttr = opts.min != null ? opts.min : 0;
+    var maxAttr = opts.max != null ? ' max="' + esc(opts.max) + '"' : "";
     return '<div class="field">' +
       '<label class="field-label" for="f-' + key + '">' + esc(label) + '</label>' +
-      '<div class="input-wrap"><input class="input num" id="f-' + key + '" type="number" inputmode="decimal" min="0" step="' + step + '"' +
+      '<div class="input-wrap"><input class="input num" id="f-' + key + '" type="number" inputmode="decimal" min="' + esc(minAttr) + '"' + maxAttr + ' step="' + step + '"' +
         ' data-bind="' + key + '" data-kind="' + (opts.float ? "float" : "int") + '" data-err-key="' + key + '" value="' + esc(draft[key]) + '">' +
         (opts.suffix ? '<span class="suffix">' + esc(opts.suffix) + '</span>' : '') + '</div>' +
       '<div class="field-error" id="err-' + key + '"></div>' +
@@ -3081,7 +3237,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
             '</div></div>' +
           '</details>' +
         '</div>' +
-      '</section>'
+      '</section>' +
+      renderAfkCard()
     );
   }
 
@@ -3163,6 +3320,89 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
             '</div>' +
           '</div>' +
           (idleMode === "off" ? '<span class="field-hint">' + esc(t("idleOffNote")) + '</span>' : '') +
+        '</div>' +
+      '</section>'
+    );
+  }
+
+  function renderAutoHandoffCard() {
+    var hoMode = draft.autoHandoffMode || "off";
+    var hoModes = (state.validAutoHandoffModes && state.validAutoHandoffModes.length) ? state.validAutoHandoffModes : AUTO_HANDOFF_MODES;
+    var hoModeNames = { off: t("autoHoModeOff"), ask: t("autoHoModeAsk"), auto: t("autoHoModeAuto") };
+    var hoModeHints = { off: t("autoHoModeHintOff"), ask: t("autoHoModeHintAsk"), auto: t("autoHoModeHintAuto") };
+    var hoModeChips = hoModes.map(function (m) {
+      var active = hoMode === m;
+      return '<button type="button" class="chip' + (active ? " active" : "") + '" data-action="set-ho-mode" data-mode="' + esc(m) + '" aria-pressed="' + (active ? "true" : "false") + '">' + esc(hoModeNames[m] || m) + '</button>';
+    }).join("");
+    var hlEnabled = !!draft.headlessHandoffFallback;
+    var hlThrVal = draft.headlessHandoffThreshold == null ? "off" : (String(draft.headlessHandoffThreshold).trim() || "off");
+    var hlThrOff = parseThresholdLocal(hlThrVal, SAMPLE_CAP) === null;
+    var hlPresets = ["65%", "70%", "75%", "80%"].map(function (p) {
+      var active = hlThrVal.toLowerCase() === p.toLowerCase();
+      return '<button type="button" class="chip' + (active ? " active" : "") + '" data-action="ho-headless-preset" data-val="' + esc(p) + '" aria-pressed="' + (active ? "true" : "false") + '">' + esc(p) + '</button>';
+    }).join("");
+    return (
+      '<section class="panel-group">' +
+        '<div class="group-head"><div><h2 class="group-title">' + esc(t("autoHoTitle")) + '</h2>' +
+          '<p class="group-desc">' + esc(t("autoHoSub")) + '</p></div></div>' +
+        '<div class="group-body">' +
+          '<div class="row">' +
+            '<div class="row-text"><div class="row-title">' + esc(t("autoHoMode")) + '</div>' +
+              '<div class="row-desc">' + esc(hoModeHints[hoMode] || hoModeHints.off) + '</div></div>' +
+            '<div class="row-right"><div class="preset-chips" role="group" aria-label="' + esc(t("ariaAutoHoModeGroup")) + '">' + hoModeChips + '</div></div>' +
+          '</div>' +
+          '<div class="row' + (hoMode === "off" ? " dimmed" : "") + '" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border)">' +
+            '<div class="row-text"><div class="row-title">' + esc(t("autoHoHeadlessTitle")) + '</div>' +
+              '<div class="row-desc">' + esc(t("autoHoHeadlessHint")) + '</div></div>' +
+            '<div class="row-right">' + switchControl("headlessHandoffFallback", t("autoHoHeadlessTitle")) + '</div>' +
+          '</div>' +
+          '<div class="field-grid' + ((hoMode === "off" || !hlEnabled) ? " dimmed" : "") + '" style="margin-top:10px">' +
+            '<div class="field">' +
+              '<div class="field-head"><label class="field-label" for="f-headlessHandoffThreshold">' + esc(t("autoHoHeadlessThr")) + '</label>' +
+                '<span class="token-pill' + (hlThrOff ? " off" : "") + '" data-badge="headlessHandoffThreshold">' + esc(tokenBadge(hlThrVal)) + '</span></div>' +
+              '<div class="preset-row" style="margin:0">' + hlPresets + '</div>' +
+              '<input class="input mono" id="f-headlessHandoffThreshold" type="text" data-bind="headlessHandoffThreshold" data-kind="threshold" data-err-key="headlessHandoffThreshold" value="' + esc(hlThrVal) + '" placeholder="70%" spellcheck="false">' +
+              '<div class="field-error" id="err-headlessHandoffThreshold"></div>' +
+              '<span class="field-hint">' + esc(t("autoHoHeadlessThrHint")) + '</span>' +
+            '</div>' +
+            '<div class="field-grid" style="margin-top:0">' +
+              numInput("headlessHandoffStallSeconds", t("autoHoHeadlessStall"), t("autoHoHeadlessStallHint"), { min: 0, max: 86400, suffix: "s" }) +
+              numInput("headlessHandoffMinGenCount", t("autoHoHeadlessGen"), t("autoHoHeadlessGenHint"), { min: 1, max: 200 }) +
+            '</div>' +
+          '</div>' +
+          '<details class="adv-details" id="breakersDetails"' + (breakersOpen ? " open" : "") + '>' +
+            '<summary>' + esc(t("autoHoBreakersToggle")) + '</summary>' +
+            '<div class="adv-body">' +
+              '<div class="field-grid">' +
+                numInput("autoHandoffMaxPerHour", t("autoHoMaxHour"), "", { max: 100 }) +
+                numInput("autoHandoffMaxPerDay", t("autoHoMaxDay"), "", { max: 500 }) +
+                numInput("autoHandoffMinIntervalSeconds", t("autoHoMinInterval"), "", { max: 86400, suffix: "s" }) +
+                numInput("autoHandoffMaxChainDepth", t("autoHoMaxDepth"), "", { max: 20 }) +
+              '</div>' +
+              '<span class="field-hint" style="display:block;margin-top:6px">' + esc(t("autoHoBreakersHint")) + '</span>' +
+            '</div>' +
+          '</details>' +
+          (hoMode === "off" ? '<span class="field-hint" style="display:block;margin-top:8px">' + esc(t("autoHoOffNote")) + '</span>' : '') +
+        '</div>' +
+      '</section>'
+    );
+  }
+
+  function renderAfkCard() {
+    var afkOn = !!draft.afkAutoFocus;
+    return (
+      '<section class="panel-group">' +
+        '<div class="group-head"><div><h2 class="group-title">' + esc(t("afkTitle")) + '</h2>' +
+          '<p class="group-desc">' + esc(t("afkHint")) + '</p></div></div>' +
+        '<div class="group-body">' +
+          '<div class="row">' +
+            '<div class="row-text"><div class="row-title">' + esc(t("afkToggle")) + '</div></div>' +
+            '<div class="row-right">' + switchControl("afkAutoFocus", t("afkToggle")) + '</div>' +
+          '</div>' +
+          '<div class="field-grid' + (afkOn ? "" : " dimmed") + '" style="margin-top:10px;max-width:300px">' +
+            numInput("afkIdleSeconds", t("afkIdle"), t("afkIdleHint"), { min: 15, max: 3600, suffix: "s" }) +
+          '</div>' +
+          (afkOn ? '' : '<span class="field-hint" style="display:block;margin-top:8px">' + esc(t("afkOffNote")) + '</span>') +
         '</div>' +
       '</section>'
     );
@@ -3270,6 +3510,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         '</div>' +
       '</section>' +
       renderIdleColdReadCard() +
+      renderAutoHandoffCard() +
       '<section class="panel-group">' +
         '<div class="group-head"><div><h2 class="group-title">' + esc(t("safetyTitle")) + '</h2>' +
           '<p class="group-desc">' + esc(t("safetySub")) + '</p></div></div>' +
@@ -3422,6 +3663,24 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       : swModeLabel + " · " + thresholdLabel(swThrRaw, SAMPLE_CAP);
     var swSafeCls = swModeEff === "off" ? "pill-muted" : (swModeEff === "advise" ? "pill-info" : "pill-ok");
 
+    var hoStatus = doc.autoHandoffStatus || (state && state.autoHandoffStatus) || {};
+    var hoModeEff = String(hoStatus.mode || draft.autoHandoffMode || "off").toLowerCase();
+    var hoModeLabels = { off: t("autoHoModeOff"), ask: t("autoHoModeAsk"), auto: t("autoHoModeAuto") };
+    var hoHlEff = hoStatus.headlessFallback != null ? !!hoStatus.headlessFallback : !!draft.headlessHandoffFallback;
+    var hoHlThr = String(hoStatus.headlessThreshold || draft.headlessHandoffThreshold || "70%");
+    var hoBudget = hoStatus.budgetStatus || {};
+    var hoDayUsed = Number(hoBudget.eventsLastDay || 0);
+    var hoDayMax = Number(hoStatus.maxPerDay != null ? hoStatus.maxPerDay : (draft.autoHandoffMaxPerDay != null ? draft.autoHandoffMaxPerDay : 12));
+    var hoSafeVal = hoModeEff === "off"
+      ? t("autoHoModeOff")
+      : (hoModeLabels[hoModeEff] || hoModeEff) +
+        (hoHlEff ? (" · HL@" + hoHlThr) : "") +
+        (hoDayMax > 0 ? (" · " + hoDayUsed + "/" + hoDayMax + "d") : "");
+    var hoSafeCls = hoModeEff === "off" ? "pill-muted" : (hoModeEff === "ask" ? "pill-info" : "pill-ok");
+    var afkEff = doc.afkAutoFocus != null ? !!doc.afkAutoFocus : !!(state && state.afkAutoFocus != null ? state.afkAutoFocus : draft.afkAutoFocus);
+    var afkIdleEff = doc.afkIdleSeconds != null ? doc.afkIdleSeconds : (draft.afkIdleSeconds != null ? draft.afkIdleSeconds : 45);
+    var afkSafeVal = afkEff ? (t("yes") + " · " + afkIdleEff + "s") : t("no");
+
     var probeHtml = probe.supported === false
       ? '<div class="empty-state empty-box">' + esc(t("probeUnsupported")) + (probe.reason ? ' (' + esc(probe.reason) + ')' : '') + '</div>'
       : '<div class="probe-grid">' +
@@ -3431,6 +3690,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
           '<div class="probe-cell"><div class="probe-key">' + esc(t("probeIdle")) + '</div><div class="probe-val num">' + esc(probe.idleSeconds != null ? probe.idleSeconds + "s" : "—") + '</div></div>' +
           '<div class="probe-cell"><div class="probe-key">' + esc(t("probeAccountSwitch")) + '</div><div class="probe-val mono">' + esc(swDisplay) + '</div></div>' +
           '<div class="probe-cell"><div class="probe-key">' + esc(t("probeSwGuardKey")) + '</div><div class="probe-val"><span class="pill ' + swSafeCls + '">' + esc(swSafeVal) + '</span></div></div>' +
+          '<div class="probe-cell"><div class="probe-key">' + esc(t("probeAutoHandoffKey")) + '</div><div class="probe-val"><span class="pill ' + hoSafeCls + '">' + esc(hoSafeVal) + '</span></div></div>' +
+          '<div class="probe-cell"><div class="probe-key">' + esc(t("probeAfkKey")) + '</div><div class="probe-val"><span class="pill ' + (afkEff ? "pill-info" : "pill-muted") + '">' + esc(afkSafeVal) + '</span></div></div>' +
         '</div>';
 
     var bundled = (src.pluginBundled || []).length;
@@ -3879,7 +4140,11 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         var pp = firstErr.closest(".tab-panel");
         if (pp && pp.id) selectTab(pp.id.replace("panel-", ""), false);
         var det = firstErr.closest("details");
-        if (det) { det.open = true; advOpen = true; }
+        if (det) {
+          det.open = true;
+          if (det.id === "breakersDetails") breakersOpen = true;
+          else advOpen = true;
+        }
         if (firstErr.focus) firstErr.focus();
       }
       return;
@@ -4123,6 +4388,24 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       }
       return;
     }
+    if (action === "set-ho-mode") {
+      var hoModeAct = target.getAttribute("data-mode");
+      if (hoModeAct && draft) {
+        draft.autoHandoffMode = hoModeAct;
+        renderAll();
+        focusSelector('[data-action="set-ho-mode"][data-mode="' + hoModeAct + '"]');
+      }
+      return;
+    }
+    if (action === "ho-headless-preset") {
+      var hlAct = target.getAttribute("data-val");
+      if (hlAct && draft) {
+        draft.headlessHandoffThreshold = hlAct;
+        renderAll();
+        focusSelector('[data-action="ho-headless-preset"][data-val="' + hlAct + '"]');
+      }
+      return;
+    }
     if (action === "copy-diagnostics") { runCopyDiagnostics(); return; }
     if (action === "open-config") { runOpenConfig(target.getAttribute("data-path") || ""); return; }
     if (action === "set-sw-mode") {
@@ -4281,6 +4564,11 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   appEl.addEventListener("toggle", function (ev) {
     if (ev.target && ev.target.id === "advDetails") {
       advOpen = !!ev.target.open;
+      reportSize();
+      return;
+    }
+    if (ev.target && ev.target.id === "breakersDetails") {
+      breakersOpen = !!ev.target.open;
       reportSize();
       return;
     }

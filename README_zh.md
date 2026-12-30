@@ -6,8 +6,9 @@
   <p>
     <a href="./README.md">English</a> ·
     <a href="#工作原理架构图">架构图</a> ·
-    <a href="#可视化设置面板mcp-app--v160">可视化设置</a> ·
+    <a href="#可视化设置面板mcp-app--v170">可视化设置</a> ·
     <a href="#切号冷读智能保护">切号保护</a> ·
+    <a href="#v170-自动交接与新开会话可选开启">v1.7.0 自动交接</a> ·
     <a href="#实测拐点与默认阈值">实测默认阈值</a> ·
     <a href="#五重安全闸门windows--macos-完整对齐">五重安全闸门</a> ·
     <a href="#双插件协同对比">双插件对比</a> ·
@@ -29,14 +30,15 @@
 
 ## 为什么做 Auto-Compact？
 
-Google Antigravity 桌面端内置自动压缩要拖到 **`~495k–512k`（`~97%`）** 才触发。**Auto-Compact v1.6** 采用能实现真·自动压缩前提下风险最低的纯本地架构：
+Google Antigravity 桌面端内置自动压缩要拖到 **`~495k–512k`（`~97%`）** 才触发。**Auto-Compact v1.7** 采用能实现真·自动压缩前提下风险最低的纯本地架构：
 
-1. **绝不修改客户端二进制、绝不注入 Electron DOM、绝不调用未公开内部 RPC、绝不联网**。
+1. **绝不修改客户端二进制、绝不注入 Electron DOM、绝不调用未公开内部 RPC、绝不联网**（仅可选开启 `autoHandoffMode=auto` 时调用 Antigravity 官方本地 `CreateConversation` 接口）。
 2. 借助官方 `Stop` + `PreInvocation` Hook 只读本地 SQLite（`?mode=ro`）。
 3. **持久化多会话后台队列（`backgroundQueue: true`，默认 `1800s` / 30 分钟）**：在会话 A 发完任务后切去会话 B/C 忙 5–20 分钟，单个轻量共享守护进程统一照看所有待压缩会话（绝不抢焦点、绝不碰剪贴板）；若 SQLite 发现你已手动 `/compact` 或发了新消息会**自动移出队列**；等你切回任意待压缩标签页并停手 `idleSeconds` 秒，立即无感自动 `/compact`。
 4. **Windows 与 macOS 五重安全闸门完整对齐**，全部放行后发送官方快捷键 **`Ctrl/Cmd+I` → `/compact ` → `Enter`** —— 服务端视角与你手动输入 `/compact` 回车 **100% 完全一致**。
-5. **可定制提醒样式（`card` / `compact` / `detailed` / `off`）+ 可选原生桌面 Toast（`desktopToast`）**：默认 `card` 样式采用 Antigravity 原生渲染的 GitHub Alert 卡片（`> [!NOTE]` / `> [!IMPORTANT]`）与 10 格可视化进度条（`▰`/`▱`），`0` Token 模型注入。
+5. **可定制提醒样式（`card` / `compact` / `detailed` / `off`）+ 可选原生桌面 Toast（`desktopToast`）**：默认 `card` 样式采用 Antigravity 原生渲染的 GitHub Alert 卡片（`> [!NOTE]` / `> [!IMPORTANT]`）与 10 格可视化进度条（`▰`/`▱`），`0` Token 模型注入；桌面 Toast 仅对关键事件（自动交接 / 达压缩上限）弹出，并通过共享 `.agy_toast_dedup.json` 去重。
 6. **切号冷读智能保护（`accountSwitchGuard`，默认 `"guard"`）**：零隐私风险地追踪本地 `language_server.log`，在 `PreInvocation` 按上下文分三档防护，避免切换 Google 账号后首轮 `0%` KV 缓存冷读的高额消耗。
+7. **可选自动交接与无界面兜底（`autoHandoffMode`，默认 `"off"`）**：通过官方 Stop 一次性续行写入脱敏交接文档并开启干净新会话（`"ask"` / `"auto"`），由 Python 全局熔断器硬限制频率与链式深度，并提供可选后台 `headlessHandoffFallback` 与 Windows 专用可选 `afkAutoFocus` / `afkIdleSeconds`。
 
 > 可与纯提醒姊妹插件 **[Compact Guard](https://github.com/YOIMIYA66/antigravity-compact-guard)** 完美协同（`48%` 提前提醒 → `55%` 自动压缩 → `62%` 红线兜底，双插件自动去重不叠卡片）。
 
@@ -52,19 +54,19 @@ Google Antigravity 桌面端内置自动压缩要拖到 **`~495k–512k`（`~97%
 
 ---
 
-## 可视化设置面板（MCP App） — v1.6.0
+## 可视化设置面板（MCP App） — v1.7.0
 
-Auto-Compact v1.6.0 内置零外部依赖的 **Antigravity MCP App** 可视化设置面板，可通过以下入口打开：
+Auto-Compact v1.7.0 内置零外部依赖的 **Antigravity MCP App** 可视化设置面板，可通过以下入口打开：
 1. **左侧边栏 → 插件（Plugins）** 全页视图（`global` 入口）；
 2. **侧边面板 `+` 菜单 → 概览（Overview）→ 插件**（`aux_pane` 入口）；
 3. 插件详情页的 **Suggested Prompts** 快捷提示（**Open Auto-Compact visual settings panel**）。
 
 所有配置均可视化完成：
-- 总开关 `enabled`、`dryRun` 演练模式、4 种 `noticeStyle`（`card` / `compact` / `detailed` / `off`）带**实时预览**（支持 **4 个交互式实时预览档位**：`safety-gate skip`、`account-switch`、`handoff` 与 `idle_cold_read`，并随 `guard`/`advise` 模式实时切换）、`desktopToast` 与一键**发送测试通知**按钮，支持 `中文 / English` 双语界面。
-- 多会话 `backgroundQueue`、`backgroundWaitSeconds` 快捷预设，以及**实时队列面板**（可移除单个会话或一键清空）。
+- 总开关 `enabled`、`dryRun` 演练模式、4 种 `noticeStyle`（`card` / `compact` / `detailed` / `off`）带**实时预览**（支持 **4 个交互式实时预览档位**：`safety-gate skip`、`account-switch`、`handoff` 与 `idle_cold_read`，并随 `guard`/`advise` 模式实时切换）、仅关键事件触发的 `desktopToast`（自动交接 / 压缩上限，共享 `.agy_toast_dedup.json` 去重）与一键**发送测试通知**按钮，支持 `中文 / English` 双语界面。
+- 多会话 `backgroundQueue`、`backgroundWaitSeconds` 快捷预设、**实时队列面板**（可移除单个会话或一键清空），以及可选 **AFK 自动聚焦**控制（`afkAutoFocus`、`afkIdleSeconds`，仅 Windows）。
 - 触发/重置阈值（实时显示 `≈ 282K / 512K` 换算徽章）、冷却时间与五重安全闸门。
-- 切号冷读保护控制（`guard` / `advise` / `off`、阈值 `40%`，关闭时阈值区块自动变淡并提示软拦截失效）、长时闲置 KV 缓存 TTL 冷读守卫控制（`idleColdReadMinutes`、`idleColdReadMode`、`idleColdReadThreshold`），以及可视化的按模型 `thresholdsByModel` 规则编辑（支持按模型覆盖 `accountSwitchThreshold`、`idleColdReadMinutes`、`idleColdReadMode` 与 `idleColdReadThreshold`）。
-- 实时 `--doctor` 诊断：桌面探测、带 512K 解析阈值的切号保护模式、`idleColdReadStatus`、配置层级、Compact Guard 检测、脱敏的 20 条 `recentHistory` 环形记录、可操作的 `healthWarnings`，以及近期会话的实时 `cacheHitPct` 与切号动作遥测（`guard_blocked` / `advised` / `deduped_by_sibling` / `manual_compact`）。
+- 切号冷读保护控制（`guard` / `advise` / `off`、阈值 `40%`，关闭时阈值区块自动变淡并提示软拦截失效）、长时闲置 KV 缓存 TTL 冷读守卫控制（`idleColdReadMinutes`、`idleColdReadMode`、`idleColdReadThreshold`）、可选 **自动交接与新开会话**控制（`autoHandoffMode` `off` / `ask` / `auto`、可折叠的全局**安全熔断器**面板及每小时/每日/最小间隔/最大链式深度上限、可选**后台无界面兜底交接**与实时阈值徽章），以及可视化的按模型 `thresholdsByModel` 规则编辑（支持按模型覆盖 `accountSwitchThreshold`、`idleColdReadMinutes`、`idleColdReadMode` 与 `idleColdReadThreshold`）。
+- 实时 `--doctor` 诊断：桌面探测、带 512K 解析阈值的切号保护模式、`idleColdReadStatus`、`autoHandoffStatus`（模式、兜底交接、24h 预算账本）与 `afkAutoFocus` 遥测、配置层级、Compact Guard 检测、脱敏的 20 条 `recentHistory` 环形记录、可操作的 `healthWarnings`，以及近期会话的实时 `cacheHitPct` 与切号动作遥测（`guard_blocked` / `advised` / `deduped_by_sibling` / `manual_compact`）。
 
 面板以本地 stdio MCP 服务运行（`mcp_config.json` → `scripts/mcp_launcher.mjs` → `scripts/settings_mcp.py`，仅用 Python 3 标准库与 Node.js 内置模块）。仅应用可见的工具（`get_settings`、`save_settings`、`reset_settings`、`test_toast`、`manage_queue`）声明了 `_meta.ui.visibility: ["app"]`，在 Antigravity App 中对模型隐藏。设置界面为单文件自包含 HTML（`assets/settings-ui.html`），不含任何外部脚本、字体或 CDN 链接。
 
@@ -87,6 +89,27 @@ Auto-Compact v1.6.0 内置零外部依赖的 **Antigravity MCP App** 可视化�
 
 ---
 
+## v1.7.0 自动交接与新开会话（可选开启）
+
+- **可选自动交接（`autoHandoffMode`：默认 `"off"` / `"ask"` / `"auto"`）**：
+  - **默认 `"off"`（保持零模型 Token 注入）**：开箱即用，达到 `maxAutoCompactions` 时仍只展示只读交接建议卡片，每轮注入 `0` Token。
+  - **实测拐点（`4` 次压缩）**：压缩 `#1–#4` 后摘要底座保持精简，`#5+` 开始膨胀并伴随多跳摘要漂移。开启后在达到拐点且上下文再次触达 `trigger` 的干净回合末尾（`NO_TOOL_CALL`、`fullyIdle`、`continuationActive == false`、非子代理、非 `dryRun`），`Stop` Hook 触发**一次性**官方 `{"decision": "continue", "reason": "..."}`（返回前原子持久化；状态/预算写入失败时 fail-closed 回退为 `allow`，绝不死循环）：
+    - `"ask"`：写入脱敏交接文档到 `~/.agents/handoffs/<project-key>/` 并打印可复制开场词，创建新会话前先询问。
+    - `"auto"`：写入交接文档，并仅在确实获得批准且仍有未完成工作时调用 Antigravity 官方本地 `CreateConversation` 接口（校验小写模型 slug）；在已完成里程碑或审批节点会保存交接并干净停止，不强行开新会话。
+  - **Python 全局熔断器（`.auto_compact_handoff_budget.json`）**：跨所有会话硬性限制自动交接频率与链式深度——`autoHandoffMaxPerHour`（默认 `3`，`0..100`）、`autoHandoffMaxPerDay`（默认 `12`，`0..500`）、`autoHandoffMinIntervalSeconds`（默认 `600`，`0..86400`）、`autoHandoffMaxChainDepth`（默认 `3`，`0..20`，按项目追踪，6 小时无活动重置并解析 `[handoff-depth:N]` 标签）。
+- **可选后台无界面兜底交接（`headlessHandoffFallback` 默认 `false`；`headlessHandoffThreshold` 默认 `"70%"`；`headlessHandoffMinGenCount` 默认 `6`（`1..200`）；`headlessHandoffStallSeconds` 默认 `300`（`0..86400`））**：基于实时桌面探测遥测，在不抢占 OS 窗口焦点的前提下补齐后台标签页闭环（例如 `CreateConversation` 新建但桌面 UI 仍停在另一标签页的会话）——当会话滞留无法执行桌面压缩达到设定时长、模型调用轮次足够且上下文达到兜底阈值时，通过同一套全局熔断器触发无界面自动交接。
+- **仅关键事件桌面 Toast 与共享去重**：`desktopToast` 现在只对关键事件（`auto_handoff`、`handoff_limit`）弹出，并与姊妹插件 Compact Guard 共用 `.agy_toast_dedup.json` 去重——常规触发、排队与安全闸门跳过时保持安静。
+- **可选 Windows AFK 自动聚焦（`afkAutoFocus` 默认 `false`；`afkIdleSeconds` 默认 `45`，`15..3600`）**：仅 Windows 可选开启。仅当键鼠空闲 `>= afkIdleSeconds`、屏幕已解锁、未按住修饰键，且 Antigravity 窗口标题已与排队标签页匹配时才会激活；激活后立即恢复此前的前台窗口。
+- **诊断与设置面板**：`--doctor`、可视化设置面板与 `settings_mcp` 快照均暴露 `autoHandoffStatus`（含 24h `budgetStatus`）、`afkAutoFocus` / `afkIdleSeconds`、512K/200K/1M 下的 `headlessHandoffThreshold` 解析值、`auto_handoff` 历史事件，以及健康告警（`auto_handoff_no_threshold`、`auto_handoff_trigger_off`、`headless_fallback_with_handoff_off`、`headless_threshold_off`、`headless_below_trigger`）。
+- **v1.6.1 加固要点**：
+  - 日志轮转与 72h 切号缓存 TTL 正确性，包括规范化扫描缓存失效。
+  - Windows Gate 5 非文本剪贴板保护，以及发送按键前对 Gate 5 后活动窗口标题的复核。
+  - 队列 Watcher 韧性（闸门异常、活跃用户自适应轮询退避、`Stop` 自动重启失活 Watcher、陈旧锁处理）。
+  - 设置 MCP 加固：带所有权检查的文件锁保存/重置、加锁 `clear_queue`、`PLUGIN_ROOT` 回退、协议白名单、`lowerLayerModelKeys`、`commandText` 控制字符校验；Node 启动器 `windowsHide: true`。
+  - CI 卫生门禁：版本/键一致性、LF 行尾、I18N 键一致性、README 锚点/链接与内联 JS 语法检查。
+
+---
+
 ## v1.6.0 重点升级
 
 - **长时闲置 / KV 缓存 TTL 冷读守卫（`idleColdReadMinutes` / `idleColdReadMode` / `idleColdReadThreshold`）**：默认关闭（`0` 分钟，零侵入），开启后在离开高上下文会话超过设定分钟数返回时提前提醒或单次软拦截，支持按模型覆盖（例如给 Claude 设为 `5` 分钟）、`/compact` 永久豁免以及与 Compact Guard 的 `.agy_idle_cold_*.claim` 原子互斥协同。
@@ -99,7 +122,7 @@ Auto-Compact v1.6.0 内置零外部依赖的 **Antigravity MCP App** 可视化�
   - `compact`：单行 `>` 胶囊提示，适合极简风格或 CLI TUI 用户。
   - `detailed`：经典多行完整说明格式。
   - `off`：静默关闭内联卡片注入。
-- **可选系统原生桌面 Toast（`desktopToast: false`）**：零依赖、非阻塞、失败不报错的操作系统通知（Windows WinRT Toast / macOS `osascript` / Linux `notify-send`），在触发成功、安全闸门拦截或达到 `handoff` 上限时提醒（即使 `noticeStyle: "off"` 也可单独启用）。
+- **可选系统原生桌面 Toast（`desktopToast: false`）**：零依赖、非阻塞、失败不报错的系统通知（Windows WinRT Toast / macOS `osascript` / Linux `notify-send`），仅对关键事件（自动交接与压缩上限暂停）弹出，并通过共享 `.agy_toast_dedup.json` 自动去重；常规触发、后台排队与安全闸门拦截保持安静（即使 `noticeStyle: "off"` 也可单独启用）。
 - **`--doctor` 体检增强**：展示 `noticeStyle`、`desktopToast`、`backgroundQueue`、`backgroundWaitSeconds`、`accountSwitchStatus`、`idleColdReadStatus`、当前排队中的后台会话列表、共享 Watcher 是否在线、脱敏的 20 条 `recentHistory` 环形记录以及可操作的 `healthWarnings`。
 
 ---
@@ -180,8 +203,9 @@ git clone https://github.com/YOIMIYA66/antigravity-auto-compact.git ~/.gemini/co
 
 支持的 `AUTO_COMPACT_*` 环境变量：
 - **配置路径与运行时**：`AUTO_COMPACT_CONFIG`、`AUTO_COMPACT_QUEUE_PATH`、`AUTO_COMPACT_LS_LOG_PATH`、`AUTO_COMPACT_PYTHON`、`AUTO_COMPACT_UI_HTML`
-- **阈值与模型规则**：`AUTO_COMPACT_TRIGGER` / `AUTO_COMPACT_TRIGGER_PCT`、`AUTO_COMPACT_RESET_BELOW` / `AUTO_COMPACT_RESET_BELOW_PCT`、`AUTO_COMPACT_ACCOUNT_SWITCH_THRESHOLD`、`AUTO_COMPACT_IDLE_COLD_READ_THRESHOLD`、`AUTO_COMPACT_THRESHOLDS_BY_MODEL`
+- **阈值与模型规则**：`AUTO_COMPACT_TRIGGER` / `AUTO_COMPACT_TRIGGER_PCT`、`AUTO_COMPACT_RESET_BELOW` / `AUTO_COMPACT_RESET_BELOW_PCT`、`AUTO_COMPACT_ACCOUNT_SWITCH_THRESHOLD`、`AUTO_COMPACT_IDLE_COLD_READ_THRESHOLD`、`AUTO_COMPACT_HEADLESS_HANDOFF_THRESHOLD`、`AUTO_COMPACT_THRESHOLDS_BY_MODEL`
 - **冷读守卫**：`AUTO_COMPACT_ACCOUNT_SWITCH_GUARD`、`AUTO_COMPACT_IDLE_COLD_READ_MINUTES`、`AUTO_COMPACT_IDLE_COLD_READ_MODE`
+- **自动交接、兜底交接与 AFK**：`AUTO_COMPACT_AUTO_HANDOFF_MODE`、`AUTO_COMPACT_AUTO_HANDOFF_MAX_PER_HOUR`、`AUTO_COMPACT_AUTO_HANDOFF_MAX_PER_DAY`、`AUTO_COMPACT_AUTO_HANDOFF_MIN_INTERVAL_SEC`、`AUTO_COMPACT_AUTO_HANDOFF_MAX_CHAIN_DEPTH`、`AUTO_COMPACT_HEADLESS_HANDOFF_FALLBACK`、`AUTO_COMPACT_HEADLESS_HANDOFF_STALL_SEC`（别名 `AUTO_COMPACT_HEADLESS_HANDOFF_MIN_STALL_SEC`）、`AUTO_COMPACT_HEADLESS_HANDOFF_MIN_GEN_COUNT`、`AUTO_COMPACT_AFK_AUTO_FOCUS`、`AUTO_COMPACT_AFK_IDLE_SECONDS`
 - **队列、计时与冷却**：`AUTO_COMPACT_COOLDOWN_SEC`、`AUTO_COMPACT_SOFT_RETRY_SEC`、`AUTO_COMPACT_MIN_CALLS`、`AUTO_COMPACT_MAX_COMPACTIONS`、`AUTO_COMPACT_WAIT_FOR_FOCUS_SEC`、`AUTO_COMPACT_BACKGROUND_WAIT_SEC`、`AUTO_COMPACT_SETTLE_SEC`、`AUTO_COMPACT_FOCUS_POLL_SEC`、`AUTO_COMPACT_IDLE_SEC`
 - **开关与提醒**：`AUTO_COMPACT_ENABLED`、`AUTO_COMPACT_DRY_RUN`、`AUTO_COMPACT_REQUIRE_FOREGROUND`、`AUTO_COMPACT_REQUIRE_TITLE_MATCH`、`AUTO_COMPACT_STRICT_DRAFT_CHECK`、`AUTO_COMPACT_SKIP_SUBAGENTS`、`AUTO_COMPACT_NOTIFY_ON_SKIP`、`AUTO_COMPACT_DEDUPLICATE_COMPACT_GUARD`（别名 `AUTO_COMPACT_DEDUPLICATE_WITH_COMPACT_GUARD`）、`AUTO_COMPACT_BACKGROUND_QUEUE`、`AUTO_COMPACT_DESKTOP_TOAST`、`AUTO_COMPACT_NOTICE_STYLE`、`AUTO_COMPACT_COMMAND_TEXT`、`AUTO_COMPACT_LANG`
 
@@ -198,6 +222,9 @@ python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --show
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set trigger=280K --set backgroundWaitSeconds=1800 --set noticeStyle=card --set desktopToast=true
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set 'thresholdsByModel={"claude":{"trigger":"62%","cooldownSeconds":1200,"backgroundWaitSeconds":1800}}'
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set idleColdReadMinutes=30 --set idleColdReadMode=advise --set idleColdReadThreshold=35%
+
+# 可选自动交接、后台无界面兜底与 Windows AFK 自动聚焦
+python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set autoHandoffMode=ask --set headlessHandoffFallback=true --set afkAutoFocus=true --set afkIdleSeconds=45
 
 # 演练模式：跑完 5 道安全闸门但不发真实按键
 python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --set dryRun=true
@@ -237,6 +264,17 @@ python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --reset
   "idleColdReadMinutes": 0,
   "idleColdReadMode": "advise",
   "idleColdReadThreshold": "35%",
+  "autoHandoffMode": "off",
+  "autoHandoffMaxPerHour": 3,
+  "autoHandoffMaxPerDay": 12,
+  "autoHandoffMinIntervalSeconds": 600,
+  "autoHandoffMaxChainDepth": 3,
+  "headlessHandoffFallback": false,
+  "headlessHandoffThreshold": "70%",
+  "headlessHandoffMinGenCount": 6,
+  "headlessHandoffStallSeconds": 300,
+  "afkAutoFocus": false,
+  "afkIdleSeconds": 45,
   "dryRun": false,
   "language": "auto",
   "thresholdsByModel": {}

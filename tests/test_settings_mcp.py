@@ -1,4 +1,4 @@
-"""Unit tests for Auto-Compact v1.6.0 visual settings panel (MCP App)."""
+"""Unit tests for Auto-Compact v1.7.0 visual settings panel (MCP App)."""
 
 from __future__ import annotations
 
@@ -68,7 +68,7 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual(resp["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual(
             resp["result"]["serverInfo"],
-            {"name": "auto-compact-settings", "version": "1.6.0"},
+            {"name": "auto-compact-settings", "version": "1.7.0"},
         )
         self.assertEqual(resp["result"]["capabilities"], {"tools": {}, "resources": {}})
 
@@ -172,7 +172,7 @@ class SettingsMcpTests(unittest.TestCase):
             self.assertEqual(res["content"][0]["type"], "text")
             self.assertTrue(res["content"][0]["text"].strip())
             snap = res["structuredContent"]
-            self.assertEqual(snap["version"], "1.6.0")
+            self.assertEqual(snap["version"], "1.7.0")
             self.assertEqual(snap["effectiveConfig"]["trigger"], "55%")
             self.assertEqual(snap["defaults"]["trigger"], "55%")
             self.assertEqual(snap["defaults"]["noticeStyle"], "card")
@@ -734,7 +734,7 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual(len(lines), 4)
         responses = [json.loads(ln) for ln in lines]
         self.assertEqual([r["id"] for r in responses], [1, 2, 3, 4])
-        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.6.0")
+        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.7.0")
         self.assertEqual(
             [t["name"] for t in responses[1]["result"]["tools"]],
             ["open_settings", "get_settings", "save_settings", "reset_settings", "test_toast", "manage_queue"],
@@ -743,7 +743,7 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual(contents["mimeType"], "text/html;profile=mcp-app")
         self.assertIn("ui/initialize", contents["text"])
         snap = responses[3]["result"]["structuredContent"]
-        self.assertEqual(snap["version"], "1.6.0")
+        self.assertEqual(snap["version"], "1.7.0")
         self.assertEqual(snap["effectiveConfig"]["trigger"], "55%")
 
     def test_node_launcher_stdio_when_node_available(self) -> None:
@@ -771,7 +771,7 @@ class SettingsMcpTests(unittest.TestCase):
         responses = [json.loads(ln) for ln in lines]
         self.assertEqual(len(responses), 2)
         self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "auto-compact-settings")
-        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.6.0")
+        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.7.0")
         self.assertEqual(len(responses[1]["result"]["tools"]), 6)
 
     # ------------------------------------------------------------------
@@ -836,8 +836,8 @@ class SettingsMcpTests(unittest.TestCase):
 
     def test_settings_ui_v150_polish_markers(self) -> None:
         html = (ROOT / "assets" / "settings-ui.html").read_text(encoding="utf-8")
-        self.assertIn('UI_VERSION = "1.6.0"', html)
-        self.assertIn("v1.6.0", html)
+        self.assertIn('UI_VERSION = "1.7.0"', html)
+        self.assertIn("v1.7.0", html)
         self.assertNotIn("1.5.0", html)
         self.assertNotIn("1.4.0", html)
         self.assertRegex(
@@ -1338,7 +1338,7 @@ class SettingsMcpTests(unittest.TestCase):
         finally:
             os.environ.pop("PLUGIN_DATA", None)
 
-        self.assertEqual(snap["version"], "1.6.0")
+        self.assertEqual(snap["version"], "1.7.0")
         self.assertIn("WorkspaceRule", snap["lowerLayerModelKeys"])
         self.assertIn("DataRule", snap["lowerLayerModelKeys"])
         self.assertNotIn("UserOnly", snap["lowerLayerModelKeys"])
@@ -1405,7 +1405,7 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
         responses = [json.loads(ln) for ln in proc.stdout.decode("utf-8").splitlines() if ln.strip()]
         self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "auto-compact-settings")
-        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.6.0")
+        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.7.0")
 
         src = launcher.read_text(encoding="utf-8")
         start = src.index('if (process.platform === "win32") {')
@@ -1520,7 +1520,7 @@ ac.setDraft({ trigger: "55%", accountSwitchThreshold: "40%", idleColdReadThresho
 const previewTenEn = ac.applyDraftToPreview(rawIdleEn, "idle_cold_read", "en");
 const handoffLocal = ac.localHandoffPreview("en", "card");
 ac.setState({
-  version: "1.6.0",
+  version: "1.7.0",
   effectiveConfig: { enabled: true, trigger: "55%", resetBelow: "25%", accountSwitchGuard: "guard", accountSwitchThreshold: "40%", idleColdReadMode: "advise", idleColdReadMinutes: 0, idleColdReadThreshold: "35%", backgroundQueue: true, dryRun: false },
   doctor: {
     recentConversations: [{ cidPrefix: "abc123def456", title: "Secret Project Title", pct: 50, ctxCap: 512000, cacheHitPct: 40, compactionCount: 2, lastOutcome: "compacted", handoffLimitReached: false }],
@@ -1572,9 +1572,9 @@ console.log(JSON.stringify(result));
         )
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
         data = json.loads(proc.stdout.strip().splitlines()[-1])
-        self.assertEqual(data["uiVersion"], "1.6.0")
+        self.assertEqual(data["uiVersion"], "1.7.0")
         self.assertEqual(data["enKeys"], data["zhKeys"])
-        self.assertEqual(data["diagVersion"], "1.6.0")
+        self.assertEqual(data["diagVersion"], "1.7.0")
         self.assertNotIn("title", data["diagRecent"])
         self.assertEqual(data["diagRecent"]["cidPrefix"], "abc123def456")
         self.assertIn("idle 25m", data["previewZeroEn"])
@@ -1591,6 +1591,237 @@ console.log(JSON.stringify(result));
         self.assertEqual(data["toFileUri"]["unix"], "file:///home/u/a%20b%2520.json")
         self.assertEqual(data["toFileUri"]["file"], "file:///already/encoded")
 
+    def test_save_validate_reset_v170_auto_handoff_and_afk_settings(self) -> None:
+        snap = _tool("get_settings", {})["structuredContent"]
+        eff = snap["effectiveConfig"]
+        self.assertEqual(eff["autoHandoffMode"], "off")
+        self.assertEqual(eff["autoHandoffMaxPerHour"], 3)
+        self.assertEqual(eff["autoHandoffMaxPerDay"], 12)
+        self.assertEqual(eff["autoHandoffMinIntervalSeconds"], 600)
+        self.assertEqual(eff["autoHandoffMaxChainDepth"], 3)
+        self.assertFalse(eff["headlessHandoffFallback"])
+        self.assertEqual(eff["headlessHandoffThreshold"], "70%")
+        self.assertEqual(eff["headlessHandoffMinGenCount"], 6)
+        self.assertEqual(eff["headlessHandoffStallSeconds"], 300)
+        self.assertFalse(eff["afkAutoFocus"])
+        self.assertEqual(eff["afkIdleSeconds"], 45)
+
+        res = _tool(
+            "save_settings",
+            {
+                "updates": {
+                    "autoHandoffMode": "auto",
+                    "autoHandoffMaxPerHour": 5,
+                    "autoHandoffMaxPerDay": 20,
+                    "autoHandoffMinIntervalSeconds": 900,
+                    "autoHandoffMaxChainDepth": 4,
+                    "headlessHandoffFallback": True,
+                    "headlessHandoffThreshold": "75%",
+                    "headlessHandoffMinGenCount": 8,
+                    "headlessHandoffStallSeconds": 240,
+                    "afkAutoFocus": True,
+                    "afkIdleSeconds": 60,
+                }
+            },
+        )
+        self.assertFalse(res.get("isError", False))
+        sc = res["structuredContent"]
+        self.assertTrue(sc["ok"])
+        for key in (
+            "autoHandoffMode",
+            "autoHandoffMaxPerHour",
+            "autoHandoffMaxPerDay",
+            "autoHandoffMinIntervalSeconds",
+            "autoHandoffMaxChainDepth",
+            "headlessHandoffFallback",
+            "headlessHandoffThreshold",
+            "headlessHandoffMinGenCount",
+            "headlessHandoffStallSeconds",
+            "afkAutoFocus",
+            "afkIdleSeconds",
+        ):
+            self.assertIn(key, sc["updatedKeys"])
+        state = sc["state"]
+        eff_saved = state["effectiveConfig"]
+        self.assertEqual(eff_saved["autoHandoffMode"], "auto")
+        self.assertEqual(eff_saved["autoHandoffMaxPerHour"], 5)
+        self.assertEqual(eff_saved["autoHandoffMaxPerDay"], 20)
+        self.assertEqual(eff_saved["autoHandoffMinIntervalSeconds"], 900)
+        self.assertEqual(eff_saved["autoHandoffMaxChainDepth"], 4)
+        self.assertTrue(eff_saved["headlessHandoffFallback"])
+        self.assertEqual(eff_saved["headlessHandoffThreshold"], "75%")
+        self.assertEqual(eff_saved["headlessHandoffMinGenCount"], 8)
+        self.assertEqual(eff_saved["headlessHandoffStallSeconds"], 240)
+        self.assertTrue(eff_saved["afkAutoFocus"])
+        self.assertEqual(eff_saved["afkIdleSeconds"], 60)
+        self.assertEqual(state["resolvedAt512k"]["headlessHandoffThreshold"]["tokens"], 384_000)
+        self.assertEqual(state["resolvedAt200k"]["headlessHandoffThreshold"]["tokens"], 150_000)
+        self.assertEqual(state["resolvedAt1M"]["headlessHandoffThreshold"]["tokens"], 750_000)
+        self.assertEqual(state["doctor"]["autoHandoffStatus"]["mode"], "auto")
+        self.assertEqual(state["doctor"]["autoHandoffStatus"]["maxPerHour"], 5)
+        self.assertEqual(state["doctor"]["autoHandoffStatus"]["maxPerDay"], 20)
+        self.assertTrue(state["doctor"]["autoHandoffStatus"]["headlessFallback"])
+        self.assertEqual(state["doctor"]["autoHandoffStatus"]["headlessThreshold"], "75%")
+        self.assertTrue(state["doctor"]["afkAutoFocus"])
+        self.assertEqual(state["doctor"]["afkIdleSeconds"], 60)
+        self.assertEqual(state["autoHandoffStatus"]["mode"], "auto")
+        self.assertTrue(state["afkAutoFocus"])
+        self.assertEqual(state["afkIdleSeconds"], 60)
+        persisted = json.loads(self.user_cfg.read_text(encoding="utf-8"))
+        self.assertEqual(persisted["autoHandoffMode"], "auto")
+        self.assertEqual(persisted["headlessHandoffMinGenCount"], 8)
+        self.assertEqual(persisted["afkIdleSeconds"], 60)
+
+        before_bad = self.user_cfg.read_text(encoding="utf-8")
+        bad_cases = [
+            {"updates": {"autoHandoffMode": "bogus"}},
+            {"updates": {"autoHandoffMode": 1}},
+            {"updates": {"autoHandoffMaxPerHour": -1}},
+            {"updates": {"autoHandoffMaxPerHour": 101}},
+            {"updates": {"autoHandoffMaxPerHour": 1.5}},
+            {"updates": {"autoHandoffMaxPerHour": True}},
+            {"updates": {"autoHandoffMaxPerDay": 501}},
+            {"updates": {"autoHandoffMinIntervalSeconds": -1}},
+            {"updates": {"autoHandoffMinIntervalSeconds": 86401}},
+            {"updates": {"autoHandoffMaxChainDepth": 21}},
+            {"updates": {"headlessHandoffFallback": "yes"}},
+            {"updates": {"headlessHandoffThreshold": "150%"}},
+            {"updates": {"headlessHandoffThreshold": "garbage"}},
+            {"updates": {"headlessHandoffMinGenCount": 0}},
+            {"updates": {"headlessHandoffMinGenCount": 201}},
+            {"updates": {"headlessHandoffStallSeconds": -1}},
+            {"updates": {"headlessHandoffStallSeconds": 86401}},
+            {"updates": {"afkAutoFocus": 1}},
+            {"updates": {"afkIdleSeconds": 5}},
+            {"updates": {"afkIdleSeconds": 14}},
+            {"updates": {"afkIdleSeconds": 3601}},
+            {"updates": {"afkIdleSeconds": "45"}},
+        ]
+        for args in bad_cases:
+            with self.subTest(args=args):
+                bad = _tool("save_settings", args)
+                self.assertTrue(bad.get("isError", False), bad)
+                self.assertFalse(bad["structuredContent"]["ok"])
+                self.assertTrue(bad["structuredContent"]["error"])
+        self.assertEqual(self.user_cfg.read_text(encoding="utf-8"), before_bad)
+
+        res_off = _tool("save_settings", {"updates": {"headlessHandoffThreshold": "0"}})
+        self.assertFalse(res_off.get("isError", False))
+        self.assertEqual(
+            res_off["structuredContent"]["state"]["effectiveConfig"]["headlessHandoffThreshold"],
+            "off",
+        )
+        self.assertIsNone(
+            res_off["structuredContent"]["state"]["resolvedAt512k"]["headlessHandoffThreshold"]["tokens"]
+        )
+
+        remove_all = [
+            "autoHandoffMode",
+            "autoHandoffMaxPerHour",
+            "autoHandoffMaxPerDay",
+            "autoHandoffMinIntervalSeconds",
+            "autoHandoffMaxChainDepth",
+            "headlessHandoffFallback",
+            "headlessHandoffThreshold",
+            "headlessHandoffMinGenCount",
+            "headlessHandoffStallSeconds",
+            "afkAutoFocus",
+            "afkIdleSeconds",
+        ]
+        res_remove = _tool("save_settings", {"removeKeys": remove_all})
+        self.assertFalse(res_remove.get("isError", False))
+        sc_remove = res_remove["structuredContent"]
+        self.assertEqual(sorted(sc_remove["removedKeys"]), sorted(remove_all))
+        persisted_after = json.loads(self.user_cfg.read_text(encoding="utf-8"))
+        eff_after = sc_remove["state"]["effectiveConfig"]
+        for key in remove_all:
+            self.assertNotIn(key, persisted_after)
+            self.assertEqual(eff_after[key], ac.DEFAULT_CONFIG[key], key)
+
+    def test_snapshot_v170_resolved_headless_and_diagnostics(self) -> None:
+        snap = _tool("get_settings", {})["structuredContent"]
+        self.assertEqual(snap["validAutoHandoffModes"], ["off", "ask", "auto"])
+        for resolved_key in ("resolvedAt512k", "resolvedAt200k", "resolvedAt1M"):
+            self.assertIn("headlessHandoffThreshold", snap[resolved_key])
+            self.assertEqual(
+                set(snap[resolved_key]["headlessHandoffThreshold"].keys()),
+                {"raw", "tokens", "label", "pct"},
+            )
+        self.assertEqual(snap["resolvedAt512k"]["headlessHandoffThreshold"]["tokens"], 358_400)
+        self.assertEqual(snap["resolvedAt200k"]["headlessHandoffThreshold"]["tokens"], 140_000)
+        self.assertEqual(snap["resolvedAt1M"]["headlessHandoffThreshold"]["tokens"], 700_000)
+        self.assertIn("autoHandoffStatus", snap)
+        self.assertIn("autoHandoffStatus", snap["doctor"])
+        self.assertEqual(snap["doctor"]["autoHandoffStatus"]["mode"], "off")
+        self.assertIn("afkAutoFocus", snap["doctor"])
+        self.assertIn("afkIdleSeconds", snap["doctor"])
+        self.assertEqual(snap["afkAutoFocus"], False)
+        self.assertEqual(snap["afkIdleSeconds"], 45)
+
+        _tool(
+            "save_settings",
+            {"updates": {"headlessHandoffFallback": True, "autoHandoffMode": "off"}},
+        )
+        warn_snap = _tool("get_settings", {})["structuredContent"]
+        codes = {w.get("code") for w in warn_snap["healthWarnings"]}
+        self.assertIn("headless_fallback_with_handoff_off", codes)
+
+    def test_settings_ui_v170_markers_ac_b7_and_afk(self) -> None:
+        html = (ROOT / "assets" / "settings-ui.html").read_text(encoding="utf-8")
+        self.assertIn('UI_VERSION = "1.7.0"', html)
+        self.assertIn('data-badge="headlessHandoffThreshold"', html)
+        refresh_fn = re.search(r"function refreshLiveWidgets\(\) \{.*?\n  \}", html, re.S)
+        self.assertIsNotNone(refresh_fn)
+        self.assertIn("headlessHandoffThreshold", refresh_fn.group(0))
+        self.assertIn('class="adv-details" id="breakersDetails"', html)
+        self.assertNotIn("disclosure", html.lower())
+        self.assertNotIn("data-token-badge", html)
+        self.assertNotIn("headlessHandoffMinStallSeconds", html)
+        self.assertNotIn("autoHandoffMinCompactions", html)
+        self.assertNotIn("autoHandoffModel", html)
+        for marker in (
+            "autoHandoffMode",
+            "autoHandoffMaxPerHour",
+            "autoHandoffMaxPerDay",
+            "autoHandoffMinIntervalSeconds",
+            "autoHandoffMaxChainDepth",
+            "headlessHandoffFallback",
+            "headlessHandoffThreshold",
+            "headlessHandoffMinGenCount",
+            "headlessHandoffStallSeconds",
+            'switchControl("afkAutoFocus"',
+            "afkIdleSeconds",
+            'id="breakersDetails"',
+            'ev.target.id === "breakersDetails"',
+            "breakersOpen",
+            "Critical OS banners only",
+        ):
+            self.assertIn(marker, html, marker)
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        scripts = re.findall(
+            r"<script(?![^>]*\bsrc\s*=)[^>]*>(.*?)</script>",
+            html,
+            re.S | re.I,
+        )
+        self.assertTrue(scripts)
+        for index, source in enumerate(scripts):
+            js_path = self.tmp / f"v170-inline-{index}.js"
+            js_path.write_text(source, encoding="utf-8")
+            proc = subprocess.run(
+                [node_bin, "--check", str(js_path)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"inline script {index} failed node --check:\n{proc.stderr or proc.stdout}",
+            )
+
     def test_manifest_and_mcp_config(self) -> None:
         mcp_cfg = json.loads((ROOT / "mcp_config.json").read_text(encoding="utf-8"))
         self.assertEqual(
@@ -1605,7 +1836,7 @@ console.log(JSON.stringify(result));
             },
         )
         plugin = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(plugin["version"], "1.6.0")
+        self.assertEqual(plugin["version"], "1.7.0")
         prompts = plugin.get("suggestedPrompts", [])
         self.assertEqual(len(prompts), 3)
         self.assertIn("visual settings", prompts[0].lower())
