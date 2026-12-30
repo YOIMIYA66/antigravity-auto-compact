@@ -3086,9 +3086,45 @@ def _build_pre_notice(
     compactions = int(info.get("compactionCount", 0))
     bar = render_progress_bar(pct_val, width=10)
     reason_code = str(info.get("skipReason", "unknown"))
+    is_handoff_armed = notice_type == "handoff_limit" and bool(
+        info.get("autoHandoffArmed", False)
+    )
+    ho_mode = str(info.get("autoHandoffMode", "auto")).strip().lower()
+    if ho_mode != "ask":
+        ho_mode = "auto"
+    trigger_pct_i = int(round(float(info.get("triggerPct", 0.0))))
+    trigger_tok = int(info.get("triggerTokens", 0))
+    if trigger_tok % 1000 == 0:
+        trigger_k = f"{trigger_tok / 1000.0:.0f}k"
+    else:
+        trigger_k = f"{trigger_tok / 1000.0:.1f}k"
 
     if norm_style == "card":
         if notice_type == "handoff_limit":
+            if is_handoff_armed:
+                if lang == "zh":
+                    if ho_mode == "ask":
+                        return (
+                            f"> [!NOTE]\n"
+                            f"> **Auto-Compact · 交接草案已就绪** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · 已压 `{compactions}` 次  \n"
+                            f"> 达到 **{trigger_pct_i}%**（`{trigger_k}`）阈值后将在回合结束自动生成交接草案并请你确认开新会话"
+                        )
+                    return (
+                        f"> [!NOTE]\n"
+                        f"> **Auto-Compact · 自动交接已就绪** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · 已压 `{compactions}` 次  \n"
+                        f"> 达到 **{trigger_pct_i}%**（`{trigger_k}`）阈值后将在回合结束自动交接并新开会话，无需手动操作"
+                    )
+                if ho_mode == "ask":
+                    return (
+                        f"> [!NOTE]\n"
+                        f"> **Auto-Compact · Handoff Draft Armed** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · `{compactions}` compactions  \n"
+                        f"> Will automatically prepare a handoff draft for your confirmation at **{trigger_pct_i}%** (`{trigger_k}`)"
+                    )
+                return (
+                    f"> [!NOTE]\n"
+                    f"> **Auto-Compact · Auto-Handoff Armed** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · `{compactions}` compactions  \n"
+                    f"> Auto-handoff will run automatically at **{trigger_pct_i}%** (`{trigger_k}`) to open a fresh conversation — no manual action needed"
+                )
             if lang == "zh":
                 return (
                     f"> [!IMPORTANT]\n"
@@ -3117,6 +3153,14 @@ def _build_pre_notice(
 
     if norm_style == "compact":
         if notice_type == "handoff_limit":
+            if is_handoff_armed:
+                if lang == "zh":
+                    if ho_mode == "ask":
+                        return f"> 🟢 **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · 已压 `{compactions}` 次 · 达 **{trigger_pct_i}%** 自动生成交接草案"
+                    return f"> 🟢 **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · 已压 `{compactions}` 次 · 达 **{trigger_pct_i}%** 自动交接开新会话"
+                if ho_mode == "ask":
+                    return f"> 🟢 **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · `{compactions}` compactions · handoff draft armed at **{trigger_pct_i}%**"
+                return f"> 🟢 **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · `{compactions}` compactions · auto-handoff armed at **{trigger_pct_i}%**"
             if lang == "zh":
                 return f"> 🟣 **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · 已达 `{compactions}` 次上限 · 建议 `handoff`"
             return f"> 🟣 **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · {compactions}-compaction limit · `handoff` recommended"
@@ -3129,6 +3173,30 @@ def _build_pre_notice(
 
     # style == "detailed"
     if notice_type == "handoff_limit":
+        if is_handoff_armed:
+            if lang == "zh":
+                if ho_mode == "ask":
+                    return (
+                        f"**[Auto-Compact] 已达自动压缩上限（累计 {compactions} 次），交接草案已就绪**\n"
+                        f"- 当前上下文：`{used_k} / {cap_k}`（**{pct_i}%**）\n"
+                        f"- 达到 **{trigger_pct_i}%**（`{trigger_k}`）阈值后将在回合结束自动生成交接文档并请你确认开新会话。"
+                    )
+                return (
+                    f"**[Auto-Compact] 已达自动压缩上限（累计 {compactions} 次），自动交接已就绪**\n"
+                    f"- 当前上下文：`{used_k} / {cap_k}`（**{pct_i}%**）\n"
+                    f"- 继续工作即可；达到 **{trigger_pct_i}%**（`{trigger_k}`）阈值后将在回合结束自动生成交接文档并新开会话，无需手动操作。"
+                )
+            if ho_mode == "ask":
+                return (
+                    f"**[Auto-Compact] Compaction limit reached ({compactions} compactions) — handoff draft armed**\n"
+                    f"- Current context: `{used_k} / {cap_k}` (**{pct_i}%**)\n"
+                    f"- Once context reaches **{trigger_pct_i}%** (`{trigger_k}`), a handoff draft will be prepared automatically for your confirmation."
+                )
+            return (
+                f"**[Auto-Compact] Compaction limit reached ({compactions} compactions) — auto-handoff armed**\n"
+                f"- Current context: `{used_k} / {cap_k}` (**{pct_i}%**)\n"
+                f"- Keep working normally; once context reaches **{trigger_pct_i}%** (`{trigger_k}`), auto-handoff will write a handoff and open a fresh conversation automatically."
+            )
         if lang == "zh":
             return (
                 f"**[Auto-Compact] 已达到你设定的自动压缩上限（累计 {compactions} 次），已自动暂停自动压缩**\n"
@@ -5295,6 +5363,32 @@ def evaluate_pre_hook(
             "pct": (total_in / ctx_cap) * 100.0,
             "compactionCount": compactions_ho,
         }
+        model_name_ho = str(metrics.get("modelName") or payload.get("modelName") or "")
+        eff_cfg_ho = resolve_effective_config_for_model(cfg, model_name_ho)
+        auto_ho_mode = str(eff_cfg_ho.get("autoHandoffMode", "off")).strip().lower()
+        if auto_ho_mode not in _VALID_AUTO_HANDOFF_MODES:
+            auto_ho_mode = "off"
+        trigger_tok_ho = parse_threshold(eff_cfg_ho.get("trigger", "55%"), ctx_cap)
+        max_auto_ho = _coerce_int_value(eff_cfg_ho.get("maxAutoCompactions", 4), 4, min_value=0)
+        budget_block_reason = str(conv_state.get("autoHandoffBudgetBlockReason") or "").strip()
+        auto_ho_armed = (
+            bool(eff_cfg_ho.get("enabled", True))
+            and auto_ho_mode in ("auto", "ask")
+            and max_auto_ho > 0
+            and compactions_ho >= max_auto_ho
+            and trigger_tok_ho is not None
+            and not bool(conv_state.get("autoHandoffTriggered", False))
+            and not bool(budget_block_reason)
+        )
+        if auto_ho_armed:
+            info.update(
+                {
+                    "autoHandoffArmed": True,
+                    "autoHandoffMode": auto_ho_mode,
+                    "triggerTokens": int(trigger_tok_ho),
+                    "triggerPct": (trigger_tok_ho / ctx_cap) * 100.0,
+                }
+            )
         handoff_claim_path: Optional[Path] = None
         if dedup_cg:
             handoff_claim_path = _handoff_claim_path(
@@ -5337,14 +5431,14 @@ def evaluate_pre_hook(
                     "ts": now_ts,
                     "cidPrefix": conversation_id[:12],
                     "action": "handoff_limit",
-                    "tier": "handoff",
+                    "tier": "armed" if auto_ho_armed else "handoff",
                     "pct": round(float(info.get("pct", 0.0)), 1),
                     "totalInput": total_in,
                     "ctxCap": ctx_cap,
                     "cacheHitPct": round(float(raw_hit_ho), 1) if raw_hit_ho is not None else None,
                 },
             )
-        if desktop_toast and not dry_run_cfg:
+        if desktop_toast and not dry_run_cfg and not auto_ho_armed:
             _send_critical_toast(
                 app_dir,
                 conversation_id,

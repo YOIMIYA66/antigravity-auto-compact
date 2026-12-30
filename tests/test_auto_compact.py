@@ -8238,5 +8238,309 @@ class Wave1BackendReliabilityTests(unittest.TestCase):
         self.assertIn("toast_sender", inspect.signature(tw.run_queue_watcher).parameters)
 
 
+class HandoffLimitArmedNoticeTests(unittest.TestCase):
+    """Handoff-limit notice/toast must reflect armed auto-handoff instead of 'paused'."""
+
+    def _armed_info(self, mode: str) -> dict:
+        return {
+            "totalInput": 170_000,
+            "ctxCap": 512_000,
+            "pct": 33.2,
+            "compactionCount": 4,
+            "autoHandoffArmed": True,
+            "autoHandoffMode": mode,
+            "triggerTokens": 256_000,
+            "triggerPct": 50.0,
+        }
+
+    def test_build_pre_notice_armed_variants(self) -> None:
+        for mode in ("auto", "ask"):
+            info = self._armed_info(mode)
+            for lang in ("zh", "en"):
+                self.assertEqual(
+                    ac._build_pre_notice("handoff_limit", info, lang, style="off"), ""
+                )
+
+            card_zh = ac._build_pre_notice("handoff_limit", info, "zh", style="card")
+            self.assertTrue(card_zh.startswith("> [!NOTE]\n"))
+            self.assertNotIn("[!IMPORTANT]", card_zh)
+            self.assertNotIn("已暂停自动压缩", card_zh)
+            self.assertIn("**33%**", card_zh)
+            self.assertIn("`170.0k / 512k`", card_zh)
+            self.assertIn("已压 `4` 次", card_zh)
+            self.assertIn("**50%**", card_zh)
+            self.assertIn("`256k`", card_zh)
+
+            card_en = ac._build_pre_notice("handoff_limit", info, "en", style="card")
+            self.assertTrue(card_en.startswith("> [!NOTE]\n"))
+            self.assertNotIn("[!IMPORTANT]", card_en)
+            self.assertNotIn("Auto-Compact Paused", card_en)
+            self.assertIn("**33%**", card_en)
+            self.assertIn("`170.0k / 512k`", card_en)
+            self.assertIn("`4` compactions", card_en)
+            self.assertIn("**50%**", card_en)
+            self.assertIn("`256k`", card_en)
+
+            for lang in ("zh", "en"):
+                pill = ac._build_pre_notice("handoff_limit", info, lang, style="compact")
+                self.assertNotIn("\n", pill)
+                self.assertTrue(pill.startswith("> 🟢 "))
+                self.assertIn("**33%**", pill)
+                self.assertIn("`170.0k/512k`", pill)
+                self.assertIn("**50%**", pill)
+                self.assertNotIn("已暂停自动压缩", pill)
+                self.assertNotIn("Auto-Compact Paused", pill)
+
+            det_zh = ac._build_pre_notice("handoff_limit", info, "zh", style="detailed")
+            self.assertNotIn("已暂停自动压缩", det_zh)
+            self.assertIn("**33%**", det_zh)
+            self.assertIn("**50%**", det_zh)
+            self.assertIn("`256k`", det_zh)
+
+            det_en = ac._build_pre_notice("handoff_limit", info, "en", style="detailed")
+            self.assertNotIn("Auto-Compact Paused", det_en)
+            self.assertIn("**33%**", det_en)
+            self.assertIn("**50%**", det_en)
+            self.assertIn("`256k`", det_en)
+
+        auto_info = self._armed_info("auto")
+        self.assertIn(
+            "自动交接已就绪",
+            ac._build_pre_notice("handoff_limit", auto_info, "zh", style="card"),
+        )
+        self.assertIn(
+            "Auto-Handoff Armed",
+            ac._build_pre_notice("handoff_limit", auto_info, "en", style="card"),
+        )
+        self.assertIn(
+            "自动交接开新会话",
+            ac._build_pre_notice("handoff_limit", auto_info, "zh", style="compact"),
+        )
+        self.assertIn(
+            "auto-handoff armed at **50%**",
+            ac._build_pre_notice("handoff_limit", auto_info, "en", style="compact"),
+        )
+        self.assertIn(
+            "自动交接已就绪",
+            ac._build_pre_notice("handoff_limit", auto_info, "zh", style="detailed"),
+        )
+        self.assertIn(
+            "auto-handoff armed**",
+            ac._build_pre_notice("handoff_limit", auto_info, "en", style="detailed"),
+        )
+
+        ask_info = self._armed_info("ask")
+        self.assertIn(
+            "交接草案已就绪",
+            ac._build_pre_notice("handoff_limit", ask_info, "zh", style="card"),
+        )
+        self.assertIn(
+            "Handoff Draft Armed",
+            ac._build_pre_notice("handoff_limit", ask_info, "en", style="card"),
+        )
+        self.assertIn(
+            "自动生成交接草案",
+            ac._build_pre_notice("handoff_limit", ask_info, "zh", style="compact"),
+        )
+        self.assertIn(
+            "handoff draft armed at **50%**",
+            ac._build_pre_notice("handoff_limit", ask_info, "en", style="compact"),
+        )
+        self.assertIn(
+            "交接草案已就绪",
+            ac._build_pre_notice("handoff_limit", ask_info, "zh", style="detailed"),
+        )
+        self.assertIn(
+            "handoff draft armed**",
+            ac._build_pre_notice("handoff_limit", ask_info, "en", style="detailed"),
+        )
+
+        # Non-multiple-of-1000 trigger tokens render with one decimal
+        frac_info = dict(auto_info, triggerTokens=281_600, triggerPct=55.0)
+        frac_card = ac._build_pre_notice("handoff_limit", frac_info, "en", style="card")
+        self.assertIn("**55%**", frac_card)
+        self.assertIn("`281.6k`", frac_card)
+
+    def _run_pre_hook_case(
+        self,
+        tmp: Path,
+        *,
+        cid: str,
+        state_extra: dict | None = None,
+        cfg_overrides: dict | None = None,
+        model_name: str = "",
+    ) -> tuple[Path, Path, dict, list[tuple[str, str]]]:
+        app_dir, art_dir = create_mock_env(
+            tmp,
+            cid,
+            10_000,
+            160_000,
+            compactions=4,
+            model_name=model_name,
+        )
+        st_path = art_dir / "scratch" / ".auto_compact_state.json"
+        state = {
+            "handoffLimitReached": True,
+            "handoffNotified": False,
+            "compactionCount": 4,
+        }
+        if state_extra:
+            state.update(state_extra)
+        ac.save_state(st_path, {cid: state})
+        cfg = dict(
+            ac.DEFAULT_CONFIG,
+            autoHandoffMode="auto",
+            trigger="50%",
+            maxAutoCompactions=4,
+            minCallsSinceCompact=0,
+            desktopToast=True,
+            accountSwitchGuard="off",
+            language="zh",
+        )
+        if cfg_overrides:
+            cfg.update(cfg_overrides)
+        toasts: list[tuple[str, str]] = []
+        res = ac.evaluate_pre_hook(
+            _pre_payload(cid, art_dir, "继续工作"),
+            cfg=cfg,
+            app_data_dir=app_dir,
+            now=1000.0,
+            toast_sender=lambda t, b: toasts.append((t, b)) or True,
+        )
+        return app_dir, art_dir, res, toasts
+
+    def test_pre_hook_armed_auto_skips_toast_and_stop_hook_still_fires(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "cid-armed-auto"
+            app_dir, art_dir, res, toasts = self._run_pre_hook_case(tmp, cid=cid)
+            md = res["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertTrue(md.startswith("> [!NOTE]\n"))
+            self.assertIn("自动交接已就绪", md)
+            self.assertIn("50%", md)
+            self.assertIn("256k", md)
+            self.assertNotIn("已暂停自动压缩", md)
+            self.assertEqual(toasts, [])
+
+            st = ac.load_state(art_dir / "scratch" / ".auto_compact_state.json")[cid]
+            self.assertTrue(st["handoffNotified"])
+            self.assertIsNone(st.get("pendingSkipNotice"))
+            hist = ac.load_history(app_dir)
+            ho_events = [e for e in hist if e.get("action") == "handoff_limit"]
+            self.assertEqual(len(ho_events), 1)
+            self.assertEqual(ho_events[0].get("tier"), "armed")
+
+            # Grow context past the 50% trigger; stop hook must still run auto_handoff
+            create_mock_env(tmp, cid, 50_000, 250_000, compactions=4)
+            stop_cfg = dict(
+                ac.DEFAULT_CONFIG,
+                autoHandoffMode="auto",
+                trigger="50%",
+                maxAutoCompactions=4,
+                minCallsSinceCompact=0,
+                accountSwitchGuard="off",
+            )
+            res_stop = ac.evaluate_stop_hook(
+                _stop_payload(cid, art_dir, "继续工作"),
+                cfg=stop_cfg,
+                app_data_dir=app_dir,
+                now=2000.0,
+            )
+            self.assertEqual(res_stop.get("decision"), "continue")
+
+    def test_pre_hook_armed_ask_skips_toast(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "cid-armed-ask"
+            app_dir, _, res, toasts = self._run_pre_hook_case(
+                tmp, cid=cid, cfg_overrides={"autoHandoffMode": "ask"}
+            )
+            md = res["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertTrue(md.startswith("> [!NOTE]\n"))
+            self.assertIn("交接草案已就绪", md)
+            self.assertIn("50%", md)
+            self.assertNotIn("已暂停自动压缩", md)
+            self.assertEqual(toasts, [])
+            hist = ac.load_history(app_dir)
+            self.assertEqual(
+                next(
+                    e for e in hist if e.get("action") == "handoff_limit"
+                ).get("tier"),
+                "armed",
+            )
+
+    def test_pre_hook_unarmed_off_preserves_paused_notice_and_toast(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "cid-unarmed-off"
+            app_dir, _, res, toasts = self._run_pre_hook_case(
+                tmp, cid=cid, cfg_overrides={"autoHandoffMode": "off"}
+            )
+            md = res["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertTrue(md.startswith("> [!IMPORTANT]\n"))
+            self.assertIn("已暂停自动压缩", md)
+            self.assertEqual(len(toasts), 1)
+            self.assertIn("已暂停自动压缩", toasts[0][0])
+            hist = ac.load_history(app_dir)
+            self.assertEqual(
+                next(
+                    e for e in hist if e.get("action") == "handoff_limit"
+                ).get("tier"),
+                "handoff",
+            )
+
+    def test_pre_hook_unarmed_trigger_off_and_per_model_trigger_off(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            app_g, _, res_g, toasts_g = self._run_pre_hook_case(
+                tmp / "global", cid="cid-trigger-off", cfg_overrides={"trigger": "off"}
+            )
+            md_g = res_g["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertIn("已暂停自动压缩", md_g)
+            self.assertNotIn("[!NOTE]", md_g)
+            self.assertEqual(len(toasts_g), 1)
+            self.assertEqual(
+                next(
+                    e for e in ac.load_history(app_g) if e.get("action") == "handoff_limit"
+                ).get("tier"),
+                "handoff",
+            )
+
+            model_name = "Gemini Neon (High)"
+            _, _, res_m, toasts_m = self._run_pre_hook_case(
+                tmp / "model",
+                cid="cid-model-trigger-off",
+                model_name=model_name,
+                cfg_overrides={
+                    "trigger": "50%",
+                    "thresholdsByModel": {model_name: {"trigger": "off"}},
+                },
+            )
+            md_m = res_m["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertIn("已暂停自动压缩", md_m)
+            self.assertNotIn("[!NOTE]", md_m)
+            self.assertEqual(len(toasts_m), 1)
+
+    def test_pre_hook_armed_blocked_by_budget_falls_back_to_paused(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "cid-budget-block"
+            app_dir, _, res, toasts = self._run_pre_hook_case(
+                tmp,
+                cid=cid,
+                state_extra={"autoHandoffBudgetBlockReason": "min_interval"},
+            )
+            md = res["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertIn("已暂停自动压缩", md)
+            self.assertNotIn("[!NOTE]", md)
+            self.assertEqual(len(toasts), 1)
+            self.assertEqual(
+                next(
+                    e for e in ac.load_history(app_dir) if e.get("action") == "handoff_limit"
+                ).get("tier"),
+                "handoff",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
