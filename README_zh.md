@@ -91,6 +91,7 @@ Auto-Compact v1.7.0 内置零外部依赖的 **Antigravity MCP App** 可视化�
 
 ## v1.7.0 自动交接与新开会话（可选开启）
 
+- **v1.7.3 修复**：当开启 `autoHandoffMode`（`"auto"` / `"ask"`）且 `trigger` 有效、未被熔断拦截时，达到 `maxAutoCompactions` 上限但上下文尚未到达 `trigger` 阈值阶段不再弹出误导性的「已暂停自动压缩」桌面 Toast，而是显示温和的 `> [!NOTE]`「自动交接已就绪 / 交接草案已就绪」预告卡片（历史记录标记 `tier="armed"`），明确提示到达触发阈值后会自动交接开新会话。
 - **v1.7.2 优化**：修复 `/compact` 斜杠命令芯片两阶段确认；Wave 1 可靠性修复（AFK 最小化恢复、`different_tab` 滞留计时、新增 `reset_handoff_latch` MCP 工具可重置交接锁、遥测对齐）；Wave 2 设置面板优化——仅改草稿的一键**全自动闭环**与**保守仅提醒**预设芯片、完整自动交接预算展示（`eventsLastHour / maxPerHour`、冷却剩余、`activeChains`）、通过 `includeDoctor: false` 实现快速保存/队列操作与诊断懒刷新、队列空闲无改动时 10 秒轻量被动刷新、队列行本地化 `lastSoftReason` 胶囊、会话级**重置交接锁**按钮、补全 6 项结果翻译、`suppressed_by_switch` 久置徽章对齐，以及更清晰的「重置用户覆盖」文案。
 - **v1.7.1 修复**：侧边栏设置 MCP App 界面中已隐藏的标签面板不再拦截点击（非活动面板 `pointer-events: none`），并压缩 Antigravity 插件页 README 徽章为单行元数据条。
 - **可选自动交接（`autoHandoffMode`：默认 `"off"` / `"ask"` / `"auto"`）**：

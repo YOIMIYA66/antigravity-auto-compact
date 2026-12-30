@@ -1054,7 +1054,7 @@ class AutoCompactTests(unittest.TestCase):
                 "recentConversations",
             ):
                 self.assertIn(key, cli_report)
-            self.assertEqual(cli_report["version"], "1.7.2")
+            self.assertEqual(cli_report["version"], "1.7.3")
 
     def test_multi_conversation_background_queue_end_to_end(self) -> None:
         """Conversations A & B share one singleton watcher; switching B -> A compacts both and exits."""
