@@ -16,7 +16,7 @@
   "requireTitleMatch": true,
   "strictDraftCheck": true,
   "skipSubagents": true,
-  "commandText": "/compact ",
+  "commandText": "/compact",
   "notifyOnSkip": true,
   "noticeStyle": "card",
   "desktopToast": false,

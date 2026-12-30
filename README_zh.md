@@ -35,7 +35,7 @@ Google Antigravity 桌面端内置自动压缩要拖到 **`~495k–512k`（`~97%
 1. **绝不修改客户端二进制、绝不注入 Electron DOM、绝不调用未公开内部 RPC、绝不联网**（仅可选开启 `autoHandoffMode=auto` 时调用 Antigravity 官方本地 `CreateConversation` 接口）。
 2. 借助官方 `Stop` + `PreInvocation` Hook 只读本地 SQLite（`?mode=ro`）。
 3. **持久化多会话后台队列（`backgroundQueue: true`，默认 `1800s` / 30 分钟）**：在会话 A 发完任务后切去会话 B/C 忙 5–20 分钟，单个轻量共享守护进程统一照看所有待压缩会话（绝不抢焦点、绝不碰剪贴板）；若 SQLite 发现你已手动 `/compact` 或发了新消息会**自动移出队列**；等你切回任意待压缩标签页并停手 `idleSeconds` 秒，立即无感自动 `/compact`。
-4. **Windows 与 macOS 五重安全闸门完整对齐**，全部放行后发送官方快捷键 **`Ctrl/Cmd+I` → `/compact ` → `Enter`** —— 服务端视角与你手动输入 `/compact` 回车 **100% 完全一致**。
+4. **Windows 与 macOS 五重安全闸门完整对齐**，全部放行后发送官方快捷键 **`Ctrl/Cmd+I` → `/compact` → `Enter`（确认斜杠命令芯片）→ `Enter`（发送）** —— 服务端视角与你手动输入 `/compact` 并确认自动补全芯片回车 **100% 完全一致**。
 5. **可定制提醒样式（`card` / `compact` / `detailed` / `off`）+ 可选原生桌面 Toast（`desktopToast`）**：默认 `card` 样式采用 Antigravity 原生渲染的 GitHub Alert 卡片（`> [!NOTE]` / `> [!IMPORTANT]`）与 10 格可视化进度条（`▰`/`▱`），`0` Token 模型注入；桌面 Toast 仅对关键事件（自动交接 / 达压缩上限）弹出，并通过共享 `.agy_toast_dedup.json` 去重。
 6. **切号冷读智能保护（`accountSwitchGuard`，默认 `"guard"`）**：零隐私风险地追踪本地 `language_server.log`，在 `PreInvocation` 按上下文分三档防护，避免切换 Google 账号后首轮 `0%` KV 缓存冷读的高额消耗。
 7. **可选自动交接与无界面兜底（`autoHandoffMode`，默认 `"off"`）**：通过官方 Stop 一次性续行写入脱敏交接文档并开启干净新会话（`"ask"` / `"auto"`），由 Python 全局熔断器硬限制频率与链式深度，并提供可选后台 `headlessHandoffFallback` 与 Windows 专用可选 `afkAutoFocus` / `afkIdleSeconds`。
@@ -255,7 +255,7 @@ python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --reset
   "requireTitleMatch": true,
   "strictDraftCheck": true,
   "skipSubagents": true,
-  "commandText": "/compact ",
+  "commandText": "/compact",
   "notifyOnSkip": true,
   "noticeStyle": "card",
   "desktopToast": false,

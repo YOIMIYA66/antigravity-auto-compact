@@ -3092,11 +3092,56 @@ class AutoCompactTests(unittest.TestCase):
             ok, reason = tw._mac_inject_command_text("/compact ", focus_composer=False)
         self.assertTrue(ok)
         self.assertEqual(reason, "triggered")
-        self.assertEqual(copied, ["/compact ", "old clipboard"])
+        self.assertEqual(copied, ["/compact", "old clipboard"])
         paste_scripts = [s for s in scripts if "keystroke" in s]
         self.assertEqual(len(paste_scripts), 1)
         self.assertIn('keystroke "v" using command down', paste_scripts[0])
         self.assertNotIn("/compact", paste_scripts[0])
+        key36_scripts = [s for s in scripts if "key code 36" in s]
+        self.assertEqual(len(key36_scripts), 2)
+        self.assertIn("delay 0.35", paste_scripts[0])
+        self.assertIn("key code 36", paste_scripts[0])
+
+    def test_macos_slash_command_chip_accept_and_trailing_args(self) -> None:
+        scripts: list[str] = []
+
+        def fake_osa(script: str):
+            scripts.append(script)
+            if script == "clipboard info":
+                return 0, "«class utf8», 12, Unicode text, 24"
+            return 0, ""
+
+        copied: list[str] = []
+        with mock.patch.object(tw, "_mac_run_osascript", side_effect=fake_osa), mock.patch.object(
+            tw, "_mac_pbpaste", return_value=(0, "old clipboard")
+        ), mock.patch.object(
+            tw,
+            "_mac_pbcopy",
+            side_effect=lambda text: copied.append(text) or True,
+        ):
+            ok, reason = tw._mac_inject_command_text("/compact next", focus_composer=False)
+        self.assertEqual((ok, reason), (True, "triggered"))
+        self.assertEqual(copied, ["/compact", "next", "old clipboard"])
+        key36_scripts = [s for s in scripts if "key code 36" in s]
+        self.assertEqual(len(key36_scripts), 2)
+        paste_scripts = [s for s in scripts if 'keystroke "v" using command down' in s]
+        self.assertEqual(len(paste_scripts), 2)
+        self.assertIn("delay 0.35", paste_scripts[0])
+        self.assertIn("key code 36", paste_scripts[0])
+        self.assertIn("delay 0.16", paste_scripts[1])
+        self.assertNotIn("key code 36", paste_scripts[1])
+        self.assertTrue(key36_scripts[-1].strip().endswith("key code 36"))
+
+    def test_split_slash_command_helper(self) -> None:
+        self.assertEqual(tw.split_slash_command("/compact"), ("/compact", ""))
+        self.assertEqual(tw.split_slash_command("/compact "), ("/compact", ""))
+        self.assertEqual(tw.split_slash_command("/compact 继续"), ("/compact", "继续"))
+        self.assertEqual(tw.split_slash_command("  /compact  next step "), ("/compact", "next step"))
+        self.assertEqual(tw.split_slash_command("/compact   next step  "), ("/compact", "next step"))
+        self.assertEqual(tw.split_slash_command("hello world"), (None, "hello world"))
+        self.assertEqual(
+            tw.split_slash_command("please /compact now"), (None, "please /compact now")
+        )
 
     def test_idle_cold_read_config_defaults_env_cli_and_model_overrides(self) -> None:
         self.assertEqual(ac.DEFAULT_CONFIG["idleColdReadMinutes"], 0)
@@ -5345,8 +5390,216 @@ class V161HardeningTests(unittest.TestCase):
             ]
         )
         self.assertEqual((ok2, reason2), (False, "different_tab"))
-        send_text2.assert_called_once_with("/compact ")
+        send_text2.assert_called_once_with("/compact")
         send_vk2.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows gate runner")
+    def test_windows_execute_gates_slash_chip_two_enter_sequence(self) -> None:
+        def _make_job(cmd_text: str) -> dict:
+            return {
+                "expectedTitle": "Chat A",
+                "cfg": {
+                    "requireForeground": True,
+                    "requireTitleMatch": True,
+                    "idleSeconds": 2.5,
+                    "strictDraftCheck": True,
+                    "commandText": cmd_text,
+                    "dryRun": False,
+                },
+            }
+
+        def _run(cmd_text: str):
+            events: list = []
+            job = _make_job(cmd_text)
+            fake_u32 = mock.MagicMock()
+            fake_u32.GetForegroundWindow.return_value = 4242
+
+            def record_sleep(sec: float) -> None:
+                events.append(("sleep", sec))
+
+            def record_text(text: str) -> None:
+                events.append(("text", text))
+
+            def record_vk(vk: int, key_up: bool = False) -> None:
+                events.append(("vk", vk, key_up))
+
+            with mock.patch.object(
+                tw,
+                "_win_foreground_info",
+                side_effect=lambda: (4242, "antigravity.exe", "Chat A - Antigravity"),
+            ), mock.patch.object(
+                tw, "_win_send_unicode_text", side_effect=record_text
+            ), mock.patch.object(tw, "_win_send_vk", side_effect=record_vk), mock.patch.object(
+                tw, "user32", fake_u32
+            ), mock.patch.object(
+                tw, "_win_any_modifier_held", return_value=False
+            ), mock.patch.object(
+                tw, "_win_idle_seconds", return_value=10.0
+            ), mock.patch.object(
+                tw, "_win_check_composer_empty", return_value=(True, "ok")
+            ), mock.patch.object(tw.time, "sleep", side_effect=record_sleep):
+                ok, reason = tw.execute_windows_gates(job)
+            return ok, reason, events
+
+        ok1, reason1, events1 = _run("/compact ")
+        self.assertEqual((ok1, reason1), (True, "triggered"))
+        self.assertEqual(
+            events1,
+            [
+                ("text", "/compact"),
+                ("sleep", 0.35),
+                ("vk", tw.VK_RETURN, False),
+                ("sleep", 0.03),
+                ("vk", tw.VK_RETURN, True),
+                ("sleep", 0.25),
+                ("vk", tw.VK_RETURN, False),
+                ("sleep", 0.03),
+                ("vk", tw.VK_RETURN, True),
+            ],
+        )
+
+        ok2, reason2, events2 = _run("/compact 继续")
+        self.assertEqual((ok2, reason2), (True, "triggered"))
+        self.assertEqual(
+            events2,
+            [
+                ("text", "/compact"),
+                ("sleep", 0.35),
+                ("vk", tw.VK_RETURN, False),
+                ("sleep", 0.03),
+                ("vk", tw.VK_RETURN, True),
+                ("sleep", 0.25),
+                ("text", "继续"),
+                ("sleep", 0.16),
+                ("vk", tw.VK_RETURN, False),
+                ("sleep", 0.03),
+                ("vk", tw.VK_RETURN, True),
+            ],
+        )
+
+        ok3, reason3, events3 = _run("hello world")
+        self.assertEqual((ok3, reason3), (True, "triggered"))
+        self.assertEqual(
+            events3,
+            [
+                ("text", "hello world"),
+                ("sleep", 0.16),
+                ("vk", tw.VK_RETURN, False),
+                ("sleep", 0.03),
+                ("vk", tw.VK_RETURN, True),
+            ],
+        )
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows gate runner")
+    def test_windows_execute_gates_aborts_between_chip_accept_and_submit(self) -> None:
+        job = {
+            "expectedTitle": "Chat A",
+            "cfg": {
+                "requireForeground": True,
+                "requireTitleMatch": True,
+                "idleSeconds": 2.5,
+                "strictDraftCheck": True,
+                "commandText": "/compact",
+                "dryRun": False,
+            },
+        }
+        ok_fg = (4242, "antigravity.exe", "Chat A - Antigravity")
+        bad_fg = (4242, "antigravity.exe", "Chat B - Antigravity")
+
+        def _run(
+            *,
+            fg_sequence: list,
+            modifier_sequence: list,
+            fg_window_sequence: list,
+        ):
+            sent_vks: list = []
+            fake_u32 = mock.MagicMock()
+            fake_u32.GetForegroundWindow.side_effect = fg_window_sequence
+            with mock.patch.object(
+                tw, "_win_foreground_info", side_effect=fg_sequence
+            ), mock.patch.object(
+                tw, "_win_send_unicode_text"
+            ) as send_text, mock.patch.object(
+                tw,
+                "_win_send_vk",
+                side_effect=lambda vk, key_up=False: sent_vks.append((vk, key_up)),
+            ), mock.patch.object(
+                tw, "user32", fake_u32
+            ), mock.patch.object(
+                tw, "_win_any_modifier_held", side_effect=modifier_sequence
+            ), mock.patch.object(
+                tw, "_win_idle_seconds", return_value=10.0
+            ), mock.patch.object(
+                tw, "_win_check_composer_empty", return_value=(True, "ok")
+            ), mock.patch.object(tw.time, "sleep"):
+                ok, reason = tw.execute_windows_gates(job)
+            return ok, reason, send_text, sent_vks
+
+        # Title changes during the 0.25s chip-insertion delay -> abort before submit
+        ok1, reason1, text1, vks1 = _run(
+            fg_sequence=[ok_fg, ok_fg, ok_fg, bad_fg],
+            modifier_sequence=[False, False, False, False],
+            fg_window_sequence=[4242, 4242, 4242],
+        )
+        self.assertEqual((ok1, reason1), (False, "different_tab"))
+        text1.assert_called_once_with("/compact")
+        self.assertEqual(vks1, [(tw.VK_RETURN, False), (tw.VK_RETURN, True)])
+
+        # Modifier becomes held during the chip-insertion delay -> abort before submit
+        ok2, reason2, text2, vks2 = _run(
+            fg_sequence=[ok_fg, ok_fg, ok_fg, ok_fg],
+            modifier_sequence=[False, False, False, True],
+            fg_window_sequence=[4242, 4242, 4242],
+        )
+        self.assertEqual((ok2, reason2), (False, "modifier_held"))
+        text2.assert_called_once_with("/compact")
+        self.assertEqual(vks2, [(tw.VK_RETURN, False), (tw.VK_RETURN, True)])
+
+        # Foreground window changes during the chip-insertion delay -> abort before submit
+        ok3, reason3, text3, vks3 = _run(
+            fg_sequence=[ok_fg, ok_fg, ok_fg, ok_fg],
+            modifier_sequence=[False, False, False, False],
+            fg_window_sequence=[4242, 4242, 9999],
+        )
+        self.assertEqual((ok3, reason3), (False, "not_foreground"))
+        text3.assert_called_once_with("/compact")
+        self.assertEqual(vks3, [(tw.VK_RETURN, False), (tw.VK_RETURN, True)])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows keyboard helper")
+    def test_win_send_vk_uses_map_virtual_key_scan_code_with_fallback(self) -> None:
+        class FakeUser32WithMap:
+            def __init__(self) -> None:
+                self.scan_calls: list = []
+                self.inputs: list = []
+
+            def MapVirtualKeyW(self, vk: int, map_type: int) -> int:
+                self.scan_calls.append((vk, map_type))
+                return 0x1C
+
+            def SendInput(self, n: int, ptr, _size: int) -> int:
+                inp = ptr._obj
+                self.inputs.append((inp.union.ki.wVk, inp.union.ki.wScan, inp.union.ki.dwFlags))
+                return n
+
+        fake1 = FakeUser32WithMap()
+        with mock.patch.object(tw, "user32", fake1):
+            tw._win_send_vk(tw.VK_RETURN, False)
+        self.assertEqual(fake1.scan_calls, [(tw.VK_RETURN, 0)])
+        self.assertEqual(fake1.inputs, [(tw.VK_RETURN, 0x1C, 0)])
+
+        class FakeUser32WithoutMap:
+            def __init__(self) -> None:
+                self.inputs: list = []
+
+            def SendInput(self, n: int, ptr, _size: int) -> int:
+                inp = ptr._obj
+                self.inputs.append((inp.union.ki.wVk, inp.union.ki.wScan, inp.union.ki.dwFlags))
+                return n
+
+        fake2 = FakeUser32WithoutMap()
+        with mock.patch.object(tw, "user32", fake2):
+            tw._win_send_vk(tw.VK_RETURN, True)
+        self.assertEqual(fake2.inputs, [(tw.VK_RETURN, 0, tw.KEYEVENTF_KEYUP)])
 
     def test_run_queue_watcher_shortens_poll_for_user_active_idle(self) -> None:
         with tempfile.TemporaryDirectory() as td:

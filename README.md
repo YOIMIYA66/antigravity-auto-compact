@@ -36,7 +36,7 @@ Google Antigravity Desktop's built-in auto-compaction only fires near **`~495k�
 1. **Zero client binary patching, zero Electron DOM injection, zero undocumented internal RPCs, zero network calls** (opt-in `autoHandoffMode=auto` only calls Antigravity's official local `CreateConversation` API).
 2. **Official `Stop` + `PreInvocation` lifecycle hooks** read local SQLite strictly read-only (`?mode=ro`).
 3. **Persistent Multi-Conversation Background Queue (`backgroundQueue: true`, `backgroundWaitSeconds: 1800`)**: send a prompt in Conversation A, switch to Conversation B or C for 5–20 minutes, and come back later — a single lightweight shared watcher tracks all queued conversations without stealing focus or touching your clipboard, auto-prunes stale entries if SQLite advances or you send a new message, and compacts each queued conversation cleanly the instant you switch back to its tab and pause `idleSeconds`.
-4. **Full 5-gate parity on both Windows and macOS** before sending Antigravity's official **`Ctrl/Cmd+I` → `/compact ` → `Enter`** sequence — identical to typing `/compact` by hand.
+4. **Full 5-gate parity on both Windows and macOS** before sending Antigravity's official **`Ctrl/Cmd+I` → `/compact` → `Enter` (accept slash-command chip) → `Enter` (submit)** sequence — identical to typing `/compact` and accepting the autocomplete chip by hand.
 5. **Customizable Notice Styles (`card` / `compact` / `detailed` / `off`) + Optional Native Desktop Toast (`desktopToast`)**: crisp 2-line native GitHub Alert Callout cards (`> [!NOTE]` / `> [!IMPORTANT]`) with a 10-segment visual progress bar (`▰`/`▱`), zero model token injection (`0` tokens), and critical-only OS toast notifications (auto-handoff / compaction limit) with shared `.agy_toast_dedup.json` duplicate suppression.
 6. **Account-Switch Cold-Read Guard (`accountSwitchGuard`, default `"guard"`)**: zero-privacy local `language_server.log` tail detection with a 3-tier `PreInvocation` strategy that protects you from high-cost `0%` KV-cache cold reads after switching Google accounts.
 7. **Opt-In Auto-Handoff & Headless Fallback (`autoHandoffMode`, default `"off"`)**: one-shot `Stop` continuation to write a sanitized handoff doc and start a clean conversation (`"ask"` / `"auto"`), guarded by Python-enforced global circuit breakers, plus an optional background `headlessHandoffFallback` and opt-in Windows-only `afkAutoFocus` / `afkIdleSeconds`.
@@ -258,7 +258,7 @@ python ~/.gemini/config/plugins/auto-compact/scripts/auto_compact.py --reset
   "requireTitleMatch": true,
   "strictDraftCheck": true,
   "skipSubagents": true,
-  "commandText": "/compact ",
+  "commandText": "/compact",
   "notifyOnSkip": true,
   "noticeStyle": "card",
   "desktopToast": false,

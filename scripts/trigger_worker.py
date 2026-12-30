@@ -20,7 +20,7 @@ All triggers verify all 5 safety gates:
      and never touches non-text clipboard items such as images or files)
 
 Uses Win32 SendInput with KEYEVENTF_UNICODE on Windows so Chinese/CJK IMEs
-never mangle `/compact `, and full 5-gate AppleScript/ioreg/pbpaste on macOS.
+never mangle `/compact`, and full 5-gate AppleScript/ioreg/pbpaste on macOS.
 """
 
 from __future__ import annotations
@@ -77,6 +77,16 @@ _weighted_title_len = ac._weighted_title_len
 titles_match = ac.titles_match
 
 _WIN_NON_TEXT_CLIPBOARD_FORMATS = frozenset({2, 6, 8, 12, 14, 15, 17})
+_SLASH_COMMAND_RE = re.compile(r"^(/[A-Za-z0-9_-]+)(?:\s+(.*))?$")
+
+
+def split_slash_command(cmd_text: str) -> Tuple[Optional[str], str]:
+    """Split a leading slash command from trailing args; non-slash text returns (None, text)."""
+    stripped = str(cmd_text or "").strip()
+    m = _SLASH_COMMAND_RE.match(stripped)
+    if not m:
+        return None, cmd_text
+    return m.group(1), (m.group(2) or "").strip()
 
 
 def parse_ioreg_idle_seconds(stdout: str) -> Optional[float]:
@@ -290,6 +300,9 @@ if sys.platform == "win32":
     user32.GetLastInputInfo.restype = wintypes.BOOL
     user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
     user32.GetAsyncKeyState.restype = ctypes.c_short
+    if hasattr(user32, "MapVirtualKeyW"):
+        user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
+        user32.MapVirtualKeyW.restype = wintypes.UINT
     user32.OpenClipboard.argtypes = [wintypes.HWND]
     user32.OpenClipboard.restype = wintypes.BOOL
     user32.CloseClipboard.argtypes = []
@@ -398,7 +411,14 @@ if sys.platform == "win32":
 
     def _win_send_vk(vk: int, key_up: bool = False) -> None:
         flags = KEYEVENTF_KEYUP if key_up else 0
-        inp = INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(vk, 0, flags, 0, 0)))
+        scan = 0
+        try:
+            map_vk = getattr(user32, "MapVirtualKeyW", None)
+            if map_vk is not None:
+                scan = int(map_vk(int(vk), 0) or 0)
+        except Exception:
+            scan = 0
+        inp = INPUT(type=INPUT_KEYBOARD, union=_INPUT_UNION(ki=KEYBDINPUT(vk, scan, flags, 0, 0)))
         user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
 
     def _win_send_combo(mod_vk: int, key_vk: int) -> None:
@@ -581,25 +601,59 @@ if sys.platform == "win32":
             _cur_hwnd, _cur_proc, cur_title = _win_foreground_info()
             return titles_match(cur_title, job.get("expectedTitle", ""))
 
-        # Final foreground, modifier & title re-check right before typing
-        if _win_any_modifier_held():
-            return False, "modifier_held"
-        if int(user32.GetForegroundWindow() or 0) != hwnd:
-            return False, "not_foreground"
-        if not _win_title_still_matches():
-            return False, "different_tab"
+        def _win_recheck_gates() -> Optional[str]:
+            if _win_any_modifier_held():
+                return "modifier_held"
+            if int(user32.GetForegroundWindow() or 0) != hwnd:
+                return "not_foreground"
+            if not _win_title_still_matches():
+                return "different_tab"
+            return None
 
-        cmd_text = str(cfg.get("commandText", "/compact "))
+        # Final foreground, modifier & title re-check right before typing
+        pre_reason = _win_recheck_gates()
+        if pre_reason:
+            return False, pre_reason
+
+        cmd_text = str(cfg.get("commandText", "/compact"))
+        slash_cmd, trailing_args = split_slash_command(cmd_text)
+
+        if slash_cmd is not None:
+            # Type only the slash command (no trailing space) so the `/` popup stays open.
+            _win_send_unicode_text(slash_cmd)
+            time.sleep(0.35)
+            reason = _win_recheck_gates()
+            if reason:
+                return False, reason
+
+            # VK_RETURN #1 accepts the highlighted slash command into a structured chip.
+            _win_send_vk(VK_RETURN, False)
+            time.sleep(0.03)
+            _win_send_vk(VK_RETURN, True)
+            time.sleep(0.25)
+
+            if trailing_args:
+                reason = _win_recheck_gates()
+                if reason:
+                    return False, reason
+                _win_send_unicode_text(trailing_args)
+                time.sleep(0.16)
+
+            reason = _win_recheck_gates()
+            if reason:
+                return False, reason
+
+            # VK_RETURN #2 submits the composer.
+            _win_send_vk(VK_RETURN, False)
+            time.sleep(0.03)
+            _win_send_vk(VK_RETURN, True)
+            return True, "triggered"
+
         _win_send_unicode_text(cmd_text)
         time.sleep(0.16)
-
-        if _win_any_modifier_held():
-            return False, "modifier_held"
-        if int(user32.GetForegroundWindow() or 0) != hwnd:
-            return False, "not_foreground"
-        if not _win_title_still_matches():
-            return False, "different_tab"
-
+        reason = _win_recheck_gates()
+        if reason:
+            return False, reason
         _win_send_vk(VK_RETURN, False)
         time.sleep(0.03)
         _win_send_vk(VK_RETURN, True)
@@ -858,10 +912,43 @@ def _mac_inject_command_text(cmd_text: str, *, focus_composer: bool) -> Tuple[bo
         if rc_paste != 0:
             return False, "user_active"
 
-    if not _mac_pbcopy(str(cmd_text)):
-        return False, "user_active"
-
+    slash_cmd, trailing_args = split_slash_command(str(cmd_text))
     try:
+        if slash_cmd is not None:
+            # Paste only the slash command (no trailing space) so the `/` popup stays open,
+            # then press Return to accept the highlighted command into a structured chip.
+            if not _mac_pbcopy(slash_cmd):
+                return False, "user_active"
+            lines = ['tell application "System Events"']
+            if focus_composer:
+                lines.append('  keystroke "i" using command down')
+                lines.append("  delay 0.16")
+            lines.append('  keystroke "v" using command down')
+            lines.append("  delay 0.35")
+            lines.append("  key code 36")
+            lines.append("  delay 0.25")
+            lines.append("end tell")
+            rc1, _ = _mac_run_osascript("\n".join(lines))
+            if rc1 != 0:
+                return False, "not_foreground"
+
+            if trailing_args:
+                if not _mac_pbcopy(trailing_args):
+                    return False, "user_active"
+                rc2, _ = _mac_run_osascript(
+                    'tell application "System Events"\n'
+                    '  keystroke "v" using command down\n'
+                    "  delay 0.16\n"
+                    "end tell"
+                )
+                if rc2 != 0:
+                    return False, "not_foreground"
+
+            rc3, _ = _mac_run_osascript('tell application "System Events" to key code 36')
+            return (True, "triggered") if rc3 == 0 else (False, "not_foreground")
+
+        if not _mac_pbcopy(str(cmd_text)):
+            return False, "user_active"
         lines = ['tell application "System Events"']
         if focus_composer:
             lines.append('  keystroke "i" using command down')
@@ -918,7 +1005,7 @@ def execute_macos_gates(job: Dict[str, Any]) -> Tuple[bool, str]:
         if rc_title_recheck != 0 or not titles_match(title_now, job.get("expectedTitle", "")):
             return False, "different_tab"
 
-    cmd_text = str(cfg.get("commandText", "/compact "))
+    cmd_text = str(cfg.get("commandText", "/compact"))
     ok3, reason3 = _mac_inject_command_text(cmd_text, focus_composer=not strict_draft)
     return (True, "triggered") if ok3 else (False, reason3)
 

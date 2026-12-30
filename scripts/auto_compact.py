@@ -50,7 +50,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "requireTitleMatch": True,
     "strictDraftCheck": True,
     "skipSubagents": True,
-    "commandText": "/compact ",
+    "commandText": "/compact",
     "notifyOnSkip": True,
     "noticeStyle": "card",
     "desktopToast": False,
