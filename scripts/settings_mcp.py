@@ -776,16 +776,17 @@ def _handle_save_settings(args: Dict[str, Any]) -> Dict[str, Any]:
     remove_keys = _validate_remove_keys(args.get("removeKeys"))
 
     ufile = ac.user_config_path()
-    existing = _read_user_config(ufile, strict=True)
-    affected_keys = set(remove_keys) | set(updates.keys())
-    for legacy_key, canonical_key in ac._LEGACY_KEY_MAP.items():
-        if canonical_key in affected_keys:
-            existing.pop(legacy_key, None)
-    for key in remove_keys:
-        existing.pop(key, None)
-    for key, value in updates.items():
-        existing[key] = value
-    ac._atomic_write_json(ufile, existing, raise_on_error=True)
+    with ac._locked_file(ufile):
+        existing = _read_user_config(ufile, strict=True)
+        affected_keys = set(remove_keys) | set(updates.keys())
+        for legacy_key, canonical_key in ac._LEGACY_KEY_MAP.items():
+            if canonical_key in affected_keys:
+                existing.pop(legacy_key, None)
+        for key in remove_keys:
+            existing.pop(key, None)
+        for key, value in updates.items():
+            existing[key] = value
+        ac._atomic_write_json(ufile, existing, raise_on_error=True)
 
     updated_keys = list(updates.keys())
     snapshot = build_state_snapshot(workspace_dir, include_doctor=include_doctor)
@@ -809,9 +810,10 @@ def _handle_save_settings(args: Dict[str, Any]) -> Dict[str, Any]:
 def _handle_reset_settings(args: Dict[str, Any]) -> Dict[str, Any]:
     workspace_dir = _workspace_from_args(args)
     ufile = ac.user_config_path()
-    existed = ufile.is_file()
-    if existed:
-        ufile.unlink()
+    with ac._locked_file(ufile):
+        existed = ufile.is_file()
+        if existed:
+            ac._unlink_with_retry(ufile)
     snapshot = build_state_snapshot(workspace_dir)
     return _tool_result(
         "Reset Auto-Compact user settings to bundled defaults."

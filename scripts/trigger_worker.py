@@ -542,6 +542,11 @@ if sys.platform == "win32":
             _ck, current = _win_clipboard_snapshot()
             if _ck == "busy":
                 return False, "user_active"
+            if _ck == "non_text":
+                # Ctrl+A/C copied an image/attachment from the composer: treat as non-empty draft
+                _win_send_vk(VK_RIGHT, False)
+                _win_send_vk(VK_RIGHT, True)
+                return False, "draft_present"
             if current is not None and current != sentinel and current.strip() != "":
                 # Deselect cleanly without deleting any draft character
                 _win_send_vk(VK_RIGHT, False)
@@ -579,11 +584,19 @@ if sys.platform == "win32":
             _win_send_combo(VK_CONTROL, VK_I)
             time.sleep(0.16)
 
-        # Final foreground & modifier re-check right before typing
+        def _win_title_still_matches() -> bool:
+            if not cfg.get("requireTitleMatch", True):
+                return True
+            _cur_hwnd, _cur_proc, cur_title = _win_foreground_info()
+            return titles_match(cur_title, job.get("expectedTitle", ""))
+
+        # Final foreground, modifier & title re-check right before typing
         if _win_any_modifier_held():
             return False, "modifier_held"
         if int(user32.GetForegroundWindow() or 0) != hwnd:
             return False, "not_foreground"
+        if not _win_title_still_matches():
+            return False, "different_tab"
 
         cmd_text = str(cfg.get("commandText", "/compact "))
         _win_send_unicode_text(cmd_text)
@@ -593,6 +606,8 @@ if sys.platform == "win32":
             return False, "modifier_held"
         if int(user32.GetForegroundWindow() or 0) != hwnd:
             return False, "not_foreground"
+        if not _win_title_still_matches():
+            return False, "different_tab"
 
         _win_send_vk(VK_RETURN, False)
         time.sleep(0.03)
@@ -842,6 +857,20 @@ def _probe_foreground() -> Tuple[str, str]:
     return "", ""
 
 
+def _probe_idle_seconds() -> Optional[float]:
+    if sys.platform == "win32":
+        try:
+            return float(_win_idle_seconds())
+        except Exception:
+            return None
+    if sys.platform == "darwin":
+        try:
+            return float(_mac_idle_seconds())
+        except Exception:
+            return None
+    return None
+
+
 def _maybe_send_trigger_toast(
     job: Dict[str, Any],
     toast_sender: Optional[Callable[[str, str], bool]] = None,
@@ -861,11 +890,17 @@ def _maybe_send_trigger_toast(
         "expectedTitle": job.get("expectedTitle", ""),
     }
     title, body = ac._build_toast_message("triggered", info, lang)
-    sender = toast_sender if toast_sender is not None else ac.send_desktop_toast
-    try:
-        sender(title, body)
-    except Exception:
-        pass
+    app_dir_str = job.get("appDataDir")
+    app_dir = Path(app_dir_str) if app_dir_str else None
+    ac.send_toast_with_dedup(
+        app_dir,
+        title,
+        body,
+        conversation_id=str(job.get("conversationId") or ""),
+        handoff=False,
+        dry_run=bool(cfg.get("dryRun", False)),
+        toast_sender=toast_sender if toast_sender is not None else ac.send_desktop_toast,
+    )
 
 
 def _db_matches_expected(app_dir: Path, cid: str, job: Dict[str, Any]) -> bool:
@@ -1140,7 +1175,8 @@ def run_queue_watcher(
                         continue
 
                     # Always re-verify live DB right before triggering
-                    if not _db_matches_expected(Path(job["appDataDir"]), cid, job):
+                    app_dir_str = job.get("appDataDir")
+                    if not app_dir_str or not _db_matches_expected(Path(app_dir_str), cid, job):
                         ac.remove_from_queue(queue_path, cid)
                         _clear_cid_state(cid)
                         record_outcome(job, False, "db_changed")
@@ -1180,13 +1216,6 @@ def run_queue_watcher(
                         backoff = min(120.0, 30.0 * (2 ** (hits - 1)))
                         draft_backoff_until[cid] = float(clock()) + backoff
                         last_reasons[cid] = "draft_present"
-                    elif reason == "user_active" and last_reasons.get(cid) == "draft_present":
-                        # Synthetic SendInput reset after paste can look like user activity; keep draft state
-                        hits = draft_hits.get(cid, 0) + 1
-                        draft_hits[cid] = hits
-                        backoff = min(120.0, 30.0 * (2 ** (hits - 1)))
-                        draft_backoff_until[cid] = float(clock()) + backoff
-                        last_reasons[cid] = "draft_present"
                     else:
                         last_reasons[cid] = reason
 
@@ -1199,6 +1228,17 @@ def run_queue_watcher(
                     for j in active_jobs.values()
                 ]
                 poll_sec = min(poll_candidates) if poll_candidates else 2.0
+                if any(last_reasons.get(cid) == "user_active" for cid in active_jobs):
+                    current_idle = _probe_idle_seconds()
+                    if current_idle is not None:
+                        for cid, j in active_jobs.items():
+                            if last_reasons.get(cid) != "user_active":
+                                continue
+                            j_cfg = j.get("cfg") if isinstance(j.get("cfg"), dict) else {}
+                            idle_required = float(j_cfg.get("idleSeconds", 2.5))
+                            idle_wait = max(0.25, idle_required - float(current_idle) + 0.05)
+                            if idle_wait < poll_sec:
+                                poll_sec = idle_wait
                 now_for_settle = float(now_wall())
                 for j in active_jobs.values():
                     enq = float(j.get("enqueuedAt", 0.0))
@@ -1227,8 +1267,12 @@ def record_outcome(job: Dict[str, Any], ok: bool, reason: str) -> None:
     if reason == "already_waiting":
         return
 
-    st_path = Path(job["statePath"])
-    cid = job["conversationId"]
+    st_path_str = job.get("statePath")
+    cid = job.get("conversationId")
+    if not isinstance(st_path_str, str) or not st_path_str or not cid:
+        return
+    st_path = Path(st_path_str)
+    cid = str(cid)
     with ac._locked_file(st_path):
         all_state = ac.load_state(st_path)
         conv_state = all_state.get(cid)

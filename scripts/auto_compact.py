@@ -19,6 +19,7 @@ Architecture:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -413,6 +414,16 @@ def _coerce_float_value(
     return num
 
 
+def _is_valid_command_text(value: Any) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    if len(value) > 128:
+        return False
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        return False
+    return True
+
+
 def _coerce_idle_cold_minutes(value: Any, default: int = 0) -> int:
     if isinstance(value, bool):
         return default
@@ -632,8 +643,9 @@ def _load_config_with_sources(
 
     raw_cmd = os.environ.get("AUTO_COMPACT_COMMAND_TEXT")
     if raw_cmd is not None and raw_cmd.strip() != "":
-        cfg["commandText"] = raw_cmd
-        active_env_keys.append("AUTO_COMPACT_COMMAND_TEXT")
+        if _is_valid_command_text(raw_cmd):
+            cfg["commandText"] = raw_cmd
+            active_env_keys.append("AUTO_COMPACT_COMMAND_TEXT")
     raw_lang = os.environ.get("AUTO_COMPACT_LANG")
     if raw_lang is not None and raw_lang.strip() != "":
         cfg["language"] = raw_lang.strip().lower()
@@ -759,7 +771,7 @@ def _load_config_with_sources(
     lang_raw = cfg.get("language", "auto")
     cfg["language"] = (lang_raw.strip().lower() if isinstance(lang_raw, str) else "") or "auto"
     cmd_text = cfg.get("commandText", DEFAULT_CONFIG["commandText"])
-    if not isinstance(cmd_text, str) or not cmd_text.strip():
+    if not _is_valid_command_text(cmd_text):
         cfg["commandText"] = DEFAULT_CONFIG["commandText"]
     if not isinstance(cfg.get("thresholdsByModel"), dict):
         cfg["thresholdsByModel"] = {}
@@ -1192,6 +1204,161 @@ def _try_claim_idle_cold(
     return claimed
 
 
+def _handoff_claim_path(
+    state_path: Path,
+    conversation_id: str,
+    compactions: int,
+    claim_dir: Optional[Path] = None,
+) -> Path:
+    base = Path(claim_dir) if claim_dir is not None else state_path.parent
+    return base / f".agy_handoff_{_account_switch_claim_prefix(conversation_id)}_{int(compactions)}.claim"
+
+
+def _try_claim_handoff(
+    state_path: Path,
+    conversation_id: str,
+    compactions: int,
+    owner: str,
+    meta: Dict[str, Any],
+    now_ts: float,
+    *,
+    claim_dir: Optional[Path] = None,
+) -> bool:
+    path = _handoff_claim_path(state_path, conversation_id, compactions, claim_dir=claim_dir)
+    payload = json.dumps(
+        {
+            "owner": owner,
+            "compactions": int(compactions),
+            "claimedAt": float(now_ts),
+            **meta,
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    claimed = False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    _prune_stale_claims(path.parent, ".agy_handoff_*.claim", now_ts, keep_path=path)
+    try:
+        fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        claimed = False
+    except OSError:
+        claimed = True
+    else:
+        try:
+            os.write(fd, payload)
+            claimed = True
+        except OSError:
+            claimed = True
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        finally:
+            os.close(fd)
+    return claimed
+
+
+_TOAST_DEDUP_FILENAME = ".agy_toast_dedup.json"
+_TOAST_DEDUP_HANDOFF_COOLDOWN_S = 600.0
+_TOAST_DEDUP_GLOBAL_MESSAGE_COOLDOWN_S = 120.0
+
+
+def toast_dedup_path(app_data_dir: Path) -> Path:
+    return Path(app_data_dir) / _TOAST_DEDUP_FILENAME
+
+
+def _toast_message_key(title: str, body: str) -> str:
+    return hashlib.sha256(f"{title}\x00{body}".encode("utf-8", errors="replace")).hexdigest()
+
+
+def _claim_toast_dedup(
+    app_data_dir: Path,
+    title: str,
+    body: str,
+    *,
+    conversation_id: str = "",
+    handoff: bool = False,
+    now: Optional[float] = None,
+) -> bool:
+    """Return True if a toast should be emitted, recording the claim under a file lock."""
+    now_ts = float(now if now is not None else time.time())
+    msg_key = _toast_message_key(title, body)
+    cid = str(conversation_id or "")
+    path = toast_dedup_path(app_data_dir)
+    try:
+        with _locked_file(path):
+            status, data = _read_json_dict_with_status(path)
+            state = data if status == "ok" and isinstance(data, dict) else {}
+            handoff_raw = state.get("handoff") if isinstance(state.get("handoff"), dict) else {}
+            messages_raw = state.get("messages") if isinstance(state.get("messages"), dict) else {}
+
+            handoff_map: Dict[str, float] = {}
+            for key, val in handoff_raw.items():
+                try:
+                    ts = float(val)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if math.isfinite(ts) and (now_ts - ts) < _TOAST_DEDUP_HANDOFF_COOLDOWN_S:
+                    handoff_map[str(key)] = ts
+            messages_map: Dict[str, float] = {}
+            for key, val in messages_raw.items():
+                try:
+                    ts = float(val)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if math.isfinite(ts) and (now_ts - ts) < _TOAST_DEDUP_GLOBAL_MESSAGE_COOLDOWN_S:
+                    messages_map[str(key)] = ts
+
+            if handoff and cid and cid in handoff_map:
+                return False
+            if msg_key in messages_map:
+                return False
+            if handoff and cid:
+                handoff_map[cid] = now_ts
+            messages_map[msg_key] = now_ts
+            _atomic_write_json(path, {"handoff": handoff_map, "messages": messages_map})
+        return True
+    except Exception:
+        return True
+
+
+def send_toast_with_dedup(
+    app_data_dir: Optional[Path],
+    title: str,
+    body: str,
+    *,
+    conversation_id: str = "",
+    handoff: bool = False,
+    dry_run: bool = False,
+    now: Optional[float] = None,
+    toast_sender: Optional[Callable[[str, str], bool]] = None,
+) -> bool:
+    """Send a desktop toast with shared cross-plugin dedup; suppressed during dryRun."""
+    if dry_run:
+        return False
+    if app_data_dir is not None:
+        try:
+            if not _claim_toast_dedup(
+                Path(app_data_dir),
+                title,
+                body,
+                conversation_id=conversation_id,
+                handoff=handoff,
+                now=now,
+            ):
+                return False
+        except Exception:
+            pass
+    sender = toast_sender if toast_sender is not None else send_desktop_toast
+    try:
+        return bool(sender(title, body))
+    except Exception:
+        return False
+
+
 def queue_file_path(app_data_dir: Path) -> Path:
     custom = os.environ.get("AUTO_COMPACT_QUEUE_PATH")
     if custom and custom.strip():
@@ -1309,6 +1476,21 @@ def _atomic_write_json(path: Path, data: Any, *, raise_on_error: bool = False) -
             pass
         if raise_on_error:
             raise
+
+
+def _unlink_with_retry(path: Path, *, attempts: int = 6, delay: float = 0.02) -> None:
+    """Unlink a file with a short retry loop for transient Windows sharing errors."""
+    last_err: Optional[BaseException] = None
+    for attempt in range(max(1, attempts)):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError as exc:
+            last_err = exc
+            if attempt + 1 < max(1, attempts):
+                time.sleep(delay * (attempt + 1))
+    if last_err is not None:
+        raise last_err
 
 
 def _read_text_with_retry(path: Path, *, attempts: int = 4, delay: float = 0.015) -> str:
@@ -1703,9 +1885,22 @@ def language_server_log_path() -> Path:
     return base / "Antigravity" / "logs" / "language_server.log"
 
 
-_ACCOUNT_SWITCH_CACHE_TTL = 259_200.0
+_ACCOUNT_SWITCH_CACHE_TTL_S = 259_200.0
+_ACCOUNT_SWITCH_CACHE_TTL = _ACCOUNT_SWITCH_CACHE_TTL_S
 _ACCOUNT_SWITCH_CACHE_FUTURE_SKEW = 86_400.0
 _ACCOUNT_SWITCH_YEAR_FUTURE_SKEW = 300.0
+_ACCOUNT_SWITCH_LOG_HEADER_BYTES = 256
+_ACCOUNT_SWITCH_APPEND_SCAN_MAX_BYTES = 1_048_576
+
+
+def _log_header_hash(target: Path) -> Optional[str]:
+    """SHA-256 hex of the first 256 bytes of the log, used as a rotation fingerprint."""
+    try:
+        with target.open("rb") as fh:
+            header = fh.read(_ACCOUNT_SWITCH_LOG_HEADER_BYTES)
+    except OSError:
+        return None
+    return hashlib.sha256(header).hexdigest()
 
 
 def _read_cache_raw(cache_path: Optional[Path]) -> Optional[Dict[str, Any]]:
@@ -1751,6 +1946,24 @@ def _read_cached_account_switch(
     return _read_cached_account_switch_from_raw(_read_cache_raw(cache_path), ref_ts)
 
 
+def _cache_stat_matches(
+    raw: Optional[Dict[str, Any]],
+    target_str: str,
+    file_size: int,
+    mtime_ns: int,
+) -> bool:
+    if not isinstance(raw, dict):
+        return False
+    try:
+        if str(raw.get("logPath", "")) != target_str:
+            return False
+        if raw.get("logSize") is None or raw.get("logMtimeNs") is None:
+            return False
+        return int(raw["logSize"]) == file_size and int(raw["logMtimeNs"]) == mtime_ns
+    except Exception:
+        return False
+
+
 def _scan_cache_exact(
     raw: Optional[Dict[str, Any]],
     target_str: str,
@@ -1761,17 +1974,16 @@ def _scan_cache_exact(
     if not isinstance(raw, dict):
         return None
     try:
-        if str(raw.get("logPath", "")) != target_str:
-            return None
-        if raw.get("logSize") is None or raw.get("logMtimeNs") is None:
-            return None
-        if int(raw["logSize"]) != file_size or int(raw["logMtimeNs"]) != mtime_ns:
+        if not _cache_stat_matches(raw, target_str, file_size, mtime_ns):
             return None
         ts = float(raw.get("timestamp"))
         if not math.isfinite(ts):
             return None
-        if ref_ts is not None and ts > float(ref_ts) + _ACCOUNT_SWITCH_YEAR_FUTURE_SKEW:
-            return None
+        if ref_ts is not None:
+            if ts > float(ref_ts) + _ACCOUNT_SWITCH_YEAR_FUTURE_SKEW:
+                return None
+            if (float(ref_ts) - ts) > _ACCOUNT_SWITCH_CACHE_TTL_S:
+                return None
         return {
             "timestamp": round(ts, 6),
             "attempt": int(raw.get("attempt", 0) or 0),
@@ -1787,6 +1999,9 @@ def _scan_cache_append_offset(
     target_str: str,
     file_size: int,
     mtime_ns: int,
+    *,
+    header_hash: Optional[str] = None,
+    ino: Optional[int] = None,
 ) -> Optional[int]:
     if not isinstance(raw, dict):
         return None
@@ -1801,6 +2016,23 @@ def _scan_cache_append_offset(
             return None
         if cached_mtime_ns == mtime_ns:
             return None
+        if (file_size - cached_size) > _ACCOUNT_SWITCH_APPEND_SCAN_MAX_BYTES:
+            return None
+        cached_hash = raw.get("logHeaderHash")
+        if not isinstance(cached_hash, str) or not cached_hash:
+            return None
+        if header_hash is None:
+            header_hash = _log_header_hash(Path(target_str))
+        if not header_hash or cached_hash != header_hash:
+            return None
+        cached_ino = raw.get("logIno")
+        if cached_ino is not None and ino:
+            try:
+                cached_ino_i = int(cached_ino)
+                if cached_ino_i and cached_ino_i != int(ino):
+                    return None
+            except (TypeError, ValueError, OverflowError):
+                return None
         return cached_size
     except Exception:
         return None
@@ -1923,24 +2155,41 @@ def detect_latest_account_switch(
         exact = _scan_cache_exact(raw_cache, target_str, file_size, mtime_ns, ref_ts)
         if exact is not None:
             return exact
+        if _cache_stat_matches(raw_cache, target_str, file_size, mtime_ns):
+            try:
+                stale_ts = float((raw_cache or {}).get("timestamp"))
+            except (TypeError, ValueError, OverflowError):
+                stale_ts = float("nan")
+            if (
+                math.isfinite(stale_ts)
+                and stale_ts <= ref_ts + _ACCOUNT_SWITCH_YEAR_FUTURE_SKEW
+                and (ref_ts - stale_ts) > _ACCOUNT_SWITCH_CACHE_TTL_S
+            ):
+                return None
 
         parsed_result: Optional[Tuple[float, int]] = None
-        append_offset = _scan_cache_append_offset(raw_cache, target_str, file_size, mtime_ns)
+        current_header_hash = _log_header_hash(target)
+        current_log_ino = int(getattr(st, "st_ino", 0) or 0)
+        append_offset = _scan_cache_append_offset(
+            raw_cache,
+            target_str,
+            file_size,
+            mtime_ns,
+            header_hash=current_header_hash,
+            ino=current_log_ino,
+        )
         if append_offset is not None:
             chunk = _read_log_segment(target, max(0, append_offset - 256), file_size)
             matches = list(_AUTH_LOGIN_DONE_RE.finditer(chunk))
             if matches:
                 parsed_result = _parse_auth_match_timestamp(matches[-1], ref_ts, log_mtime)
-            elif isinstance(raw_cache, dict):
-                try:
-                    cached_ts = float(raw_cache.get("timestamp"))
-                    if math.isfinite(cached_ts):
-                        parsed_result = (
-                            round(cached_ts, 6),
-                            int(raw_cache.get("attempt", 0) or 0),
-                        )
-                except (TypeError, ValueError, OverflowError):
-                    parsed_result = None
+            else:
+                fallback_cached = _read_cached_account_switch_from_raw(raw_cache, ref_ts)
+                if fallback_cached is not None:
+                    parsed_result = (
+                        round(float(fallback_cached["timestamp"]), 6),
+                        int(fallback_cached.get("attempt", 0) or 0),
+                    )
 
         if parsed_result is None:
             last_match = None
@@ -1960,12 +2209,19 @@ def detect_latest_account_switch(
         matched_ts = round(float(matched_ts), 6)
         if write_cache and effective_cache is not None:
             skip_write = False
-            if isinstance(raw_cache, dict):
+            if isinstance(raw_cache, dict) and current_header_hash is not None:
                 try:
                     existing_ts = float(raw_cache.get("timestamp"))
                     existing_attempt = int(raw_cache.get("attempt", -1) or 0)
                     existing_size = raw_cache.get("logSize")
                     existing_mtime_ns = raw_cache.get("logMtimeNs")
+                    existing_hash = str(raw_cache.get("logHeaderHash", ""))
+                    existing_ino_raw = raw_cache.get("logIno")
+                    existing_ino = (
+                        int(existing_ino_raw)
+                        if existing_ino_raw is not None
+                        else current_log_ino
+                    )
                     if (
                         math.isfinite(existing_ts)
                         and round(existing_ts, 6) == matched_ts
@@ -1975,24 +2231,27 @@ def detect_latest_account_switch(
                         and int(existing_size) == file_size
                         and existing_mtime_ns is not None
                         and int(existing_mtime_ns) == mtime_ns
+                        and existing_hash == current_header_hash
+                        and (current_log_ino == 0 or existing_ino == current_log_ino)
                     ):
                         skip_write = True
                 except Exception:
                     skip_write = False
             if not skip_write:
                 try:
-                    _atomic_write_json(
-                        effective_cache,
-                        {
-                            "timestamp": matched_ts,
-                            "attempt": attempt,
-                            "logPath": target_str,
-                            "recordedAt": ref_ts,
-                            "logSize": file_size,
-                            "logMtimeNs": mtime_ns,
-                            "lastScannedAt": ref_ts,
-                        },
-                    )
+                    cache_payload: Dict[str, Any] = {
+                        "timestamp": matched_ts,
+                        "attempt": attempt,
+                        "logPath": target_str,
+                        "recordedAt": ref_ts,
+                        "logSize": file_size,
+                        "logMtimeNs": mtime_ns,
+                        "logHeaderHash": current_header_hash,
+                        "lastScannedAt": ref_ts,
+                    }
+                    if current_log_ino:
+                        cache_payload["logIno"] = current_log_ino
+                    _atomic_write_json(effective_cache, cache_payload)
                 except Exception:
                     pass
 
@@ -2927,6 +3186,38 @@ def spawn_queue_watcher(
         return False
 
 
+def _maybe_respawn_queue_watcher(
+    app_data_dir: Path,
+    now_ts: float,
+    launcher=None,
+) -> bool:
+    """Cheaply respawn a dead background watcher when the shared queue is non-empty."""
+    try:
+        qpath = queue_file_path(app_data_dir)
+        try:
+            if qpath.stat().st_size <= 2:
+                return False
+        except OSError:
+            return False
+        bg_lock = bg_watcher_lock_path(qpath)
+        if is_lock_file_active(bg_lock, BG_WATCHER_LOCK_MAX_AGE, now=now_ts):
+            return False
+        if launcher is not None:
+            launcher(
+                {
+                    "mode": "watch_queue",
+                    "queuePath": str(qpath),
+                    "lockPath": str(bg_lock),
+                    "enqueuedAt": now_ts,
+                }
+            )
+        else:
+            spawn_queue_watcher(qpath, bg_lock)
+        return True
+    except Exception:
+        return False
+
+
 # ---------------------------------------------------------------------------
 # Hook evaluators (Stop + PreInvocation)
 # ---------------------------------------------------------------------------
@@ -2962,11 +3253,15 @@ def evaluate_stop_hook(
         return allow
     conversation_id = conversation_id.strip()
 
+    app_dir = app_data_dir if app_data_dir is not None else resolve_app_data_dir(payload)
+    now_ts = float(now if now is not None else time.time())
+    if bool(base_cfg.get("backgroundQueue", True)):
+        _maybe_respawn_queue_watcher(app_dir, now_ts, launcher=launcher)
+
     last_input = str(payload.get("lastUserInput") or "")
     if _COMPACT_CMD_RE.match(last_input):
         return allow
 
-    app_dir = app_data_dir if app_data_dir is not None else resolve_app_data_dir(payload)
     metrics = read_conversation_metrics(
         app_dir,
         conversation_id,
@@ -2982,7 +3277,6 @@ def evaluate_stop_hook(
     total_input = int(metrics["totalInput"])
     pct = (total_input / ctx_cap) * 100.0
     compactions = int(metrics["compactionCount"])
-    now_ts = float(now if now is not None else time.time())
 
     trigger_tok = parse_threshold(eff_cfg.get("trigger"), ctx_cap)
     reset_tok = parse_threshold(eff_cfg.get("resetBelow"), ctx_cap)
@@ -3287,15 +3581,26 @@ def evaluate_pre_hook(
         has_state = isinstance(raw_state, dict)
         return disk, (dict(raw_state) if has_state else {}), has_state
 
+    all_state, conv_state, has_existing_state = _load_state_snapshot()
+    initial_conv_state = dict(conv_state)
+
     def _commit_state(conv_snapshot: Dict[str, Any], *, raise_on_error: bool = False) -> None:
+        changed = {
+            key: value
+            for key, value in conv_snapshot.items()
+            if key not in initial_conv_state or initial_conv_state.get(key) != value
+        }
         with _locked_file(st_path):
             disk = load_state(st_path)
             if not isinstance(disk, dict):
                 disk = {}
-            disk[conversation_id] = conv_snapshot
+            current = disk.get(conversation_id)
+            merged = dict(current) if isinstance(current, dict) else {}
+            merged.update(changed)
+            disk[conversation_id] = merged
             save_state(st_path, disk, raise_on_error=raise_on_error)
+        initial_conv_state.update(changed)
 
-    all_state, conv_state, has_existing_state = _load_state_snapshot()
     if dequeued:
         conv_state["queuedAt"] = 0
         conv_state["lastOutcome"] = "superseded_by_user"
@@ -3424,6 +3729,20 @@ def evaluate_pre_hook(
         notice_style = "card"
     desktop_toast = bool(cfg.get("desktopToast", False))
     toast_fn = toast_sender if toast_sender is not None else send_desktop_toast
+    dry_run_cfg = bool(cfg.get("dryRun", False))
+
+    def _emit_toast(t_title: str, t_body: str, *, handoff: bool = False) -> bool:
+        return send_toast_with_dedup(
+            app_dir,
+            t_title,
+            t_body,
+            conversation_id=conversation_id,
+            handoff=handoff,
+            dry_run=dry_run_cfg,
+            now=now_ts,
+            toast_sender=toast_fn,
+        )
+
     dedup_cg = bool(cfg.get("deduplicateWithCompactGuard", True))
     cg_conv = (
         _load_sibling_compact_guard_conv(st_path, conversation_id, app_dir)
@@ -3666,7 +3985,7 @@ def evaluate_pre_hook(
                 if desktop_toast:
                     t_kind = "account_switch_blocked" if should_block else "account_switch_advise"
                     t_title, t_body = _build_toast_message(t_kind, info, lang)
-                    toast_fn(t_title, t_body)
+                    _emit_toast(t_title, t_body)
 
                 if should_block:
                     if notice_style == "off":
@@ -3863,7 +4182,7 @@ def evaluate_pre_hook(
                 if desktop_toast:
                     t_kind = "idle_blocked" if should_block else "idle_advised"
                     t_title, t_body = _build_toast_message(t_kind, info, lang)
-                    toast_fn(t_title, t_body)
+                    _emit_toast(t_title, t_body)
 
                 if should_block:
                     if notice_style == "off":
@@ -3926,20 +4245,47 @@ def evaluate_pre_hook(
         metrics = live_metrics or {}
         ctx_cap = max(1, int(metrics.get("ctxCap", DEFAULT_CTX_CAP)))
         total_in = int(metrics.get("totalInput", 0))
+        compactions_ho = int(metrics.get("compactionCount", conv_state.get("compactionCount", 0)))
         info = {
             "totalInput": total_in,
             "ctxCap": ctx_cap,
             "pct": (total_in / ctx_cap) * 100.0,
-            "compactionCount": int(metrics.get("compactionCount", conv_state.get("compactionCount", 0))),
+            "compactionCount": compactions_ho,
         }
+        handoff_claim_path: Optional[Path] = None
+        if dedup_cg:
+            handoff_claim_path = _handoff_claim_path(
+                st_path, conversation_id, compactions_ho, claim_dir=claim_dir
+            )
+            if not _try_claim_handoff(
+                st_path,
+                conversation_id,
+                compactions_ho,
+                "auto-compact",
+                {"pct": round(float(info.get("pct", 0.0)), 1)},
+                now_ts,
+                claim_dir=claim_dir,
+            ):
+                conv_state["handoffNotified"] = True
+                all_state[conversation_id] = conv_state
+                try:
+                    _commit_state(conv_state)
+                except Exception:
+                    pass
+                return {}
         conv_state["handoffNotified"] = True
         conv_state["lastNotifiedAt"] = int(now_ts)
         all_state[conversation_id] = conv_state
         try:
-            _commit_state(conv_state)
+            _commit_state(conv_state, raise_on_error=True)
         except Exception:
-            pass
-        if not bool(cfg.get("dryRun", False)):
+            if handoff_claim_path is not None:
+                try:
+                    handoff_claim_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return {}
+        if not dry_run_cfg:
             raw_hit_ho = metrics.get("cacheHitPct")
             _record_history_event(
                 app_dir,
@@ -3956,7 +4302,7 @@ def evaluate_pre_hook(
             )
         if desktop_toast:
             t_title, t_body = _build_toast_message("handoff_limit", info, lang)
-            toast_fn(t_title, t_body)
+            _emit_toast(t_title, t_body, handoff=True)
         if notice_style == "off":
             return {}
         return {
@@ -4043,7 +4389,7 @@ def evaluate_pre_hook(
             pass
         if desktop_toast:
             t_title, t_body = _build_toast_message("skip", display_info, lang)
-            toast_fn(t_title, t_body)
+            _emit_toast(t_title, t_body)
         if notice_style == "off":
             return {}
         return {
@@ -4875,6 +5221,10 @@ def _coerce_cli_value(key: str, raw: str) -> Any:
     if key == "commandText":
         if not raw.strip():
             raise ValueError("commandText must be a non-empty string")
+        if len(raw) > 128:
+            raise ValueError("commandText must be at most 128 characters")
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+            raise ValueError("commandText must not contain control characters")
         return raw
     if raw.strip().isdigit():
         return int(raw.strip())
@@ -4907,7 +5257,7 @@ def run_cli_config(argv: List[str], user_cfg_file: Optional[Path] = None) -> int
         try:
             with _locked_file(ufile):
                 if ufile.is_file():
-                    ufile.unlink()
+                    _unlink_with_retry(ufile)
         except Exception as exc:
             print(f"Failed to reset config file '{ufile}': {exc}", file=sys.stderr)
             return 1

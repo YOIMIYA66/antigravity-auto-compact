@@ -214,19 +214,20 @@ class AutoCompactTests(unittest.TestCase):
             self.assertEqual(launched[0]["cfg"]["waitForFocusSeconds"], 180)
             self.assertEqual(launched[0]["cfg"]["focusPollSeconds"], 2.0)
 
-            # Second Stop within 900s cooldown -> blocked
-            ac.evaluate_stop_hook(stop_payload, cfg=cfg, app_data_dir=app_dir, now=2500.0, launcher=launched.append)
-            self.assertEqual(len(launched), 1)
+            # Second Stop within 900s cooldown -> blocked (watcher considered alive)
+            with mock.patch.object(ac, "is_lock_file_active", return_value=True):
+                ac.evaluate_stop_hook(stop_payload, cfg=cfg, app_data_dir=app_dir, now=2500.0, launcher=launched.append)
+                self.assertEqual(len(launched), 1)
 
-            # Successful trigger locks entire cycle even past cooldown
-            tw.record_outcome(launched[0], True, "triggered")
-            ac.evaluate_stop_hook(stop_payload, cfg=cfg, app_data_dir=app_dir, now=5000.0, launcher=launched.append)
-            self.assertEqual(len(launched), 1)
+                # Successful trigger locks entire cycle even past cooldown
+                tw.record_outcome(launched[0], True, "triggered")
+                ac.evaluate_stop_hook(stop_payload, cfg=cfg, app_data_dir=app_dir, now=5000.0, launcher=launched.append)
+                self.assertEqual(len(launched), 1)
 
-            # After /compact drops context to 40k (compactions=1) -> resets cycle lock
-            create_mock_env(tmp, cid, 5_000, 35_000, compactions=1, gen_idx=6)
-            ac.evaluate_stop_hook(stop_payload, cfg=cfg, app_data_dir=app_dir, now=5100.0, launcher=launched.append)
-            self.assertEqual(len(launched), 1)
+                # After /compact drops context to 40k (compactions=1) -> resets cycle lock
+                create_mock_env(tmp, cid, 5_000, 35_000, compactions=1, gen_idx=6)
+                ac.evaluate_stop_hook(stop_payload, cfg=cfg, app_data_dir=app_dir, now=5100.0, launcher=launched.append)
+                self.assertEqual(len(launched), 1)
 
             # Next cycle crosses 55% -> launches cleanly
             create_mock_env(tmp, cid, 10_000, 280_000, compactions=1, gen_idx=20)
@@ -4177,6 +4178,7 @@ class Wave1CoreHardeningTests(unittest.TestCase):
             self.assertEqual(st2["queuedAt"], now_ts + 100)
 
             # Blank outcome with a stale queuedAt is also a soft retry, not a 900s blackout
+            ac.clear_queue(qpath)
             cid_blank = "b2c3d4e5-2222-3333-4444-555566667777"
             app_dir_b, art_dir_b = create_mock_env(tmp, cid_blank, uncached=300_000, cached=0, gen_idx=5)
             st_path_b = art_dir_b / "scratch" / ".auto_compact_state.json"
@@ -4224,6 +4226,7 @@ class Wave1CoreHardeningTests(unittest.TestCase):
             self.assertEqual(st["queuedAt"], now_ts)
 
             # No new turn since the trigger: the latch stays engaged
+            ac.clear_queue(ac.queue_file_path(app_dir))
             cid_same = "d4e5f6a7-4444-5555-6666-777788889999"
             app_dir_s, art_dir_s = create_mock_env(tmp, cid_same, uncached=300_000, cached=0, gen_idx=5)
             st_path_s = art_dir_s / "scratch" / ".auto_compact_state.json"
@@ -4841,17 +4844,18 @@ class Wave1WorkerReliabilityTests(unittest.TestCase):
                     return False, "user_active"
                 return True, "triggered"
 
-            outcomes = tw.run_queue_watcher(
-                qpath, lpath, clock=clock, now_wall=time.time, sleeper=sleeper,
-                foreground_probe=lambda: ("antigravity.exe", "Refactor auth middleware"),
-                gate_runner=gate, lock_enabled=False,
-            )
+            with mock.patch.object(tw, "_probe_idle_seconds", return_value=None):
+                outcomes = tw.run_queue_watcher(
+                    qpath, lpath, clock=clock, now_wall=time.time, sleeper=sleeper,
+                    foreground_probe=lambda: ("antigravity.exe", "Refactor auth middleware"),
+                    gate_runner=gate, lock_enabled=False,
+                )
             self.assertEqual(outcomes, {cid: "triggered"})
             self.assertEqual(len(gate_log), 4)
-            # draft_present -> user_active keeps the draft backoff instead of resetting to user_active polling
+            # draft_present backs off 30s; a later user_active does NOT escalate the draft backoff
             self.assertEqual(round(gate_log[1] - gate_log[0], 3), 2.0)
             self.assertEqual(round(gate_log[2] - gate_log[1], 3), 30.0)
-            self.assertEqual(round(gate_log[3] - gate_log[2], 3), 60.0)
+            self.assertEqual(round(gate_log[3] - gate_log[2], 3), 2.0)
             self.assertEqual(ac.load_queue(qpath), {})
             st = ac.load_state(st_path)[cid]
             self.assertEqual(st["lastOutcome"], "triggered")
@@ -5128,6 +5132,558 @@ class Wave1ConfigAndIOTests(unittest.TestCase):
             st_ho = ac.load_state(art_dir_ho / "scratch" / ".auto_compact_state.json")[cid_ho]
             self.assertEqual(st_ho["accountSwitchLastTier"], "handoff")
             self.assertEqual(st_ho["accountSwitchLastAction"], "advised")
+
+
+class V161HardeningTests(unittest.TestCase):
+    """Regressions for v1.6.1 log rotation/TTL, Windows gates, watcher reliability and parity."""
+
+    def test_rotated_log_growing_past_cache_detects_new_switch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            log_path = tmp / "language_server.log"
+            cache = tmp / "cache.json"
+            now_dt = datetime.datetime(2026, 12, 29, 12, 0, 0)
+            now_ts = now_dt.timestamp()
+
+            def _entry(dt: datetime.datetime, attempt: int) -> str:
+                stamp = dt.strftime("%m%d %H:%M:%S.%f")
+                return f"I{stamp} 100 login_session.go:431] [auth-login] attempt={attempt} done\n"
+
+            filler = "I1229 11:59:00.000000 101 server.go:1] noise " + ("x" * 200) + "\n"
+            old_dt = now_dt - datetime.timedelta(seconds=30)
+            log_path.write_text(_entry(old_dt, 1) + filler * 20, encoding="utf-8")
+            os.utime(log_path, (now_ts, now_ts))
+            first = ac.detect_latest_account_switch(log_path=log_path, now=now_ts, cache_path=cache)
+            self.assertEqual(first["attempt"], 1)
+            raw = json.loads(cache.read_text(encoding="utf-8"))
+            self.assertEqual(raw["logHeaderHash"], ac._log_header_hash(log_path))
+            old_size = log_path.stat().st_size
+
+            # Recreated/rotated log: new auth entry sits at the start, file grows past cached logSize
+            new_text = _entry(now_dt - datetime.timedelta(seconds=5), 2) + filler * 30
+            self.assertGreater(len(new_text.encode("utf-8")), old_size)
+            log_path.write_text(new_text, encoding="utf-8")
+            rotated_mtime = now_ts + 5.0
+            os.utime(log_path, (rotated_mtime, rotated_mtime))
+            sw = ac.detect_latest_account_switch(
+                log_path=log_path, now=rotated_mtime, cache_path=cache
+            )
+            self.assertIsNotNone(sw)
+            self.assertEqual(sw["attempt"], 2)
+
+    def test_append_scan_capped_at_one_mib_falls_back_to_reverse(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            log_path = tmp / "language_server.log"
+            cache = tmp / "cache.json"
+            now_dt = datetime.datetime(2026, 12, 29, 12, 0, 0)
+            now_ts = now_dt.timestamp()
+
+            def _entry(dt: datetime.datetime, attempt: int) -> str:
+                stamp = dt.strftime("%m%d %H:%M:%S.%f")
+                return f"I{stamp} 200 login_session.go:431] [auth-login] attempt={attempt} done\n"
+
+            filler_line = "I1229 11:59:00.000000 201 server.go:1] noise " + ("q" * 200) + "\n"
+            log_path.write_text(
+                _entry(now_dt - datetime.timedelta(seconds=30), 1) + filler_line * 20,
+                encoding="utf-8",
+            )
+            os.utime(log_path, (now_ts, now_ts))
+            first = ac.detect_latest_account_switch(log_path=log_path, now=now_ts, cache_path=cache)
+            self.assertEqual(first["attempt"], 1)
+            raw = json.loads(cache.read_text(encoding="utf-8"))
+            old_size = log_path.stat().st_size
+
+            noise = filler_line * ((1_048_576 // len(filler_line)) + 2)
+            with log_path.open("a", encoding="utf-8") as fh:
+                fh.write(noise + _entry(now_dt - datetime.timedelta(seconds=2), 9))
+            new_size = log_path.stat().st_size
+            self.assertGreater(new_size - old_size, 1_048_576)
+            appended_mtime = now_ts + 10.0
+            os.utime(log_path, (appended_mtime, appended_mtime))
+
+            self.assertEqual(ac._log_header_hash(log_path), raw["logHeaderHash"])
+            self.assertIsNone(
+                ac._scan_cache_append_offset(
+                    raw,
+                    str(log_path),
+                    new_size,
+                    log_path.stat().st_mtime_ns,
+                    header_hash=raw["logHeaderHash"],
+                    ino=raw.get("logIno"),
+                )
+            )
+            reads: list = []
+            real_read = ac._read_log_segment
+
+            def spy_read(target: Path, start: int, end: int) -> str:
+                reads.append((start, end))
+                return real_read(target, start, end)
+
+            with mock.patch.object(ac, "_read_log_segment", side_effect=spy_read):
+                sw = ac.detect_latest_account_switch(
+                    log_path=log_path, now=appended_mtime, cache_path=cache
+                )
+            self.assertIsNotNone(sw)
+            self.assertEqual(sw["attempt"], 9)
+            self.assertTrue(reads)
+            for start, end in reads:
+                self.assertLessEqual(end - start, 65_536 + 256)
+
+    def test_account_switch_cached_fallback_enforces_72h_ttl(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            log_path = tmp / "language_server.log"
+            cache = tmp / "cache.json"
+            now_ts = datetime.datetime(2026, 12, 29, 12, 0, 0).timestamp()
+            old_ts = now_ts - ac._ACCOUNT_SWITCH_CACHE_TTL_S - 120.0
+            noise = "I1229 11:00:00.000000 1 server.go:1] noise " + ("z" * 240) + "\n"
+            log_path.write_text(noise * 3, encoding="utf-8")
+            os.utime(log_path, (now_ts - 10.0, now_ts - 10.0))
+            st = log_path.stat()
+            raw = {
+                "timestamp": old_ts,
+                "attempt": 5,
+                "logPath": str(log_path),
+                "logSize": st.st_size,
+                "logMtimeNs": st.st_mtime_ns,
+                "logHeaderHash": ac._log_header_hash(log_path),
+            }
+            cache.write_text(json.dumps(raw), encoding="utf-8")
+
+            # Exact-stat fast path must expire stale cached timestamps too
+            self.assertIsNone(
+                ac._scan_cache_exact(
+                    raw, str(log_path), st.st_size, st.st_mtime_ns, now_ts
+                )
+            )
+            self.assertIsNone(
+                ac.detect_latest_account_switch(log_path=log_path, now=now_ts, cache_path=cache)
+            )
+
+            # Append-no-match fallback must enforce the same TTL
+            with log_path.open("a", encoding="utf-8") as fh:
+                fh.write(noise)
+            os.utime(log_path, (now_ts - 5.0, now_ts - 5.0))
+            self.assertIsNone(
+                ac.detect_latest_account_switch(log_path=log_path, now=now_ts, cache_path=cache)
+            )
+
+            # Within TTL the exact-stat cache fast path still returns fromCache
+            st2 = log_path.stat()
+            raw["timestamp"] = now_ts - 60.0
+            raw["logSize"] = st2.st_size
+            raw["logMtimeNs"] = st2.st_mtime_ns
+            fresh = ac._scan_cache_exact(
+                raw, str(log_path), st2.st_size, st2.st_mtime_ns, now_ts
+            )
+            self.assertIsNotNone(fresh)
+            self.assertTrue(fresh["fromCache"])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows Gate 5 helper")
+    def test_windows_gate5_non_text_post_copy_returns_draft_present(self) -> None:
+        snapshots = iter([("text", "saved clipboard"), ("non_text", None)])
+        with mock.patch.object(
+            tw, "_win_clipboard_snapshot", side_effect=lambda: next(snapshots)
+        ), mock.patch.object(tw, "_win_clipboard_set_text", return_value=True) as set_clip, mock.patch.object(
+            tw, "_win_send_combo"
+        ), mock.patch.object(tw, "_win_send_vk") as send_vk, mock.patch.object(
+            tw, "user32"
+        ) as fake_user32, mock.patch.object(tw.time, "sleep"):
+            fake_user32.GetForegroundWindow.return_value = 4242
+            ok, reason = tw._win_check_composer_empty(4242)
+        self.assertEqual((ok, reason), (False, "draft_present"))
+        self.assertTrue(send_vk.called)
+        self.assertEqual(set_clip.call_args_list[-1].args[0], "saved clipboard")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows gate runner")
+    def test_windows_execute_gates_aborts_on_title_change_after_gate5(self) -> None:
+        job = {
+            "expectedTitle": "Chat A",
+            "cfg": {
+                "requireForeground": True,
+                "requireTitleMatch": True,
+                "idleSeconds": 2.5,
+                "strictDraftCheck": True,
+                "commandText": "/compact ",
+                "dryRun": False,
+            },
+        }
+        # Title changes after Gate 5 but before typing
+
+        def _run(fg_sequence: list) -> tuple:
+            with mock.patch.object(
+                tw, "_win_foreground_info", side_effect=fg_sequence
+            ), mock.patch.object(tw, "_win_send_unicode_text") as send_text, mock.patch.object(
+                tw, "_win_send_vk"
+            ) as send_vk:
+                fake_u32 = mock.MagicMock()
+                fake_u32.GetForegroundWindow.return_value = 4242
+                with mock.patch.object(tw, "user32", fake_u32), mock.patch.object(
+                    tw, "_win_any_modifier_held", return_value=False
+                ), mock.patch.object(tw, "_win_idle_seconds", return_value=10.0), mock.patch.object(
+                    tw, "_win_check_composer_empty", return_value=(True, "ok")
+                ), mock.patch.object(tw.time, "sleep"):
+                    ok, reason = tw.execute_windows_gates(job)
+                return ok, reason, send_text, send_vk
+
+        ok1, reason1, send_text1, send_vk1 = _run(
+            [
+                (4242, "antigravity.exe", "Chat A - Antigravity"),
+                (4242, "antigravity.exe", "Chat B - Antigravity"),
+            ]
+        )
+        self.assertEqual((ok1, reason1), (False, "different_tab"))
+        send_text1.assert_not_called()
+        send_vk1.assert_not_called()
+
+        ok2, reason2, send_text2, send_vk2 = _run(
+            [
+                (4242, "antigravity.exe", "Chat A - Antigravity"),
+                (4242, "antigravity.exe", "Chat A - Antigravity"),
+                (4242, "antigravity.exe", "Chat B - Antigravity"),
+            ]
+        )
+        self.assertEqual((ok2, reason2), (False, "different_tab"))
+        send_text2.assert_called_once_with("/compact ")
+        send_vk2.assert_not_called()
+
+    def test_run_queue_watcher_shortens_poll_for_user_active_idle(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "c9d0e1f2-3333-4444-5555-666677778888"
+            app_dir, art_dir = create_mock_env(tmp, cid, uncached=300_000, cached=0, gen_idx=5)
+            st_path = art_dir / "scratch" / ".auto_compact_state.json"
+            st_path.parent.mkdir(parents=True, exist_ok=True)
+            qpath = app_dir / ".auto_compact_queue.json"
+            lpath = ac.bg_watcher_lock_path(qpath)
+            job = {
+                "conversationId": cid,
+                "appDataDir": str(app_dir),
+                "statePath": str(st_path),
+                "expectedTitle": "Refactor auth middleware",
+                "expectedGenIdx": 5,
+                "expectedCompactions": 0,
+                "totalInput": 300_000,
+                "ctxCap": 512_000,
+                "pct": 58.6,
+                "enqueuedAt": time.time() - 100,
+                "expiresAt": time.time() + 1000,
+                "cfg": {
+                    "settleDelaySeconds": 0,
+                    "focusPollSeconds": 2.0,
+                    "idleSeconds": 2.5,
+                    "requireForeground": True,
+                    "requireTitleMatch": True,
+                },
+            }
+            ac.save_queue(qpath, {cid: job})
+            tick = {"now": 0.0}
+            sleeps: list = []
+
+            def sleeper(seconds: float) -> None:
+                sleeps.append(seconds)
+                tick["now"] += max(0.0, seconds)
+
+            gate_results = iter([(False, "user_active"), (True, "triggered")])
+            with mock.patch.object(tw, "_probe_idle_seconds", return_value=1.0):
+                outcomes = tw.run_queue_watcher(
+                    qpath,
+                    lpath,
+                    clock=lambda: tick["now"],
+                    now_wall=time.time,
+                    sleeper=sleeper,
+                    foreground_probe=lambda: ("antigravity.exe", "Refactor auth middleware"),
+                    gate_runner=lambda _j: next(gate_results),
+                    lock_enabled=False,
+                )
+            self.assertEqual(outcomes, {cid: "triggered"})
+            self.assertTrue(sleeps)
+            self.assertAlmostEqual(sleeps[0], 2.5 - 1.0 + 0.05, places=3)
+
+    def test_stop_hook_respawns_dead_watcher_when_queue_non_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "d0e1f2a3-4444-5555-6666-777788889999"
+            app_dir, art_dir = create_mock_env(tmp, cid, uncached=10_000, cached=0, gen_idx=1)
+            qpath = ac.queue_file_path(app_dir)
+            lpath = ac.bg_watcher_lock_path(qpath)
+            ac.enqueue_background_job(
+                qpath,
+                {
+                    "conversationId": "other-cid",
+                    "appDataDir": str(app_dir),
+                    "statePath": str(art_dir / "scratch" / ".auto_compact_state.json"),
+                    "expectedTitle": "Other Tab",
+                },
+                expires_at=1e12,
+                now=100.0,
+            )
+            cfg = dict(ac.DEFAULT_CONFIG, minCallsSinceCompact=0)
+            launched: list = []
+            ac.evaluate_stop_hook(
+                _stop_payload(cid, art_dir),
+                cfg=cfg,
+                app_data_dir=app_dir,
+                now=500.0,
+                launcher=launched.append,
+            )
+            self.assertEqual(len(launched), 1)
+            self.assertEqual(launched[0]["mode"], "watch_queue")
+            self.assertEqual(launched[0]["queuePath"], str(qpath))
+            self.assertEqual(launched[0]["lockPath"], str(lpath))
+
+            lpath.write_text(
+                json.dumps({"pid": os.getpid(), "startedAt": 500.0}), encoding="utf-8"
+            )
+            launched_active: list = []
+            ac.evaluate_stop_hook(
+                _stop_payload(cid, art_dir),
+                cfg=cfg,
+                app_data_dir=app_dir,
+                now=550.0,
+                launcher=launched_active.append,
+            )
+            self.assertEqual(launched_active, [])
+
+            lpath.unlink()
+            with mock.patch.object(ac, "spawn_queue_watcher", return_value=True) as spawn:
+                ac.evaluate_stop_hook(
+                    _stop_payload(cid, art_dir),
+                    cfg=cfg,
+                    app_data_dir=app_dir,
+                    now=600.0,
+                )
+            spawn.assert_called_once_with(qpath, lpath)
+
+    def test_handoff_claim_protocol_and_pre_hook_dedup(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "e1f2a3b4-5555-6666-7777-888899990000"
+            app_dir, art_dir = create_mock_env(tmp / "one", cid, 10_000, 290_000, compactions=4)
+            st_path = art_dir / "scratch" / ".auto_compact_state.json"
+            claim = ac._handoff_claim_path(st_path, cid, 4)
+            self.assertEqual(
+                claim.name,
+                f".agy_handoff_{ac._account_switch_claim_prefix(cid)}_4.claim",
+            )
+            self.assertTrue(
+                ac._try_claim_handoff(
+                    st_path, cid, 4, "auto-compact", {"pct": 56.6}, 5000.0
+                )
+            )
+            payload = json.loads(claim.read_text(encoding="utf-8"))
+            self.assertEqual(payload["owner"], "auto-compact")
+            self.assertEqual(payload["compactions"], 4)
+            self.assertEqual(payload["claimedAt"], 5000.0)
+            self.assertFalse(
+                ac._try_claim_handoff(st_path, cid, 4, "compact-guard", {}, 5001.0)
+            )
+
+            old_claim = st_path.parent / ".agy_handoff_old_1.claim"
+            old_claim.write_text("{}", encoding="utf-8")
+            os.utime(old_claim, (5000.0 - 86_401.0, 5000.0 - 86_401.0))
+            fresh_claim = st_path.parent / ".agy_handoff_fresh_2.claim"
+            fresh_claim.write_text("{}", encoding="utf-8")
+            os.utime(fresh_claim, (5000.0 - 100.0, 5000.0 - 100.0))
+            self.assertTrue(
+                ac._try_claim_handoff(st_path, "cid-new", 2, "auto-compact", {}, 5000.0)
+            )
+            self.assertFalse(old_claim.exists())
+            self.assertTrue(fresh_claim.exists())
+
+            # Sibling already claimed this handoff -> silent dedup, no card/toast
+            cid_race = "f2a3b4c5-6666-7777-8888-999900001111"
+            app_dir_race, art_race = create_mock_env(
+                tmp / "race", cid_race, 10_000, 290_000, compactions=4
+            )
+            st_race = art_race / "scratch" / ".auto_compact_state.json"
+            ac.save_state(
+                st_race,
+                {cid_race: {"handoffLimitReached": True, "handoffNotified": False, "compactionCount": 4}},
+            )
+            self.assertTrue(
+                ac._try_claim_handoff(st_race, cid_race, 4, "compact-guard", {}, 6000.0)
+            )
+            toasts: list = []
+            res_race = ac.evaluate_pre_hook(
+                _pre_payload(cid_race, art_race),
+                cfg=dict(ac.DEFAULT_CONFIG, desktopToast=True),
+                app_data_dir=app_dir_race,
+                now=6001.0,
+                toast_sender=lambda t, b: toasts.append((t, b)) or True,
+            )
+            self.assertEqual(res_race, {})
+            self.assertEqual(toasts, [])
+            self.assertTrue(ac.load_state(st_race)[cid_race]["handoffNotified"])
+
+            # Normal turn claims, emits card + handoff toast, and writes shared toast dedup file
+            cid_ok = "a3b4c5d6-7777-8888-9999-000011112222"
+            app_dir_ok, art_ok = create_mock_env(
+                tmp / "ok", cid_ok, 10_000, 290_000, compactions=4
+            )
+            st_ok = art_ok / "scratch" / ".auto_compact_state.json"
+            ac.save_state(
+                st_ok,
+                {cid_ok: {"handoffLimitReached": True, "handoffNotified": False, "compactionCount": 4}},
+            )
+            toasts_ok: list = []
+            res_ok = ac.evaluate_pre_hook(
+                _pre_payload(cid_ok, art_ok),
+                cfg=dict(ac.DEFAULT_CONFIG, desktopToast=True),
+                app_data_dir=app_dir_ok,
+                now=7000.0,
+                toast_sender=lambda t, b: toasts_ok.append((t, b)) or True,
+            )
+            self.assertIn("injectSteps", res_ok)
+            self.assertEqual(len(toasts_ok), 1)
+            self.assertTrue(ac._handoff_claim_path(st_ok, cid_ok, 4).is_file())
+            self.assertTrue(ac.toast_dedup_path(app_dir_ok).is_file())
+
+    def test_shared_toast_dedup_cooldowns_and_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            app_dir = Path(td) / "app"
+            app_dir.mkdir()
+            sent: list = []
+
+            def sender(t: str, b: str) -> bool:
+                sent.append((t, b))
+                return True
+
+            self.assertTrue(
+                ac.send_toast_with_dedup(
+                    app_dir, "T", "B", conversation_id="cid1", handoff=True, now=1000.0, toast_sender=sender
+                )
+            )
+            self.assertFalse(
+                ac.send_toast_with_dedup(
+                    app_dir, "T", "B", conversation_id="cid2", handoff=False, now=1050.0, toast_sender=sender
+                )
+            )
+            self.assertTrue(
+                ac.send_toast_with_dedup(
+                    app_dir, "T2", "B2", conversation_id="cid3", handoff=False, now=1060.0, toast_sender=sender
+                )
+            )
+            self.assertFalse(
+                ac.send_toast_with_dedup(
+                    app_dir, "Dry", "Run", conversation_id="cid4", dry_run=True, now=1100.0, toast_sender=sender
+                )
+            )
+            # Other conversation may get the same message after the 120s global cooldown
+            self.assertTrue(
+                ac.send_toast_with_dedup(
+                    app_dir, "T", "B", conversation_id="cid2", handoff=True, now=1300.0, toast_sender=sender
+                )
+            )
+            # Same conversation handoff remains in its 600s cooldown
+            self.assertFalse(
+                ac.send_toast_with_dedup(
+                    app_dir, "T", "B", conversation_id="cid1", handoff=True, now=1500.0, toast_sender=sender
+                )
+            )
+            self.assertTrue(
+                ac.send_toast_with_dedup(
+                    app_dir, "T", "B", conversation_id="cid1", handoff=True, now=1601.0, toast_sender=sender
+                )
+            )
+            self.assertTrue((app_dir / ".agy_toast_dedup.json").is_file())
+            self.assertEqual(len(sent), 4)
+
+    def test_command_text_control_char_and_length_validation_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            good = "x" * 128
+            self.assertTrue(ac._is_valid_command_text(good))
+            bad_values = [
+                "x" * 129,
+                "bad\ncmd",
+                "bad\rcmd",
+                "bad\x00cmd",
+                "bad\x1fcmd",
+                "bad\x7fcmd",
+            ]
+            for idx, bad in enumerate(bad_values):
+                with self.subTest(bad=bad):
+                    ufile = tmp / f"user-{idx}.json"
+                    ufile.write_text(json.dumps({"commandText": bad}), encoding="utf-8")
+                    cfg = ac.load_config(plugin_root=ROOT, user_cfg_file=ufile)
+                    self.assertEqual(cfg["commandText"], ac.DEFAULT_CONFIG["commandText"])
+                    out = tmp / f"cli-{idx}.json"
+                    self.assertEqual(
+                        ac.run_cli_config(["--set", f"commandText={bad}"], user_cfg_file=out),
+                        2,
+                    )
+                    self.assertFalse(out.exists())
+
+            missing = tmp / "missing.json"
+            for bad in ("x" * 129, "bad\ncmd"):
+                with mock.patch.dict(os.environ, {"AUTO_COMPACT_COMMAND_TEXT": bad}):
+                    cfg_env = ac.load_config(plugin_root=ROOT, user_cfg_file=missing)
+                    self.assertEqual(
+                        cfg_env["commandText"], ac.DEFAULT_CONFIG["commandText"]
+                    )
+            ok_file = tmp / "ok.json"
+            self.assertEqual(
+                ac.run_cli_config(["--set", f"commandText={good}"], user_cfg_file=ok_file),
+                0,
+            )
+            self.assertEqual(
+                json.loads(ok_file.read_text(encoding="utf-8"))["commandText"], good
+            )
+
+    def test_pre_hook_merges_only_mutated_keys_preserving_worker_outcome(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "b4c5d6e7-8888-9999-0000-111122223333"
+            app_dir, art_dir = create_mock_env(tmp, cid, 10_000, 30_000, compactions=4)
+            st_path = art_dir / "scratch" / ".auto_compact_state.json"
+            ac.save_state(
+                st_path,
+                {
+                    cid: {
+                        "handoffLimitReached": True,
+                        "handoffNotified": False,
+                        "compactionCount": 4,
+                    }
+                },
+            )
+            orig_read = ac.read_conversation_metrics
+            injected = {"done": False}
+
+            def read_and_inject(*args, **kwargs):
+                metrics = orig_read(*args, **kwargs)
+                if not injected["done"]:
+                    injected["done"] = True
+                    with ac._locked_file(st_path):
+                        disk = ac.load_state(st_path)
+                        conv = disk.get(cid) if isinstance(disk.get(cid), dict) else {}
+                        conv.update(
+                            {
+                                "lastOutcome": "triggered",
+                                "lastOutcomeAt": 999,
+                                "triggeredInCycle": True,
+                                "triggeredGenIdx": 7,
+                            }
+                        )
+                        disk[cid] = conv
+                        ac.save_state(st_path, disk)
+                return metrics
+
+            with mock.patch.object(ac, "read_conversation_metrics", side_effect=read_and_inject):
+                res = ac.evaluate_pre_hook(
+                    _pre_payload(cid, art_dir),
+                    cfg=dict(ac.DEFAULT_CONFIG, accountSwitchGuard="off"),
+                    app_data_dir=app_dir,
+                    now=5000.0,
+                )
+            self.assertIn("injectSteps", res)
+            st = ac.load_state(st_path)[cid]
+            self.assertTrue(st["handoffNotified"])
+            self.assertEqual(st["lastOutcome"], "triggered")
+            self.assertEqual(st["lastOutcomeAt"], 999)
+            self.assertTrue(st["triggeredInCycle"])
+            self.assertEqual(st["triggeredGenIdx"], 7)
 
 
 if __name__ == "__main__":

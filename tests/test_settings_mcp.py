@@ -526,6 +526,36 @@ class SettingsMcpTests(unittest.TestCase):
         res_again = _tool("reset_settings", {})
         self.assertFalse(res_again["structuredContent"]["removedUserConfig"])
 
+    def test_save_and_reset_use_config_lock_and_retry_unlink(self) -> None:
+        lock_events: list = []
+        real_locked = ac._locked_file
+
+        def spy_locked(path):
+            lock_events.append(Path(path))
+            return real_locked(path)
+
+        with mock.patch.object(ac, "_locked_file", side_effect=spy_locked):
+            _tool("save_settings", {"updates": {"enabled": False}})
+            self.assertTrue(self.user_cfg.is_file())
+            orig_unlink = Path.unlink
+            attempts = {"n": 0}
+
+            def flaky_unlink(self_path, *args, **kwargs):
+                if self_path == self.user_cfg and attempts["n"] == 0:
+                    attempts["n"] += 1
+                    raise PermissionError("file in use")
+                return orig_unlink(self_path, *args, **kwargs)
+
+            with mock.patch.object(Path, "unlink", flaky_unlink), mock.patch.object(
+                ac.time, "sleep"
+            ):
+                res = _tool("reset_settings", {})
+            self.assertFalse(res.get("isError", False))
+            self.assertTrue(res["structuredContent"]["removedUserConfig"])
+            self.assertFalse(self.user_cfg.is_file())
+            self.assertEqual(attempts["n"], 1)
+            self.assertGreaterEqual(lock_events.count(self.user_cfg), 2)
+
     # ------------------------------------------------------------------
     # Toast + queue management
     # ------------------------------------------------------------------

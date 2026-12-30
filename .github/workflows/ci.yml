@@ -269,6 +269,11 @@ jobs:
           import subprocess
           import sys
           import tempfile
+          from pathlib import Path
+
+          plugin_version = json.loads(
+              Path("plugin.json").read_text(encoding="utf-8")
+          )["version"]
 
           with tempfile.TemporaryDirectory() as tmpdir:
               env = os.environ.copy()
@@ -352,9 +357,10 @@ jobs:
                   )
                   sys.exit(1)
               version = mcp_payload.get("result", {}).get("serverInfo", {}).get("version")
-              if version != "1.6.0":
+              if version != plugin_version:
                   sys.stderr.write(
-                      f"Unexpected MCP serverInfo.version: {version!r}\n"
+                      f"Unexpected MCP serverInfo.version: {version!r} "
+                      f"(expected {plugin_version!r} from plugin.json)\n"
                   )
                   sys.exit(1)
 
