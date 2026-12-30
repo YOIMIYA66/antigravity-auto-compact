@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Auto-Compact Settings</title>
-<!-- Auto-Compact Settings UI v1.7.1 -->
+<!-- Auto-Compact Settings UI v1.7.2 -->
 <style>
 :root {
   color-scheme: light dark;
@@ -984,7 +984,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   "use strict";
 
   var APP_URI = "ui://auto-compact/settings.html";
-  var UI_VERSION = "1.7.1";
+  var UI_VERSION = "1.7.2";
   var SAMPLE_CAP = 512000;
   var SMALL_CAP = 200000;
   var LARGE_CAP = 1000000;
@@ -1060,6 +1060,39 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     { id: "late", labelKey: "presetLate", trigger: "65%", resetBelow: "30%" }
   ];
 
+  var WORKFLOW_PRESETS = [
+    {
+      id: "closed_loop",
+      labelKey: "presetHandsFree",
+      values: {
+        trigger: "50%",
+        backgroundQueue: true,
+        backgroundWaitSeconds: 14400,
+        maxAutoCompactions: 4,
+        autoHandoffMode: "auto",
+        headlessHandoffFallback: true,
+        desktopToast: true,
+        afkAutoFocus: true,
+        accountSwitchGuard: "guard",
+        idleColdReadMinutes: 15,
+        idleColdReadMode: "guard"
+      }
+    },
+    {
+      id: "conservative",
+      labelKey: "presetConservative",
+      values: {
+        trigger: "55%",
+        autoHandoffMode: "off",
+        headlessHandoffFallback: false,
+        afkAutoFocus: false,
+        desktopToast: false,
+        accountSwitchGuard: "advise",
+        idleColdReadMode: "advise"
+      }
+    }
+  ];
+
   var I18N = {
     en: {
       appTitle: "Auto-Compact",
@@ -1068,9 +1101,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       statusDry: "Dry-Run",
       statusTriggerOff: "Trigger Off",
       refresh: "Refresh",
-      reset: "Reset",
-      resetConfirm: "Confirm reset",
-      resetDone: "Reset to defaults",
+      reset: "Reset user overrides",
+      resetConfirm: "Confirm reset overrides",
+      resetDone: "User overrides reset",
+      resetLayersNote: "Resetting user overrides leaves workspace and plugin-data config files untouched.",
       resetFailed: "Reset failed",
       refreshFailed: "Refresh failed",
       envBanner: "Environment overrides active:",
@@ -1252,6 +1286,27 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       outcomeUnsupportedOs: "unsupported OS",
       outcomeDryRun: "dry-run",
       outcomeHandoffLimit: "handoff limit",
+      outcomeSupersededByUser: "superseded by user",
+      outcomeGateError: "gate error",
+      outcomeMinInterval: "min interval",
+      outcomeHourlyLimit: "hourly limit",
+      outcomeDailyLimit: "daily limit",
+      outcomeChainDepthLimit: "chain depth limit",
+      holdReasonTitle: "Hold reason",
+      presetHandsFree: "Hands-Free Closed Loop",
+      presetConservative: "Conservative",
+      ariaPresetChips: "Preset chips",
+      presetDraftHint: "Presets only update the draft; click Save to apply.",
+      budgetTitle: "Handoff budget (24h)",
+      budgetHourlyLabel: "Hourly handoffs",
+      budgetCooldownLabel: "Cooldown remaining",
+      budgetChainsLabel: "Active chain depths",
+      budgetCooldownReady: "Ready",
+      budgetNoChains: "None",
+      resetLatch: "Reset latch",
+      resetLatchDone: "Handoff latch reset",
+      resetLatchNotFound: "No handoff latch found for this conversation",
+      resetLatchFailed: "Reset latch failed",
       swActionGuardBlocked: "Switch Blocked",
       swActionAdvised: "Switch Advised",
       swActionDeduped: "Sibling Deduped",
@@ -1404,9 +1459,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       statusDry: "演练模式",
       statusTriggerOff: "触发已关",
       refresh: "刷新",
-      reset: "恢复默认",
-      resetConfirm: "再次点击确认",
-      resetDone: "已恢复默认配置",
+      reset: "重置用户覆盖",
+      resetConfirm: "再次点击确认重置",
+      resetDone: "已重置用户覆盖",
+      resetLayersNote: "重置用户覆盖不会修改工作区覆盖或插件数据配置文件。",
       resetFailed: "重置失败",
       refreshFailed: "刷新失败",
       envBanner: "环境变量覆盖生效中：",
@@ -1588,6 +1644,27 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       outcomeUnsupportedOs: "不支持当前系统",
       outcomeDryRun: "演练模式",
       outcomeHandoffLimit: "已达交接上限",
+      outcomeSupersededByUser: "已被新消息取代",
+      outcomeGateError: "校验异常",
+      outcomeMinInterval: "交接间隔不足",
+      outcomeHourlyLimit: "交接小时上限",
+      outcomeDailyLimit: "交接每日上限",
+      outcomeChainDepthLimit: "交接链深度上限",
+      holdReasonTitle: "暂缓原因",
+      presetHandsFree: "全自动闭环",
+      presetConservative: "保守仅提醒",
+      ariaPresetChips: "快捷预设",
+      presetDraftHint: "预设仅修改草稿，点击「保存设置」后生效。",
+      budgetTitle: "交接预算（24h）",
+      budgetHourlyLabel: "本小时交接",
+      budgetCooldownLabel: "冷却剩余",
+      budgetChainsLabel: "活跃链深度",
+      budgetCooldownReady: "就绪",
+      budgetNoChains: "无",
+      resetLatch: "重置交接锁",
+      resetLatchDone: "交接锁已重置",
+      resetLatchNotFound: "未找到该会话的交接锁",
+      resetLatchFailed: "重置交接锁失败",
       swActionGuardBlocked: "切号拦截",
       swActionAdvised: "切号放行",
       swActionDeduped: "协同去重",
@@ -1754,6 +1831,9 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   var statusMsg = "";
   var statusKind = "";
   var statusTimer = null;
+  var doctorStale = false;
+  var queueRefreshTimer = null;
+  var QUEUE_REFRESH_MS = 10000;
   var nextId = 1;
   var reqSeq = 0;
   var pending = new Map();
@@ -2141,6 +2221,12 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     unsupported_os: "outcomeUnsupportedOs",
     dry_run: "outcomeDryRun",
     handoff_limit: "outcomeHandoffLimit",
+    superseded_by_user: "outcomeSupersededByUser",
+    gate_error: "outcomeGateError",
+    min_interval: "outcomeMinInterval",
+    hourly_limit: "outcomeHourlyLimit",
+    daily_limit: "outcomeDailyLimit",
+    chain_depth_limit: "outcomeChainDepthLimit",
     auto_handoff: "outcomeAutoHandoff",
     auto_handoff_dry_run: "outcomeAutoHandoffDryRun",
     auto_handoff_budget_blocked: "outcomeAutoHandoffBudgetBlocked"
@@ -2182,6 +2268,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         cacheHitPct: c.cacheHitPct,
         compactionCount: c.compactionCount || 0,
         lastOutcome: c.lastOutcome || "",
+        autoHandoffTriggered: !!c.autoHandoffTriggered,
         handoffLimitReached: !!c.handoffLimitReached,
         accountSwitchLastAction: c.accountSwitchLastAction || "",
         idleColdReadLastAction: c.idleColdReadLastAction || "",
@@ -2664,6 +2751,19 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     if (!snap || typeof snap !== "object" || !snap.effectiveConfig) return;
     opts = opts || {};
     var prevHistoryOpen = !!(state && state.historyOpen);
+    var prevDoctor = state && state.doctor ? state.doctor : null;
+    if (prevDoctor) {
+      if (!snap.doctor) {
+        snap.doctor = prevDoctor;
+      } else {
+        var newProbe = snap.doctor.liveProbe || snap.doctor.liveDesktopProbe;
+        var oldProbe = prevDoctor.liveProbe || prevDoctor.liveDesktopProbe;
+        if (newProbe && newProbe.skipped && oldProbe && !oldProbe.skipped) {
+          snap.doctor.liveProbe = oldProbe;
+          if (snap.doctor.liveDesktopProbe !== undefined) snap.doctor.liveDesktopProbe = oldProbe;
+        }
+      }
+    }
     state = snap;
     if (prevHistoryOpen) state.historyOpen = true;
     loadError = "";
@@ -3086,7 +3186,21 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       html += '<div class="banner warn"><strong>' + esc(t("envBanner")) + '</strong> ' +
         env.map(function (e) { return '<code>' + esc(e) + '</code>'; }).join(" ") + '</div>';
     }
+    var src = state.sources || {};
+    if ((src.workspace && src.workspace.loaded) || (src.pluginData && src.pluginData.loaded)) {
+      html += '<div class="banner info" id="resetLayersNote">' + esc(t("resetLayersNote")) + '</div>';
+    }
     return html;
+  }
+
+  function workflowPresetActive(preset) {
+    if (!draft || !preset || !preset.values) return false;
+    var keys = Object.keys(preset.values);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (stableStr(draft[k]) !== stableStr(preset.values[k])) return false;
+    }
+    return true;
   }
 
   function renderOverviewPanel() {
@@ -3107,7 +3221,18 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       return '<option value="' + o[0] + '"' + (draft.language === o[0] ? " selected" : "") + '>' + esc(o[1]) + '</option>';
     }).join("");
 
+    var workflowChips = WORKFLOW_PRESETS.map(function (p) {
+      var active = workflowPresetActive(p);
+      return '<button type="button" class="chip' + (active ? " active" : "") + '" data-action="apply-workflow-preset" data-preset="' + esc(p.id) +
+        '" aria-pressed="' + (active ? "true" : "false") + '">' + esc(t(p.labelKey)) + '</button>';
+    }).join("");
+
     return (
+      '<section class="panel-group">' +
+        '<div class="group-head"><div><h2 class="group-title">' + esc(t("ariaPresetChips")) + '</h2>' +
+          '<p class="group-desc">' + esc(t("presetDraftHint")) + '</p></div></div>' +
+        '<div class="group-body"><div class="preset-chips" role="group" aria-label="' + esc(t("ariaPresetChips")) + '">' + workflowChips + '</div></div>' +
+      '</section>' +
       '<div class="hero-controls">' +
         '<div class="hero-card' + (draft.enabled ? " active-ok" : "") + '">' +
           '<div><div class="hero-title">' + esc(t("master")) + '</div><div class="hero-hint">' + esc(t("masterHint")) + '</div></div>' +
@@ -3179,11 +3304,13 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var title = rawTitle || cidPrefix || t("untitledConversation");
       var pct = item.pct != null ? Math.round(Number(item.pct)) + "%" : "";
       var cid = item.conversationId || "";
+      var softReason = item.lastSoftReason ? String(item.lastSoftReason).trim() : "";
       return '<div class="queue-item">' +
         '<div class="queue-main"><div class="queue-name" title="' + esc(title) + '">' + esc(title) + '</div>' +
         '<div class="queue-meta">' +
         (rawTitle && cidPrefix ? '<span class="mono">' + esc(cidPrefix) + '</span>' : '') +
         (pct ? '<span class="pill pill-info">' + esc(pct) + '</span>' : '') +
+        (softReason ? '<span class="pill pill-warn" title="' + esc(t("holdReasonTitle")) + '">' + esc(outcomeLabel(softReason)) + '</span>' : '') +
         '<span>' + esc(t("expiresIn")) + ' ' + esc(formatRemaining(item.expiresInSeconds)) + '</span></div></div>' +
         '<button type="button" class="btn btn-danger-ghost btn-sm" data-action="queue-remove" data-cid="' + esc(cid) + '"' +
           (busy === "queue" || !cid ? " disabled" : "") + '>' + esc(t("remove")) + '</button>' +
@@ -3672,6 +3799,16 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var hoBudget = hoStatus.budgetStatus || {};
     var hoDayUsed = Number(hoBudget.eventsLastDay || 0);
     var hoDayMax = Number(hoStatus.maxPerDay != null ? hoStatus.maxPerDay : (draft.autoHandoffMaxPerDay != null ? draft.autoHandoffMaxPerDay : 12));
+    var hoHourUsed = Number(hoBudget.eventsLastHour || 0);
+    var hoHourMax = Number(hoStatus.maxPerHour != null ? hoStatus.maxPerHour : (draft.autoHandoffMaxPerHour != null ? draft.autoHandoffMaxPerHour : 3));
+    var hoMinInterval = Number(hoStatus.minIntervalSeconds != null ? hoStatus.minIntervalSeconds : (draft.autoHandoffMinIntervalSeconds != null ? draft.autoHandoffMinIntervalSeconds : 600));
+    var hoLastAt = hoBudget.lastHandoffAt != null ? Number(hoBudget.lastHandoffAt) : null;
+    var hoCooldownRemaining = 0;
+    if (hoLastAt !== null && isFinite(hoLastAt) && isFinite(hoMinInterval) && hoMinInterval > 0) {
+      hoCooldownRemaining = Math.max(0, Math.round(hoMinInterval - (Date.now() / 1000 - hoLastAt)));
+    }
+    var hoChains = (hoBudget.activeChains && typeof hoBudget.activeChains === "object") ? hoBudget.activeChains : {};
+    var hoChainParts = Object.keys(hoChains).map(function (pk) { return pk + ": " + hoChains[pk]; });
     var hoSafeVal = hoModeEff === "off"
       ? t("autoHoModeOff")
       : (hoModeLabels[hoModeEff] || hoModeEff) +
@@ -3754,6 +3891,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
           var isQueued = !!(c.cidPrefix && queuedPrefixes[c.cidPrefix]);
           var queuedPillHtml = isQueued ? '<span class="pill pill-info">' + esc(t("queuedBadge")) + '</span>' : "";
           var idleAction = c.idleColdReadLastAction ? String(c.idleColdReadLastAction) : "";
+          var idleSuppressedBySwitch = idleAction === "suppressed_by_switch";
+          if (idleSuppressedBySwitch) idleAction = "";
           var idleActionDefs = {
             guard_blocked: { cls: "pill-warn", key: "idleActionGuardBlocked" },
             advised: { cls: "pill-info", key: "idleActionAdvised" },
@@ -3762,7 +3901,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
             deduped_by_sibling: { cls: "pill-muted", key: "idleActionDeduped" }
           };
           var idleActionDef = idleActionDefs[idleAction];
-          var idleMinutesRaw = c.idleColdReadLastMinutes;
+          var idleMinutesRaw = idleSuppressedBySwitch ? null : c.idleColdReadLastMinutes;
           var idleMinutesNum = idleMinutesRaw != null && isFinite(Number(idleMinutesRaw)) ? Number(idleMinutesRaw) : null;
           var idleBadgeText = "";
           if (idleActionDef) idleBadgeText = t(idleActionDef.key);
@@ -3807,9 +3946,26 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
               (tok ? '<span>' + esc(tok) + '</span>' : '') +
               (hasCacheHit ? '<span>' + esc(t("cacheHitLabel", { pct: Number(c.cacheHitPct).toFixed(1) })) + '</span>' : '') +
               '<span>' + esc((c.compactionCount || 0) + " " + t("compactionsShort")) + '</span>' +
+              ((c.autoHandoffTriggered || c.handoffLimitReached) && cidPrefix && cidPrefix !== "--"
+                ? '<button type="button" class="btn btn-danger-ghost btn-sm" data-action="reset-handoff-latch" data-cid="' + esc(cidPrefix) + '"' +
+                    (busy === "latch" ? " disabled" : "") + '>' + esc(t("resetLatch")) + '</button>'
+                : '') +
             '</div>' +
           '</div>';
         }).join("") + '</div>';
+
+    var budgetHtml =
+      '<section class="panel-group" id="handoffBudgetCard">' +
+        '<div class="group-head"><h2 class="group-title">' + esc(t("budgetTitle")) + '</h2></div>' +
+        '<div class="group-body"><div class="probe-grid">' +
+          '<div class="probe-cell"><div class="probe-key">' + esc(t("budgetHourlyLabel")) + '</div>' +
+            '<div class="probe-val mono">' + esc(hoHourUsed + " / " + (hoHourMax > 0 ? hoHourMax : "∞")) + '</div></div>' +
+          '<div class="probe-cell"><div class="probe-key">' + esc(t("budgetCooldownLabel")) + '</div>' +
+            '<div class="probe-val mono">' + esc(hoCooldownRemaining > 0 ? formatRemaining(hoCooldownRemaining) : t("budgetCooldownReady")) + '</div></div>' +
+          '<div class="probe-cell"><div class="probe-key">' + esc(t("budgetChainsLabel")) + '</div>' +
+            '<div class="probe-val mono">' + esc(hoChainParts.length ? hoChainParts.join(" · ") : t("budgetNoChains")) + '</div></div>' +
+        '</div></div>' +
+      '</section>';
 
     return (
       diagToolbar +
@@ -3822,6 +3978,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         '</div>' +
         '<div class="group-body">' + probeHtml + '</div>' +
       '</section>' +
+      budgetHtml +
       '<section class="panel-group">' +
         '<div class="group-head"><h2 class="group-title">' + esc(t("layersTitle")) + '</h2></div>' +
         '<div class="group-body"><div class="layer-list">' + layersHtml + '</div></div>' +
@@ -3900,6 +4057,11 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   function selectTab(tabId, shouldFocus) {
     if (TABS.indexOf(tabId) === -1 || activeTab === tabId) return;
     activeTab = tabId;
+    clearQueueAutoRefresh();
+    if (tabId === "queue") ensureQueueAutoRefresh();
+    if (tabId === "diagnostics" && doctorStale && state && !standalone) {
+      refreshDoctorDiagnostics({ silent: true });
+    }
     TABS.forEach(function (id) {
       var btn = document.getElementById("tab-" + id);
       var panel = document.getElementById("panel-" + id);
@@ -4089,6 +4251,78 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     }, 60);
   }
 
+  function clearQueueAutoRefresh() {
+    if (queueRefreshTimer) {
+      clearInterval(queueRefreshTimer);
+      queueRefreshTimer = null;
+    }
+  }
+
+  function ensureQueueAutoRefresh() {
+    clearQueueAutoRefresh();
+    if (standalone || activeTab !== "queue") return;
+    queueRefreshTimer = setInterval(function () {
+      if (standalone || activeTab !== "queue") { clearQueueAutoRefresh(); return; }
+      if (!state || !draft) return;
+      if (countDirty() > 0 || busy) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      passiveQueueRefresh();
+    }, QUEUE_REFRESH_MS);
+  }
+
+  function passiveQueueRefresh() {
+    if (standalone || !state || !draft) return Promise.resolve();
+    if (activeTab !== "queue" || countDirty() > 0 || busy) return Promise.resolve();
+    if (typeof document !== "undefined" && document.hidden) return Promise.resolve();
+    var seq = ++reqSeq;
+    var activeCwd = (state && state.cwd) || pendingCwd;
+    var args = { includeDoctor: false };
+    if (activeCwd) args.cwd = activeCwd;
+    return callServerTool("get_settings", args).then(function (res) {
+      if (seq !== reqSeq) return;
+      if (activeTab !== "queue" || busy || countDirty() > 0) return;
+      var sc = extractToolResult(res);
+      if (!sc || !sc.effectiveConfig || !sc.doctor) return;
+      var currentSig = JSON.stringify(((state.doctor || {}).backgroundQueueStatus) || {});
+      var nextSig = JSON.stringify((sc.doctor && sc.doctor.backgroundQueueStatus) || {});
+      if (currentSig === nextSig) return;
+      gotToolResult = true;
+      applyState(sc, { preserveDraft: false, keepLang: true });
+      doctorStale = true;
+    }).catch(function () {});
+  }
+
+  function refreshDoctorDiagnostics(opts) {
+    opts = opts || {};
+    if (standalone || !state) return Promise.resolve();
+    if (busy) return Promise.resolve();
+    busy = "refresh";
+    updateFooter();
+    var seq = ++reqSeq;
+    var activeCwd = (state && state.cwd) || pendingCwd;
+    var args = { includeDoctor: true };
+    if (activeCwd) args.cwd = activeCwd;
+    return callServerTool("get_settings", args).then(function (res) {
+      if (seq !== reqSeq) return;
+      var sc = extractToolResult(res);
+      if (!sc || !sc.effectiveConfig) throw new Error("Empty settings snapshot");
+      gotToolResult = true;
+      var keepDraft = !!(draft && countDirty() > 0);
+      applyState(sc, { preserveDraft: keepDraft, keepLang: keepDraft });
+      doctorStale = false;
+      if (!opts.silent && keepDraft) setStatus(t("draftKept"), "info");
+    }).catch(function (err) {
+      if (seq !== reqSeq) return;
+      if (!opts.silent) {
+        setStatus(t("refreshFailed") + ": " + (err && err.message ? err.message : String(err)), "err");
+      }
+    }).finally(function () {
+      if (seq !== reqSeq) return;
+      busy = null;
+      updateFooter();
+    });
+  }
+
   function refreshSettings(opts) {
     opts = opts || {};
     if (standalone) { renderAll(); return Promise.resolve(); }
@@ -4098,13 +4332,15 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var seq = ++reqSeq;
     loadError = "";
     var activeCwd = (state && state.cwd) || pendingCwd;
-    var args = activeCwd ? { cwd: activeCwd } : {};
+    var args = { includeDoctor: true };
+    if (activeCwd) args.cwd = activeCwd;
     return callServerTool("get_settings", args).then(function (res) {
       if (seq !== reqSeq) return;
       var sc = extractToolResult(res);
       if (!sc || !sc.effectiveConfig) throw new Error("Empty settings snapshot");
       gotToolResult = true;
       applyState(sc, { preserveDraft: false });
+      doctorStale = false;
       if (!opts.silent) setStatus(t("allSaved"), "info");
     }).catch(function (err) {
       if (seq !== reqSeq) return;
@@ -4155,7 +4391,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     busy = "save";
     var seq = ++reqSeq;
     updateFooter();
-    var args = { updates: updates };
+    var args = { updates: updates, includeDoctor: false };
     if (state.cwd) args.cwd = state.cwd;
     callServerTool("save_settings", args).then(function (res) {
       if (seq !== reqSeq) return;
@@ -4163,6 +4399,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       if (res && res.isError) throw new Error((sc && sc.error) || (res.content && res.content[0] && res.content[0].text) || "save_settings failed");
       if (!sc || sc.ok === false) throw new Error((sc && sc.error) || "save_settings failed");
       if (sc.state) applyState(sc.state, { keepLang: false });
+      doctorStale = true;
       setStatus(t("saved"), "ok");
     }).catch(function (err) {
       if (seq !== reqSeq) return;
@@ -4255,7 +4492,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     busy = "queue";
     var seq = ++reqSeq;
     renderAll();
-    var args = {};
+    var args = { includeDoctor: false };
     Object.keys(payload).forEach(function (k) { args[k] = payload[k]; });
     if (state.cwd) args.cwd = state.cwd;
     callServerTool("manage_queue", args).then(function (res) {
@@ -4265,6 +4502,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       if (sc && sc.ok === false) throw new Error(sc.error || "manage_queue failed");
       if (sc && sc.state) {
         applyState(sc.state, { preserveDraft: true, keepLang: true });
+        doctorStale = true;
         setStatus(t("queueRemoved") + " (-" + (sc.removedCount || 0) + ")", "ok");
       }
     }).catch(function (err) {
@@ -4279,6 +4517,34 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       } else {
         updateFooter();
       }
+    });
+  }
+
+  function runResetHandoffLatch(cid) {
+    if (standalone) { setStatus(t("standalone"), "warn"); return; }
+    if (busy) return;
+    var query = String(cid || "").trim();
+    if (!query) return;
+    busy = "latch";
+    var seq = ++reqSeq;
+    renderAll();
+    var args = { conversationId: query };
+    if (state.cwd) args.cwd = state.cwd;
+    callServerTool("reset_handoff_latch", args).then(function (res) {
+      if (seq !== reqSeq) return;
+      var sc = extractToolResult(res);
+      if (res && res.isError) throw new Error((sc && sc.error) || "reset_handoff_latch failed");
+      if (sc && sc.ok === false) throw new Error(sc.error || "reset_handoff_latch failed");
+      var st = sc && sc.status ? String(sc.status) : "reset";
+      if (st === "not_found") setStatus(t("resetLatchNotFound"), "warn");
+      else setStatus(t("resetLatchDone"), "ok");
+      busy = null;
+      return refreshDoctorDiagnostics({ silent: true });
+    }).catch(function (err) {
+      if (seq !== reqSeq) return;
+      busy = null;
+      setStatus(t("resetLatchFailed") + ": " + (err && err.message ? err.message : String(err)), "err");
+      if (state && draft) renderAll();
     });
   }
 
@@ -4438,6 +4704,16 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       }
       return;
     }
+    if (action === "apply-workflow-preset") {
+      var wpid = target.getAttribute("data-preset");
+      var wfound = WORKFLOW_PRESETS.filter(function (p) { return p.id === wpid; })[0];
+      if (wfound && draft) {
+        Object.keys(wfound.values).forEach(function (k) { draft[k] = wfound.values[k]; });
+        renderAll();
+        focusSelector('[data-action="apply-workflow-preset"][data-preset="' + wpid + '"]');
+      }
+      return;
+    }
     if (action === "bg-preset") {
       var sec = parseInt(target.getAttribute("data-sec"), 10);
       if (isFinite(sec) && draft) {
@@ -4449,6 +4725,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     }
     if (action === "test-toast") { runTestToast(); return; }
     if (action === "queue-remove") { runManageQueue({ action: "remove", conversationId: target.getAttribute("data-cid") || "" }); return; }
+    if (action === "reset-handoff-latch") { runResetHandoffLatch(target.getAttribute("data-cid") || ""); return; }
     if (action === "queue-clear") {
       if (standalone) { setStatus(t("standalone"), "warn"); return; }
       if (!clearQueueArmed) {
@@ -4620,6 +4897,15 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         var qb = document.getElementById("btn-queue-clear");
         if (qb) { qb.className = "btn btn-sm btn-ghost"; qb.textContent = t("clearQueue"); }
       }
+    }
+  });
+
+  window.addEventListener("blur", clearQueueAutoRefresh);
+  window.addEventListener("pagehide", clearQueueAutoRefresh);
+  window.addEventListener("beforeunload", clearQueueAutoRefresh);
+  window.addEventListener("focus", function () {
+    if (activeTab === "queue" && !standalone && state && draft && countDirty() === 0) {
+      ensureQueueAutoRefresh();
     }
   });
 

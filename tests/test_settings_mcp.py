@@ -1,4 +1,4 @@
-"""Unit tests for Auto-Compact v1.7.1 visual settings panel (MCP App)."""
+"""Unit tests for Auto-Compact v1.7.2 visual settings panel (MCP App)."""
 
 from __future__ import annotations
 
@@ -68,7 +68,7 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual(resp["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual(
             resp["result"]["serverInfo"],
-            {"name": "auto-compact-settings", "version": "1.7.1"},
+            {"name": "auto-compact-settings", "version": "1.7.2"},
         )
         self.assertEqual(resp["result"]["capabilities"], {"tools": {}, "resources": {}})
 
@@ -98,6 +98,7 @@ class SettingsMcpTests(unittest.TestCase):
                 "reset_settings",
                 "test_toast",
                 "manage_queue",
+                "reset_handoff_latch",
             ],
         )
         open_tool = by_name["open_settings"]
@@ -124,7 +125,23 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertTrue(entrypoints[0]["hideFloatingComposer"])
         self.assertEqual(entrypoints[1]["title"], "Auto-Compact Settings")
 
-        for name in ("get_settings", "save_settings", "reset_settings", "test_toast", "manage_queue"):
+        self.assertEqual(
+            by_name["get_settings"]["inputSchema"]["properties"]["includeDoctor"]["type"],
+            "boolean",
+        )
+        self.assertEqual(
+            by_name["reset_handoff_latch"]["inputSchema"]["required"],
+            ["conversationId"],
+        )
+
+        for name in (
+            "get_settings",
+            "save_settings",
+            "reset_settings",
+            "test_toast",
+            "manage_queue",
+            "reset_handoff_latch",
+        ):
             self.assertEqual(by_name[name]["_meta"], {"ui": {"visibility": ["app"]}}, name)
 
         unknown = _call("tools/call", {"name": "not_a_tool", "arguments": {}})
@@ -172,7 +189,7 @@ class SettingsMcpTests(unittest.TestCase):
             self.assertEqual(res["content"][0]["type"], "text")
             self.assertTrue(res["content"][0]["text"].strip())
             snap = res["structuredContent"]
-            self.assertEqual(snap["version"], "1.7.1")
+            self.assertEqual(snap["version"], "1.7.2")
             self.assertEqual(snap["effectiveConfig"]["trigger"], "55%")
             self.assertEqual(snap["defaults"]["trigger"], "55%")
             self.assertEqual(snap["defaults"]["noticeStyle"], "card")
@@ -734,16 +751,24 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual(len(lines), 4)
         responses = [json.loads(ln) for ln in lines]
         self.assertEqual([r["id"] for r in responses], [1, 2, 3, 4])
-        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.7.1")
+        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.7.2")
         self.assertEqual(
             [t["name"] for t in responses[1]["result"]["tools"]],
-            ["open_settings", "get_settings", "save_settings", "reset_settings", "test_toast", "manage_queue"],
+            [
+                "open_settings",
+                "get_settings",
+                "save_settings",
+                "reset_settings",
+                "test_toast",
+                "manage_queue",
+                "reset_handoff_latch",
+            ],
         )
         contents = responses[2]["result"]["contents"][0]
         self.assertEqual(contents["mimeType"], "text/html;profile=mcp-app")
         self.assertIn("ui/initialize", contents["text"])
         snap = responses[3]["result"]["structuredContent"]
-        self.assertEqual(snap["version"], "1.7.1")
+        self.assertEqual(snap["version"], "1.7.2")
         self.assertEqual(snap["effectiveConfig"]["trigger"], "55%")
 
     def test_node_launcher_stdio_when_node_available(self) -> None:
@@ -771,8 +796,8 @@ class SettingsMcpTests(unittest.TestCase):
         responses = [json.loads(ln) for ln in lines]
         self.assertEqual(len(responses), 2)
         self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "auto-compact-settings")
-        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.7.1")
-        self.assertEqual(len(responses[1]["result"]["tools"]), 6)
+        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.7.2")
+        self.assertEqual(len(responses[1]["result"]["tools"]), 7)
 
     # ------------------------------------------------------------------
     # Assets + manifest sanity
@@ -836,8 +861,8 @@ class SettingsMcpTests(unittest.TestCase):
 
     def test_settings_ui_v150_polish_markers(self) -> None:
         html = (ROOT / "assets" / "settings-ui.html").read_text(encoding="utf-8")
-        self.assertIn('UI_VERSION = "1.7.1"', html)
-        self.assertIn("v1.7.1", html)
+        self.assertIn('UI_VERSION = "1.7.2"', html)
+        self.assertIn("v1.7.2", html)
         self.assertNotIn("1.5.0", html)
         self.assertNotIn("1.4.0", html)
         self.assertRegex(
@@ -1338,7 +1363,7 @@ class SettingsMcpTests(unittest.TestCase):
         finally:
             os.environ.pop("PLUGIN_DATA", None)
 
-        self.assertEqual(snap["version"], "1.7.1")
+        self.assertEqual(snap["version"], "1.7.2")
         self.assertIn("WorkspaceRule", snap["lowerLayerModelKeys"])
         self.assertIn("DataRule", snap["lowerLayerModelKeys"])
         self.assertNotIn("UserOnly", snap["lowerLayerModelKeys"])
@@ -1405,7 +1430,7 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
         responses = [json.loads(ln) for ln in proc.stdout.decode("utf-8").splitlines() if ln.strip()]
         self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "auto-compact-settings")
-        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.7.1")
+        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.7.2")
 
         src = launcher.read_text(encoding="utf-8")
         start = src.index('if (process.platform === "win32") {')
@@ -1520,7 +1545,7 @@ ac.setDraft({ trigger: "55%", accountSwitchThreshold: "40%", idleColdReadThresho
 const previewTenEn = ac.applyDraftToPreview(rawIdleEn, "idle_cold_read", "en");
 const handoffLocal = ac.localHandoffPreview("en", "card");
 ac.setState({
-  version: "1.7.1",
+  version: "1.7.2",
   effectiveConfig: { enabled: true, trigger: "55%", resetBelow: "25%", accountSwitchGuard: "guard", accountSwitchThreshold: "40%", idleColdReadMode: "advise", idleColdReadMinutes: 0, idleColdReadThreshold: "35%", backgroundQueue: true, dryRun: false },
   doctor: {
     recentConversations: [{ cidPrefix: "abc123def456", title: "Secret Project Title", pct: 50, ctxCap: 512000, cacheHitPct: 40, compactionCount: 2, lastOutcome: "compacted", handoffLimitReached: false }],
@@ -1572,9 +1597,9 @@ console.log(JSON.stringify(result));
         )
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
         data = json.loads(proc.stdout.strip().splitlines()[-1])
-        self.assertEqual(data["uiVersion"], "1.7.1")
+        self.assertEqual(data["uiVersion"], "1.7.2")
         self.assertEqual(data["enKeys"], data["zhKeys"])
-        self.assertEqual(data["diagVersion"], "1.7.1")
+        self.assertEqual(data["diagVersion"], "1.7.2")
         self.assertNotIn("title", data["diagRecent"])
         self.assertEqual(data["diagRecent"]["cidPrefix"], "abc123def456")
         self.assertIn("idle 25m", data["previewZeroEn"])
@@ -1768,7 +1793,7 @@ console.log(JSON.stringify(result));
 
     def test_settings_ui_v170_markers_ac_b7_and_afk(self) -> None:
         html = (ROOT / "assets" / "settings-ui.html").read_text(encoding="utf-8")
-        self.assertIn('UI_VERSION = "1.7.1"', html)
+        self.assertIn('UI_VERSION = "1.7.2"', html)
         self.assertIn('data-badge="headlessHandoffThreshold"', html)
         refresh_fn = re.search(r"function refreshLiveWidgets\(\) \{.*?\n  \}", html, re.S)
         self.assertIsNotNone(refresh_fn)
@@ -1824,6 +1849,218 @@ console.log(JSON.stringify(result));
                 f"inline script {index} failed node --check:\n{proc.stderr or proc.stdout}",
             )
 
+    def test_get_settings_include_doctor_false_skips_probe(self) -> None:
+        with mock.patch.object(
+            ac,
+            "probe_live_desktop",
+            side_effect=AssertionError("live desktop probe should not run"),
+        ) as probe_mock:
+            fast = _tool("get_settings", {"includeDoctor": False})
+            probe_mock.assert_not_called()
+        self.assertFalse(fast.get("isError", False))
+        snap = fast["structuredContent"]
+        self.assertEqual(snap["version"], "1.7.2")
+        self.assertEqual(snap["doctor"]["liveProbe"], {"skipped": True})
+        self.assertEqual(snap["effectiveConfig"]["trigger"], "55%")
+
+        with mock.patch.object(
+            ac,
+            "probe_live_desktop",
+            return_value={"supported": False, "reason": "unit-test"},
+        ) as probe_mock_full:
+            full = _tool("get_settings", {})
+            probe_mock_full.assert_called()
+        self.assertFalse(full.get("isError", False))
+
+        bad = _tool("get_settings", {"includeDoctor": "no"})
+        self.assertTrue(bad.get("isError", False))
+        self.assertFalse(bad["structuredContent"]["ok"])
+
+    def test_queue_snapshot_exposes_last_soft_reason(self) -> None:
+        qpath = Path(os.environ["AUTO_COMPACT_QUEUE_PATH"])
+        now = time.time()
+        cid = "conv-soft-reason-0001"
+        ac.enqueue_background_job(
+            qpath,
+            {
+                "conversationId": cid,
+                "expectedTitle": "Soft tab",
+                "pct": 60.0,
+                "lastSoftReason": "draft_present",
+            },
+            now + 1800,
+            now=now,
+        )
+        snap = _tool("get_settings", {"includeDoctor": False})["structuredContent"]
+        item = snap["doctor"]["backgroundQueueStatus"]["queuedConversations"][0]
+        self.assertEqual(item["conversationId"], cid)
+        self.assertEqual(item["lastSoftReason"], "draft_present")
+
+        self.assertTrue(ac.update_queue_job_soft_reason(qpath, cid, "user_active"))
+        snap2 = _tool("get_settings", {"includeDoctor": False})["structuredContent"]
+        item2 = snap2["doctor"]["backgroundQueueStatus"]["queuedConversations"][0]
+        self.assertEqual(item2["lastSoftReason"], "user_active")
+
+    def test_reset_handoff_latch_mcp_tool(self) -> None:
+        fake_home = self.tmp / "fake_home"
+        app_dir = fake_home / ".gemini" / "antigravity"
+        cid = "latch-conv-0001-abcd"
+        other = "other-conv-0002"
+        scratch = app_dir / "brain" / cid / "scratch"
+        scratch.mkdir(parents=True)
+        st = scratch / ".auto_compact_state.json"
+        ac.save_state(
+            st,
+            {
+                cid: {
+                    "autoHandoffTriggered": True,
+                    "autoHandoffTriggeredAt": 1234.0,
+                    "autoHandoffModeUsed": "auto",
+                    "handoffLimitReached": True,
+                    "bgStallSince": 99.0,
+                    "compactionCount": 2,
+                },
+                other: {"autoHandoffTriggered": True},
+            },
+        )
+        claims_dir = app_dir / ".agy_claims"
+        claims_dir.mkdir(parents=True)
+        prefix = ac._account_switch_claim_prefix(cid)
+        claim = scratch / f".agy_handoff_{prefix}_3.claim"
+        claim.write_text("{}", encoding="utf-8")
+
+        with mock.patch.object(Path, "home", return_value=fake_home):
+            res = _tool("reset_handoff_latch", {"conversationId": cid[:12]})
+        self.assertFalse(res.get("isError", False))
+        sc = res["structuredContent"]
+        self.assertTrue(sc["ok"])
+        self.assertEqual(sc["status"], "reset")
+        self.assertIn(cid, sc["matched"])
+        self.assertFalse(claim.exists())
+        conv = ac.load_state(st)[cid]
+        for key in (
+            "autoHandoffTriggered",
+            "autoHandoffTriggeredAt",
+            "autoHandoffModeUsed",
+            "handoffLimitReached",
+            "bgStallSince",
+        ):
+            self.assertNotIn(key, conv)
+        self.assertEqual(conv.get("compactionCount"), 2)
+        self.assertTrue(ac.load_state(st)[other].get("autoHandoffTriggered"))
+
+        with mock.patch.object(Path, "home", return_value=fake_home):
+            nf = _tool("reset_handoff_latch", {"conversationId": "no-such-conversation"})
+        self.assertFalse(nf.get("isError", False))
+        self.assertEqual(nf["structuredContent"]["status"], "not_found")
+        self.assertEqual(nf["structuredContent"]["matched"], [])
+
+        missing = _tool("reset_handoff_latch", {})
+        self.assertTrue(missing.get("isError", False))
+        self.assertFalse(missing["structuredContent"]["ok"])
+
+    def test_settings_ui_v172_markers_presets_and_i18n(self) -> None:
+        html = (ROOT / "assets" / "settings-ui.html").read_text(encoding="utf-8")
+        self.assertIn('UI_VERSION = "1.7.2"', html)
+        self.assertIn("v1.7.2", html)
+        for marker in (
+            "includeDoctor: false",
+            "includeDoctor: true",
+            "doctorStale",
+            "QUEUE_REFRESH_MS = 10000",
+            "ensureQueueAutoRefresh",
+            "clearQueueAutoRefresh",
+            "passiveQueueRefresh",
+            "refreshDoctorDiagnostics",
+            "lastSoftReason",
+            "holdReasonTitle",
+            "apply-workflow-preset",
+            "closed_loop",
+            "conservative",
+            "presetHandsFree",
+            "presetConservative",
+            "backgroundWaitSeconds: 14400",
+            'autoHandoffMode: "auto"',
+            "idleColdReadMinutes: 15",
+            'idleColdReadMode: "guard"',
+            'accountSwitchGuard: "advise"',
+            "presetDraftHint",
+            "eventsLastHour",
+            "maxPerHour",
+            "lastHandoffAt",
+            "minIntervalSeconds",
+            "activeChains",
+            "handoffBudgetCard",
+            "reset_handoff_latch",
+            "reset-handoff-latch",
+            "resetLatch",
+            "suppressed_by_switch",
+            "outcomeSupersededByUser",
+            "outcomeGateError",
+            "outcomeMinInterval",
+            "outcomeHourlyLimit",
+            "outcomeDailyLimit",
+            "outcomeChainDepthLimit",
+            "Reset user overrides",
+            "重置用户覆盖",
+            "resetLayersNote",
+            "全自动闭环",
+            "保守仅提醒",
+            "Hands-Free Closed Loop",
+            "Conservative",
+        ):
+            self.assertIn(marker, html, marker)
+
+        save_fn = re.search(r"function saveSettings\(\) \{.*?\n  \}", html, re.S)
+        self.assertIsNotNone(save_fn)
+        self.assertIn("includeDoctor: false", save_fn.group(0))
+        queue_fn = re.search(r"function runManageQueue\(payload\) \{.*?\n  \}", html, re.S)
+        self.assertIsNotNone(queue_fn)
+        self.assertIn("includeDoctor: false", queue_fn.group(0))
+        diag_fn = re.search(r"function refreshDoctorDiagnostics\(opts\) \{.*?\n  \}", html, re.S)
+        self.assertIsNotNone(diag_fn)
+        self.assertIn("includeDoctor: true", diag_fn.group(0))
+        passive_fn = re.search(r"function passiveQueueRefresh\(\) \{.*?\n  \}", html, re.S)
+        self.assertIsNotNone(passive_fn)
+        self.assertIn("includeDoctor: false", passive_fn.group(0))
+        select_fn = re.search(r"function selectTab\(tabId, shouldFocus\) \{.*?\n  \}", html, re.S)
+        self.assertIsNotNone(select_fn)
+        self.assertIn("doctorStale", select_fn.group(0))
+
+        ui_lines = html.splitlines()
+
+        def i18n_keys(lang):
+            marker = f"    {lang}: {{"
+            start = ui_lines.index(marker)
+            keys = []
+            for line in ui_lines[start + 1:]:
+                if line.startswith("    }"):
+                    break
+                m = re.match(r"^      ([A-Za-z0-9_]+):", line)
+                if m:
+                    keys.append(m.group(1))
+            return keys
+
+        en_keys = i18n_keys("en")
+        zh_keys = i18n_keys("zh")
+        self.assertTrue(en_keys)
+        self.assertEqual(set(en_keys), set(zh_keys))
+        for key in (
+            "outcomeSupersededByUser",
+            "outcomeGateError",
+            "outcomeMinInterval",
+            "outcomeHourlyLimit",
+            "outcomeDailyLimit",
+            "outcomeChainDepthLimit",
+            "presetHandsFree",
+            "presetConservative",
+            "budgetTitle",
+            "resetLatch",
+            "resetLayersNote",
+        ):
+            self.assertIn(key, en_keys)
+            self.assertIn(key, zh_keys)
+
     def test_manifest_and_mcp_config(self) -> None:
         mcp_cfg = json.loads((ROOT / "mcp_config.json").read_text(encoding="utf-8"))
         self.assertEqual(
@@ -1838,7 +2075,9 @@ console.log(JSON.stringify(result));
             },
         )
         plugin = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(plugin["version"], "1.7.1")
+        self.assertEqual(plugin["version"], "1.7.2")
+        self.assertEqual(plugin["version"], ac.VERSION)
+        self.assertEqual(plugin["version"], sm.VERSION)
         prompts = plugin.get("suggestedPrompts", [])
         self.assertEqual(len(prompts), 3)
         self.assertIn("visual settings", prompts[0].lower())

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Auto-Compact v1.7.1 visual settings panel MCP App server (stdlib only).
+"""Auto-Compact v1.7.2 visual settings panel MCP App server (stdlib only).
 
 Implements:
 - MCP 2025-03-26 stdio JSON-RPC (newline-delimited UTF-8)
@@ -27,7 +27,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import auto_compact as ac  # noqa: E402
 
 SERVER_NAME = "auto-compact-settings"
-VERSION = "1.7.1"
+VERSION = "1.7.2"
 PROTOCOL_VERSION = "2025-03-26"
 _SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26")
 UI_PROTOCOL_VERSION = "2026-01-26"
@@ -599,6 +599,10 @@ def build_state_snapshot(
             if best_qcid is not None:
                 used_qcids.add(best_qcid)
                 item["conversationId"] = best_qcid
+                if not item.get("lastSoftReason"):
+                    matched_entry = raw_queue.get(best_qcid)
+                    if isinstance(matched_entry, dict):
+                        item["lastSoftReason"] = str(matched_entry.get("lastSoftReason") or "")
     except Exception:
         pass
 
@@ -728,7 +732,13 @@ GET_SETTINGS_TOOL = _tool_def(
     "Return a fresh full Auto-Compact state snapshot (effective config, defaults, user config, sources, resolved thresholds, doctor diagnostics, and notice previews).",
     {
         "type": "object",
-        "properties": {"cwd": _CWD_PROP},
+        "properties": {
+            "includeDoctor": {
+                "type": "boolean",
+                "description": "When false, skip the slow live desktop probe for fast passive refreshes (default true).",
+            },
+            "cwd": _CWD_PROP,
+        },
         "additionalProperties": False,
     },
     APP_ONLY_META,
@@ -821,6 +831,25 @@ MANAGE_QUEUE_TOOL = _tool_def(
     APP_ONLY_META,
 )
 
+RESET_HANDOFF_LATCH_TOOL = _tool_def(
+    "reset_handoff_latch",
+    "Reset Auto-Compact Handoff Latch",
+    "Clear persisted auto-handoff/handoff-limit latch flags (and pending handoff claim files) for one conversation so auto-handoff can arm again.",
+    {
+        "type": "object",
+        "properties": {
+            "conversationId": {
+                "type": "string",
+                "description": "Full conversation ID or unique ID prefix (e.g. the 12-char cidPrefix).",
+            },
+            "cwd": _CWD_PROP,
+        },
+        "required": ["conversationId"],
+        "additionalProperties": False,
+    },
+    APP_ONLY_META,
+)
+
 TOOLS = [
     OPEN_SETTINGS_TOOL,
     GET_SETTINGS_TOOL,
@@ -828,6 +857,7 @@ TOOLS = [
     RESET_SETTINGS_TOOL,
     TEST_TOAST_TOOL,
     MANAGE_QUEUE_TOOL,
+    RESET_HANDOFF_LATCH_TOOL,
 ]
 
 RESOURCE_DEF = {
@@ -1004,13 +1034,40 @@ def _handle_manage_queue(args: Dict[str, Any]) -> Dict[str, Any]:
     )
 
 
+def _handle_reset_handoff_latch(args: Dict[str, Any]) -> Dict[str, Any]:
+    cid = args.get("conversationId")
+    if not isinstance(cid, str) or not cid.strip():
+        raise ValueError("conversationId is required for reset_handoff_latch")
+    app_data_dir = Path.home() / ".gemini" / "antigravity"
+    result = ac.reset_handoff_latch(app_data_dir, cid.strip())
+    status = str(result.get("status") or "not_found")
+    matched = result.get("matched") or []
+    if status == "reset":
+        text = f"Reset auto-handoff latch for {len(matched)} conversation(s): {', '.join(matched)}."
+    else:
+        text = f"No persisted auto-handoff latch found for conversation '{cid.strip()}'."
+    return _tool_result(
+        text,
+        {
+            "ok": True,
+            "status": status,
+            "matched": matched,
+            "stateFiles": result.get("stateFiles") or [],
+            "removedClaims": result.get("removedClaims") or [],
+            "clearedKeys": result.get("clearedKeys") or [],
+        },
+    )
+
+
 def _dispatch_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
     try:
         if name == "open_settings":
             snap = build_state_snapshot(_workspace_from_args(args))
             return _tool_result(_snapshot_summary(snap), snap)
         if name == "get_settings":
-            snap = build_state_snapshot(_workspace_from_args(args))
+            workspace_dir = _workspace_from_args(args)
+            include_doctor = _validate_include_doctor(args)
+            snap = build_state_snapshot(workspace_dir, include_doctor=include_doctor)
             return _tool_result(_snapshot_summary(snap), snap)
         if name == "save_settings":
             return _handle_save_settings(args)
@@ -1020,6 +1077,8 @@ def _dispatch_tool(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
             return _handle_test_toast(args)
         if name == "manage_queue":
             return _handle_manage_queue(args)
+        if name == "reset_handoff_latch":
+            return _handle_reset_handoff_latch(args)
         return _tool_error(f"Unknown tool: {name}")
     except Exception as exc:
         return _tool_error(str(exc))

@@ -68,7 +68,7 @@ Auto-Compact v1.7.0 内置零外部依赖的 **Antigravity MCP App** 可视化�
 - 切号冷读保护控制（`guard` / `advise` / `off`、阈值 `40%`，关闭时阈值区块自动变淡并提示软拦截失效）、长时闲置 KV 缓存 TTL 冷读守卫控制（`idleColdReadMinutes`、`idleColdReadMode`、`idleColdReadThreshold`）、可选 **自动交接与新开会话**控制（`autoHandoffMode` `off` / `ask` / `auto`、可折叠的全局**安全熔断器**面板及每小时/每日/最小间隔/最大链式深度上限、可选**后台无界面兜底交接**与实时阈值徽章），以及可视化的按模型 `thresholdsByModel` 规则编辑（支持按模型覆盖 `accountSwitchThreshold`、`idleColdReadMinutes`、`idleColdReadMode` 与 `idleColdReadThreshold`）。
 - 实时 `--doctor` 诊断：桌面探测、带 512K 解析阈值的切号保护模式、`idleColdReadStatus`、`autoHandoffStatus`（模式、兜底交接、24h 预算账本）与 `afkAutoFocus` 遥测、配置层级、Compact Guard 检测、脱敏的 20 条 `recentHistory` 环形记录、可操作的 `healthWarnings`，以及近期会话的实时 `cacheHitPct` 与切号动作遥测（`guard_blocked` / `advised` / `deduped_by_sibling` / `manual_compact`）。
 
-面板以本地 stdio MCP 服务运行（`mcp_config.json` → `scripts/mcp_launcher.mjs` → `scripts/settings_mcp.py`，仅用 Python 3 标准库与 Node.js 内置模块）。仅应用可见的工具（`get_settings`、`save_settings`、`reset_settings`、`test_toast`、`manage_queue`）声明了 `_meta.ui.visibility: ["app"]`，在 Antigravity App 中对模型隐藏。设置界面为单文件自包含 HTML（`assets/settings-ui.html`），不含任何外部脚本、字体或 CDN 链接。
+面板以本地 stdio MCP 服务运行（`mcp_config.json` → `scripts/mcp_launcher.mjs` → `scripts/settings_mcp.py`，仅用 Python 3 标准库与 Node.js 内置模块）。仅应用可见的工具（`get_settings`、`save_settings`、`reset_settings`、`test_toast`、`manage_queue`、`reset_handoff_latch`）声明了 `_meta.ui.visibility: ["app"]`，在 Antigravity App 中对模型隐藏。设置界面为单文件自包含 HTML（`assets/settings-ui.html`），不含任何外部脚本、字体或 CDN 链接。
 
 **零 MCP 进程方案**：Hook 与触发器 Worker 完全未改动，也不依赖 MCP 服务。如果你不希望常驻额外 MCP 进程，可执行 `agy mcp disable auto-compact_settings`，所有 Hook 功能仍然 100% 正常工作，CLI `--set` / `--doctor` 同样可用。
 
@@ -91,6 +91,7 @@ Auto-Compact v1.7.0 内置零外部依赖的 **Antigravity MCP App** 可视化�
 
 ## v1.7.0 自动交接与新开会话（可选开启）
 
+- **v1.7.2 优化**：修复 `/compact` 斜杠命令芯片两阶段确认；Wave 1 可靠性修复（AFK 最小化恢复、`different_tab` 滞留计时、新增 `reset_handoff_latch` MCP 工具可重置交接锁、遥测对齐）；Wave 2 设置面板优化——仅改草稿的一键**全自动闭环**与**保守仅提醒**预设芯片、完整自动交接预算展示（`eventsLastHour / maxPerHour`、冷却剩余、`activeChains`）、通过 `includeDoctor: false` 实现快速保存/队列操作与诊断懒刷新、队列空闲无改动时 10 秒轻量被动刷新、队列行本地化 `lastSoftReason` 胶囊、会话级**重置交接锁**按钮、补全 6 项结果翻译、`suppressed_by_switch` 久置徽章对齐，以及更清晰的「重置用户覆盖」文案。
 - **v1.7.1 修复**：侧边栏设置 MCP App 界面中已隐藏的标签面板不再拦截点击（非活动面板 `pointer-events: none`），并压缩 Antigravity 插件页 README 徽章为单行元数据条。
 - **可选自动交接（`autoHandoffMode`：默认 `"off"` / `"ask"` / `"auto"`）**：
   - **默认 `"off"`（保持零模型 Token 注入）**：开箱即用，达到 `maxAutoCompactions` 时仍只展示只读交接建议卡片，每轮注入 `0` Token。

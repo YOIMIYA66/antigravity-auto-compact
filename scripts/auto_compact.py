@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 
-VERSION = "1.7.1"
+VERSION = "1.7.2"
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "enabled": True,
@@ -6085,6 +6085,7 @@ def run_doctor(
                 "title": q_title,
                 "pct": entry.get("pct"),
                 "enqueuedAt": entry.get("enqueuedAt"),
+                "lastSoftReason": str(entry.get("lastSoftReason") or ""),
                 "expiresInSeconds": max(0, int(round(exp - now_ts))) if exp > 0 else 0,
             }
         )
