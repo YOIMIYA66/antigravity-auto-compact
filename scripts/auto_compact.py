@@ -60,6 +60,17 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "idleColdReadMinutes": 0,
     "idleColdReadMode": "advise",
     "idleColdReadThreshold": "35%",
+    "autoHandoffMode": "off",
+    "autoHandoffMaxPerHour": 3,
+    "autoHandoffMaxPerDay": 12,
+    "autoHandoffMinIntervalSeconds": 600,
+    "autoHandoffMaxChainDepth": 3,
+    "headlessHandoffFallback": False,
+    "headlessHandoffThreshold": "70%",
+    "headlessHandoffMinGenCount": 6,
+    "headlessHandoffStallSeconds": 300,
+    "afkAutoFocus": False,
+    "afkIdleSeconds": 45,
     "dryRun": False,
     "language": "auto",
     "thresholdsByModel": {},
@@ -90,6 +101,28 @@ _VALID_NOTICE_STYLES = ("card", "compact", "detailed", "off")
 _VALID_ACCOUNT_SWITCH_MODES = ("guard", "advise", "off")
 VALID_IDLE_COLD_READ_MODES = ("advise", "guard", "off")
 _VALID_IDLE_COLD_READ_MODES = VALID_IDLE_COLD_READ_MODES
+VALID_AUTO_HANDOFF_MODES = ("off", "ask", "auto")
+_VALID_AUTO_HANDOFF_MODES = VALID_AUTO_HANDOFF_MODES
+MAX_AUTO_HANDOFF_PER_HOUR = 100
+MAX_AUTO_HANDOFF_PER_DAY = 500
+MAX_AUTO_HANDOFF_MIN_INTERVAL = 86400
+MAX_AUTO_HANDOFF_CHAIN_DEPTH = 20
+MAX_HEADLESS_STALL_SECONDS = 86400
+MIN_HEADLESS_MIN_GEN_COUNT = 1
+MAX_HEADLESS_MIN_GEN_COUNT = 200
+MIN_AFK_IDLE_SECONDS = 15
+MAX_AFK_IDLE_SECONDS = 3600
+CRITICAL_TOAST_TYPES = frozenset({"auto_handoff", "handoff_limit"})
+_HANDOFF_BUDGET_FILENAME = ".auto_compact_handoff_budget.json"
+_HANDOFF_BUDGET_WINDOW_HOUR = 3600.0
+_HANDOFF_BUDGET_WINDOW_DAY = 86400.0
+_HANDOFF_CHAIN_RESET_SEC = 6.0 * 3600.0
+_HANDOFF_DEPTH_TAG_RE = re.compile(
+    r"(?:^|[^a-z0-9])handoff[-_]depth[:=_-](\d{1,3})\b", re.IGNORECASE
+)
+_MODEL_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,79}$")
+_EFFORT_RE = re.compile(r"\b(xhigh|high|medium|low)\b", re.IGNORECASE)
+_KNOWN_TIER_SLUGS = frozenset({"pro", "flash", "flash_lite"})
 BG_WATCHER_LOCK_MAX_AGE = 90.0
 
 _AUTH_LOGIN_DONE_RE = re.compile(
@@ -114,6 +147,58 @@ _CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
 _THRESH_RE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*(%|k|m)?\s*$", re.IGNORECASE)
 _SAFE_LOCK_PREFIX_RE = re.compile(r"[^A-Za-z0-9_-]")
 _COMPACT_CMD_RE = re.compile(r"^\s*/compact(?:\s|$)", re.IGNORECASE)
+
+_TRUNC_ANTIGRAVITY_SUFFIX_RE = re.compile(
+    r"\s+[-—|]\s+antig(?:r(?:a(?:v(?:i(?:t(?:y)?)?)?)?)?)?(?:\s*(?:\.{2,3}|…))?\s*$"
+)
+_CJK_WEIGHT_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af]")
+
+
+def _norm_title(s: str) -> str:
+    s = (s or "").strip().lower()
+    s = _TRUNC_ANTIGRAVITY_SUFFIX_RE.sub("", s).strip()
+    s = s.rstrip(".… ").strip()
+    s = re.sub(r"\s+", " ", s)
+    return s
+
+
+def _has_truncation_ellipsis(raw_title: str) -> bool:
+    s = (raw_title or "").strip().lower()
+    s = _TRUNC_ANTIGRAVITY_SUFFIX_RE.sub("", s).strip()
+    return s.endswith("...") or s.endswith("…") or bool(re.search(r"\.{2,3}$", s))
+
+
+def _weighted_title_len(text: str) -> int:
+    total = 0
+    for ch in text:
+        total += 2 if _CJK_WEIGHT_RE.match(ch) else 1
+    return total
+
+
+def titles_match(window_title: str, expected_title: str) -> bool:
+    """Safely match Antigravity desktop window title against conversation summary title."""
+    wt_truncated = _has_truncation_ellipsis(window_title)
+    et_truncated = _has_truncation_ellipsis(expected_title)
+    wt = _norm_title(window_title)
+    et = _norm_title(expected_title)
+    if not et:
+        return wt in ("", "antigravity", "new conversation")
+    if not wt:
+        return False
+    if wt == et:
+        return True
+    seps = (" - ", " — ", " | ")
+    if any(wt.startswith(et + sep) for sep in seps):
+        return True
+    if any(et.startswith(wt + sep) for sep in seps):
+        return True
+    if len(wt) <= len(et):
+        short, long_s, short_trunc = wt, et, wt_truncated
+    else:
+        short, long_s, short_trunc = et, wt, et_truncated
+    if short_trunc and long_s.startswith(short) and _weighted_title_len(short) >= 8:
+        return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -442,6 +527,53 @@ def _coerce_idle_cold_minutes(value: Any, default: int = 0) -> int:
     return max(0, min(1440, int(round(num))))
 
 
+def resolve_conversation_model_slug(model_name: Optional[str], override: str = "auto") -> str:
+    """Resolve an Antigravity ConversationService/CreateConversation lowercase model slug."""
+    ov = str(override or "auto").strip().lower()
+    if ov and ov != "auto" and _MODEL_SLUG_RE.match(ov):
+        return ov
+
+    raw = str(model_name or "").strip()
+    if not raw:
+        return "pro"
+
+    low = raw.lower()
+    if _MODEL_SLUG_RE.match(low) and ("-" in low or low in _KNOWN_TIER_SLUGS):
+        return low
+    if "orchestrator" in low:
+        return "pro"
+
+    m_eff = _EFFORT_RE.search(low)
+    effort = m_eff.group(1).lower() if m_eff else "high"
+    tiered = "tiered" in low
+
+    if "neon" in low:
+        return f"gemini-4-neon-{effort}"
+    if "carbon" in low:
+        c_eff = "high" if effort == "xhigh" else effort
+        return f"gemini-4-carbon-{c_eff}"
+    if "hydrogen" in low:
+        if tiered and effort in ("high", "xhigh"):
+            return f"gemini-4-hydrogen-tiered-{effort}"
+        return f"gemini-4-hydrogen-{effort}"
+    if "helium" in low:
+        if tiered:
+            return "gemini-helium-tiered-high"
+        h_eff = "high" if effort == "xhigh" else effort
+        return f"gemini-helium-{h_eff}"
+    if "opus" in low:
+        o_eff = "high" if effort == "xhigh" else effort
+        return f"claude-opus-5-5-{o_eff}"
+    if "sonnet" in low:
+        s_eff = "high" if effort == "xhigh" else effort
+        return f"claude-sonnet-5-5-{s_eff}"
+    if "flash" in low:
+        if "lite" in low:
+            return "gemini-3.5-flash-lite"
+        return "flash"
+    return "pro"
+
+
 def user_config_path() -> Path:
     custom = os.environ.get("AUTO_COMPACT_CONFIG")
     if custom and custom.strip():
@@ -576,6 +708,7 @@ def _load_config_with_sources(
         ("AUTO_COMPACT_RESET_BELOW", "resetBelow"),
         ("AUTO_COMPACT_ACCOUNT_SWITCH_THRESHOLD", "accountSwitchThreshold"),
         ("AUTO_COMPACT_IDLE_COLD_READ_THRESHOLD", "idleColdReadThreshold"),
+        ("AUTO_COMPACT_HEADLESS_HANDOFF_THRESHOLD", "headlessHandoffThreshold"),
     )
     for ek, ck in thresh_envs:
         raw = os.environ.get(ek)
@@ -590,6 +723,13 @@ def _load_config_with_sources(
         "AUTO_COMPACT_MAX_COMPACTIONS": "maxAutoCompactions",
         "AUTO_COMPACT_WAIT_FOR_FOCUS_SEC": "waitForFocusSeconds",
         "AUTO_COMPACT_BACKGROUND_WAIT_SEC": "backgroundWaitSeconds",
+        "AUTO_COMPACT_AUTO_HANDOFF_MAX_PER_HOUR": "autoHandoffMaxPerHour",
+        "AUTO_COMPACT_AUTO_HANDOFF_MAX_PER_DAY": "autoHandoffMaxPerDay",
+        "AUTO_COMPACT_AUTO_HANDOFF_MIN_INTERVAL_SEC": "autoHandoffMinIntervalSeconds",
+        "AUTO_COMPACT_AUTO_HANDOFF_MAX_CHAIN_DEPTH": "autoHandoffMaxChainDepth",
+        "AUTO_COMPACT_HEADLESS_HANDOFF_STALL_SEC": "headlessHandoffStallSeconds",
+        "AUTO_COMPACT_HEADLESS_HANDOFF_MIN_GEN_COUNT": "headlessHandoffMinGenCount",
+        "AUTO_COMPACT_AFK_IDLE_SECONDS": "afkIdleSeconds",
     }
     for ek, ck in int_envs.items():
         raw = os.environ.get(ek)
@@ -599,6 +739,16 @@ def _load_config_with_sources(
                 if math.isfinite(num):
                     cfg[ck] = int(num)
                     active_env_keys.append(ek)
+            except (ValueError, OverflowError):
+                pass
+    if "AUTO_COMPACT_HEADLESS_HANDOFF_STALL_SEC" not in active_env_keys:
+        raw_stall_alias = os.environ.get("AUTO_COMPACT_HEADLESS_HANDOFF_MIN_STALL_SEC")
+        if raw_stall_alias is not None and raw_stall_alias.strip() != "":
+            try:
+                num = float(raw_stall_alias.strip())
+                if math.isfinite(num):
+                    cfg["headlessHandoffStallSeconds"] = int(num)
+                    active_env_keys.append("AUTO_COMPACT_HEADLESS_HANDOFF_MIN_STALL_SEC")
             except (ValueError, OverflowError):
                 pass
 
@@ -629,6 +779,8 @@ def _load_config_with_sources(
         "AUTO_COMPACT_DEDUPLICATE_COMPACT_GUARD": "deduplicateWithCompactGuard",
         "AUTO_COMPACT_BACKGROUND_QUEUE": "backgroundQueue",
         "AUTO_COMPACT_DESKTOP_TOAST": "desktopToast",
+        "AUTO_COMPACT_HEADLESS_HANDOFF_FALLBACK": "headlessHandoffFallback",
+        "AUTO_COMPACT_AFK_AUTO_FOCUS": "afkAutoFocus",
     }
     for ek, ck in bool_envs.items():
         raw = os.environ.get(ek)
@@ -678,6 +830,10 @@ def _load_config_with_sources(
     if raw_idle_mode is not None and raw_idle_mode.strip() != "":
         cfg["idleColdReadMode"] = raw_idle_mode.strip().lower()
         active_env_keys.append("AUTO_COMPACT_IDLE_COLD_READ_MODE")
+    raw_ho_mode = os.environ.get("AUTO_COMPACT_AUTO_HANDOFF_MODE")
+    if raw_ho_mode is not None and raw_ho_mode.strip() != "":
+        cfg["autoHandoffMode"] = raw_ho_mode.strip().lower()
+        active_env_keys.append("AUTO_COMPACT_AUTO_HANDOFF_MODE")
     raw_tbm = os.environ.get("AUTO_COMPACT_THRESHOLDS_BY_MODEL")
     if raw_tbm is not None and raw_tbm.strip() != "":
         try:
@@ -691,7 +847,13 @@ def _load_config_with_sources(
             pass
 
     # Coerce non-threshold scalars cleanly without crashing on null/nan/inf
-    for tk in ("trigger", "resetBelow", "accountSwitchThreshold", "idleColdReadThreshold"):
+    for tk in (
+        "trigger",
+        "resetBelow",
+        "accountSwitchThreshold",
+        "idleColdReadThreshold",
+        "headlessHandoffThreshold",
+    ):
         raw_t = cfg.get(tk, DEFAULT_CONFIG[tk])
         invalid_t = raw_t is None or (
             isinstance(raw_t, float) and not math.isfinite(raw_t)
@@ -758,6 +920,8 @@ def _load_config_with_sources(
         "notifyOnSkip",
         "deduplicateWithCompactGuard",
         "desktopToast",
+        "headlessHandoffFallback",
+        "afkAutoFocus",
     ):
         default_b = bool(DEFAULT_CONFIG[bk])
         cfg[bk] = _coerce_bool(cfg.get(bk, default_b), default_b)
@@ -768,6 +932,53 @@ def _load_config_with_sources(
     cfg["idleColdReadMinutes"] = _coerce_idle_cold_minutes(cfg.get("idleColdReadMinutes", 0), 0)
     idle_mode_raw = str(cfg.get("idleColdReadMode", "advise")).strip().lower()
     cfg["idleColdReadMode"] = idle_mode_raw if idle_mode_raw in _VALID_IDLE_COLD_READ_MODES else "advise"
+    ho_mode_raw = str(cfg.get("autoHandoffMode", "off")).strip().lower()
+    cfg["autoHandoffMode"] = ho_mode_raw if ho_mode_raw in _VALID_AUTO_HANDOFF_MODES else "off"
+    cfg["autoHandoffMaxPerHour"] = _coerce_int_value(
+        cfg.get("autoHandoffMaxPerHour", DEFAULT_CONFIG["autoHandoffMaxPerHour"]),
+        int(DEFAULT_CONFIG["autoHandoffMaxPerHour"]),
+        min_value=0,
+        max_value=MAX_AUTO_HANDOFF_PER_HOUR,
+    )
+    cfg["autoHandoffMaxPerDay"] = _coerce_int_value(
+        cfg.get("autoHandoffMaxPerDay", DEFAULT_CONFIG["autoHandoffMaxPerDay"]),
+        int(DEFAULT_CONFIG["autoHandoffMaxPerDay"]),
+        min_value=0,
+        max_value=MAX_AUTO_HANDOFF_PER_DAY,
+    )
+    cfg["autoHandoffMinIntervalSeconds"] = _coerce_int_value(
+        cfg.get(
+            "autoHandoffMinIntervalSeconds",
+            DEFAULT_CONFIG["autoHandoffMinIntervalSeconds"],
+        ),
+        int(DEFAULT_CONFIG["autoHandoffMinIntervalSeconds"]),
+        min_value=0,
+        max_value=MAX_AUTO_HANDOFF_MIN_INTERVAL,
+    )
+    cfg["autoHandoffMaxChainDepth"] = _coerce_int_value(
+        cfg.get("autoHandoffMaxChainDepth", DEFAULT_CONFIG["autoHandoffMaxChainDepth"]),
+        int(DEFAULT_CONFIG["autoHandoffMaxChainDepth"]),
+        min_value=0,
+        max_value=MAX_AUTO_HANDOFF_CHAIN_DEPTH,
+    )
+    cfg["headlessHandoffMinGenCount"] = _coerce_int_value(
+        cfg.get("headlessHandoffMinGenCount", DEFAULT_CONFIG["headlessHandoffMinGenCount"]),
+        int(DEFAULT_CONFIG["headlessHandoffMinGenCount"]),
+        min_value=MIN_HEADLESS_MIN_GEN_COUNT,
+        max_value=MAX_HEADLESS_MIN_GEN_COUNT,
+    )
+    cfg["headlessHandoffStallSeconds"] = _coerce_int_value(
+        cfg.get("headlessHandoffStallSeconds", DEFAULT_CONFIG["headlessHandoffStallSeconds"]),
+        int(DEFAULT_CONFIG["headlessHandoffStallSeconds"]),
+        min_value=0,
+        max_value=MAX_HEADLESS_STALL_SECONDS,
+    )
+    cfg["afkIdleSeconds"] = _coerce_int_value(
+        cfg.get("afkIdleSeconds", DEFAULT_CONFIG["afkIdleSeconds"]),
+        int(DEFAULT_CONFIG["afkIdleSeconds"]),
+        min_value=MIN_AFK_IDLE_SECONDS,
+        max_value=MAX_AFK_IDLE_SECONDS,
+    )
     lang_raw = cfg.get("language", "auto")
     cfg["language"] = (lang_raw.strip().lower() if isinstance(lang_raw, str) else "") or "auto"
     cmd_text = cfg.get("commandText", DEFAULT_CONFIG["commandText"])
@@ -1359,6 +1570,37 @@ def send_toast_with_dedup(
         return False
 
 
+def _send_critical_toast(
+    app_data_dir: Optional[Path],
+    conversation_id: str,
+    notice_type: str,
+    info: Dict[str, Any],
+    lang: str,
+    *,
+    toast_fn: Optional[Callable[[str, str], bool]] = None,
+    dry_run: bool = False,
+    now: Optional[float] = None,
+) -> bool:
+    """Emit an OS desktop toast only for critical handoff events, via shared dedup."""
+    if dry_run or notice_type not in CRITICAL_TOAST_TYPES:
+        return False
+    t_title, t_body = _build_toast_message(notice_type, info, lang)
+    sender = toast_fn
+    if sender is None:
+        def sender(t: str, b: str) -> bool:
+            return send_desktop_toast(t, b, locale=lang)
+    return send_toast_with_dedup(
+        app_data_dir,
+        t_title,
+        t_body,
+        conversation_id=conversation_id,
+        handoff=True,
+        dry_run=dry_run,
+        now=now,
+        toast_sender=sender,
+    )
+
+
 def queue_file_path(app_data_dir: Path) -> Path:
     custom = os.environ.get("AUTO_COMPACT_QUEUE_PATH")
     if custom and custom.strip():
@@ -1620,6 +1862,193 @@ def clear_queue(queue_path: Path) -> int:
         return removed
 
 
+def handoff_budget_file_path(app_data_dir: Path) -> Path:
+    return Path(app_data_dir) / _HANDOFF_BUDGET_FILENAME
+
+
+def _resolve_project_key(payload: Dict[str, Any]) -> str:
+    ws_dir = resolve_workspace_dir(payload)
+    if ws_dir is not None:
+        raw = ws_dir.name.strip().lower()
+        cleaned = re.sub(r"[^a-z0-9._-]+", "-", raw).strip("-")
+        if cleaned:
+            return cleaned[:64]
+    pid = payload.get("projectId")
+    if isinstance(pid, str) and pid.strip():
+        cleaned = re.sub(r"[^a-z0-9._-]+", "-", pid.strip().lower()).strip("-")
+        if cleaned:
+            return cleaned[:64]
+    return "default"
+
+
+def _extract_handoff_depth_from_payload(payload: Dict[str, Any]) -> int:
+    max_depth = 0
+    candidates: List[str] = []
+    last_input = payload.get("lastUserInput")
+    if isinstance(last_input, str) and last_input:
+        candidates.append(last_input)
+    tags = payload.get("tags")
+    if isinstance(tags, list):
+        for tag in tags:
+            if isinstance(tag, str) and tag:
+                candidates.append(tag)
+    for text in candidates:
+        for m in _HANDOFF_DEPTH_TAG_RE.finditer(text):
+            try:
+                val = int(m.group(1))
+                if 0 <= val <= 99:
+                    max_depth = max(max_depth, val)
+            except ValueError:
+                pass
+    return max_depth
+
+
+def _load_pruned_handoff_budget(budget_path: Path, now_ts: float) -> Dict[str, Any]:
+    raw_events: List[Dict[str, Any]] = []
+    raw_chains: Dict[str, Any] = {}
+    try:
+        if budget_path.is_file():
+            loaded = json.loads(budget_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                if isinstance(loaded.get("events"), list):
+                    raw_events = [e for e in loaded["events"] if isinstance(e, dict)]
+                if isinstance(loaded.get("chains"), dict):
+                    raw_chains = dict(loaded["chains"])
+    except Exception:
+        raw_events = []
+        raw_chains = {}
+
+    pruned_events: List[Dict[str, Any]] = []
+    for ev in raw_events:
+        try:
+            ev_ts = float(ev.get("ts", 0.0))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(ev_ts) or ev_ts <= 0:
+            continue
+        if now_ts - ev_ts <= _HANDOFF_BUDGET_WINDOW_DAY:
+            pruned_events.append(ev)
+
+    pruned_chains: Dict[str, Dict[str, Any]] = {}
+    for pk, entry in raw_chains.items():
+        if not isinstance(pk, str) or not isinstance(entry, dict):
+            continue
+        try:
+            last_ts = float(entry.get("lastTs", 0.0))
+            depth = int(entry.get("depth", 0))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if depth > 0 and last_ts > 0 and (now_ts - last_ts) < _HANDOFF_CHAIN_RESET_SEC:
+            pruned_chains[pk] = {
+                "depth": depth,
+                "lastTs": last_ts,
+                "lastCidPrefix": str(entry.get("lastCidPrefix", ""))[:12],
+            }
+
+    return {"events": pruned_events, "chains": pruned_chains}
+
+
+def _evaluate_handoff_budget(
+    data: Dict[str, Any],
+    cfg: Dict[str, Any],
+    project_key: str,
+    now_ts: float,
+    parsed_depth: int = 0,
+) -> Tuple[bool, str, Dict[str, Any]]:
+    events = data.get("events") or []
+    chains = data.get("chains") or {}
+
+    last_ts = 0.0
+    count_hour = 0
+    for ev in events:
+        try:
+            ev_ts = float(ev.get("ts", 0.0))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(ev_ts):
+            continue
+        if ev_ts > last_ts:
+            last_ts = ev_ts
+        if (now_ts - ev_ts) < _HANDOFF_BUDGET_WINDOW_HOUR:
+            count_hour += 1
+    count_day = len(events)
+
+    chain_entry = chains.get(project_key) if isinstance(chains, dict) else None
+    ledger_depth = int(chain_entry.get("depth", 0)) if isinstance(chain_entry, dict) else 0
+    current_depth = max(ledger_depth, max(0, int(parsed_depth)))
+
+    min_interval = max(
+        0,
+        int(
+            float(
+                cfg.get(
+                    "autoHandoffMinIntervalSeconds",
+                    DEFAULT_CONFIG["autoHandoffMinIntervalSeconds"],
+                )
+                or 0
+            )
+        ),
+    )
+    max_hour = max(
+        0,
+        int(float(cfg.get("autoHandoffMaxPerHour", DEFAULT_CONFIG["autoHandoffMaxPerHour"]) or 0)),
+    )
+    max_day = max(
+        0,
+        int(float(cfg.get("autoHandoffMaxPerDay", DEFAULT_CONFIG["autoHandoffMaxPerDay"]) or 0)),
+    )
+    max_depth = max(
+        0,
+        int(
+            float(
+                cfg.get("autoHandoffMaxChainDepth", DEFAULT_CONFIG["autoHandoffMaxChainDepth"])
+                or 0
+            )
+        ),
+    )
+
+    meta = {
+        "eventsLastHour": count_hour,
+        "eventsLastDay": count_day,
+        "lastHandoffAt": last_ts if last_ts > 0 else None,
+        "currentDepth": current_depth,
+        "nextDepth": current_depth + 1,
+        "projectKey": project_key,
+    }
+
+    if min_interval > 0 and last_ts > 0 and (now_ts - last_ts) < float(min_interval):
+        return False, "min_interval", meta
+    if max_hour > 0 and count_hour >= max_hour:
+        return False, "hourly_limit", meta
+    if max_day > 0 and count_day >= max_day:
+        return False, "daily_limit", meta
+    if max_depth > 0 and current_depth >= max_depth:
+        return False, "chain_depth_limit", meta
+    return True, "", meta
+
+
+def read_auto_handoff_budget_status(
+    app_data_dir: Path,
+    now: Optional[float] = None,
+) -> Dict[str, Any]:
+    now_ts = float(now if now is not None else time.time())
+    bpath = handoff_budget_file_path(app_data_dir)
+    data = _load_pruned_handoff_budget(bpath, now_ts)
+    events = data["events"]
+    chains = data["chains"]
+    last_ts = max((float(e.get("ts", 0.0)) for e in events), default=0.0)
+    count_hour = sum(
+        1 for e in events if (now_ts - float(e.get("ts", 0.0))) < _HANDOFF_BUDGET_WINDOW_HOUR
+    )
+    return {
+        "budgetPath": str(bpath),
+        "eventsLastHour": count_hour,
+        "eventsLastDay": len(events),
+        "lastHandoffAt": last_ts if last_ts > 0 else None,
+        "activeChains": {pk: int(entry.get("depth", 0)) for pk, entry in chains.items()},
+    }
+
+
 _HISTORY_FILENAME = ".auto_compact_history.json"
 _HISTORY_MAX_ENTRIES = 20
 
@@ -1664,7 +2093,7 @@ def summarize_history(events: List[Dict[str, Any]]) -> Dict[str, int]:
             summary["queued"] += 1
         elif action in ("switch_blocked", "switch_advised", "idle_blocked", "idle_advised"):
             summary["coldReadsGuarded"] += 1
-        elif action == "handoff_limit":
+        elif action in ("handoff_limit", "auto_handoff"):
             summary["handoffs"] += 1
     return summary
 
@@ -2293,6 +2722,14 @@ def read_conversation_metrics(
 
         last_gen_idx, latest = parsed_series[0]
 
+        gen_count = len(parsed_series)
+        try:
+            grow = conn.execute("SELECT COUNT(*) FROM gen_metadata").fetchone()
+            if grow is not None and grow[0] is not None:
+                gen_count = int(grow[0])
+        except Exception:
+            gen_count = len(parsed_series)
+
         compactions = 0
         try:
             row = conn.execute(
@@ -2392,6 +2829,7 @@ def read_conversation_metrics(
 
         latest["compactionCount"] = compactions
         latest["lastGenIdx"] = last_gen_idx
+        latest["genCount"] = gen_count
         latest["callsSinceCompact"] = calls_since_compact
         latest["lastLlmCallTs"] = last_llm_call_ts
         return latest
@@ -2430,6 +2868,10 @@ _SKIP_REASONS_ZH = {
     "gate_error": "触发安全校验遇到内部异常",
     "unsupported_os": "当前操作系统暂不支持桌面自动触发",
     "dry_run": "Dry-Run 演练模式（全部 5 道安全闸门均通过，未实际按键）",
+    "min_interval": "自动交接间隔未达到最小间隔限制",
+    "hourly_limit": "自动交接已达到每小时上限",
+    "daily_limit": "自动交接已达到每日上限",
+    "chain_depth_limit": "自动交接链已达到最大深度上限",
 }
 
 _SKIP_REASONS_EN = {
@@ -2444,6 +2886,10 @@ _SKIP_REASONS_EN = {
     "gate_error": "Internal gate error while evaluating the trigger",
     "unsupported_os": "Automatic desktop trigger not supported on this OS",
     "dry_run": "Dry-run mode (all 5 safety gates passed; no keystrokes sent)",
+    "min_interval": "Auto-handoff minimum interval has not elapsed",
+    "hourly_limit": "Auto-handoff hourly limit reached",
+    "daily_limit": "Auto-handoff daily limit reached",
+    "chain_depth_limit": "Auto-handoff maximum chain depth reached",
 }
 
 
@@ -2459,6 +2905,10 @@ _SKIP_REASONS_SHORT_ZH = {
     "gate_error": "校验异常",
     "unsupported_os": "不支持当前系统",
     "dry_run": "演练模式",
+    "min_interval": "交接间隔不足",
+    "hourly_limit": "交接小时上限",
+    "daily_limit": "交接每日上限",
+    "chain_depth_limit": "交接链深度上限",
 }
 
 _SKIP_REASONS_SHORT_EN = {
@@ -2473,6 +2923,10 @@ _SKIP_REASONS_SHORT_EN = {
     "gate_error": "gate error",
     "unsupported_os": "unsupported OS",
     "dry_run": "dry-run",
+    "min_interval": "min interval",
+    "hourly_limit": "hourly limit",
+    "daily_limit": "daily limit",
+    "chain_depth_limit": "chain depth limit",
 }
 
 
@@ -3006,6 +3460,50 @@ def _build_toast_message(notice_type: str, info: Dict[str, Any], lang: str) -> T
             f"{pct_i}% ({used_k}/{cap_k}) · idle {minutes}m · non-blocking · {hint}",
         )
 
+    if notice_type == "auto_handoff":
+        ho_mode = str(info.get("mode", "auto"))
+        trigger_kind = str(info.get("triggerKind", "compaction_limit"))
+        is_headless = trigger_kind == "headless_fallback"
+        if lang == "zh":
+            if is_headless:
+                if ho_mode == "auto":
+                    return (
+                        "Auto-Compact · 后台无界面兜底自动交接",
+                        f"{pct_i}% ({used_k}/{cap_k}) · 后台滞留未压 · 正在生成交接文档（如有未完成任务将自动开新会话）",
+                    )
+                return (
+                    "Auto-Compact · 后台无界面兜底交接草案",
+                    f"{pct_i}% ({used_k}/{cap_k}) · 后台滞留未压 · 正在生成交接文档并等待确认",
+                )
+            if ho_mode == "auto":
+                return (
+                    "Auto-Compact · 已触发自动交接开新会话",
+                    f"{pct_i}% ({used_k}/{cap_k}) · 已压 {compactions} 次 · 正在生成交接文档（如有未完成任务将自动开新会话）",
+                )
+            return (
+                "Auto-Compact · 已触发交接文档生成",
+                f"{pct_i}% ({used_k}/{cap_k}) · 已压 {compactions} 次 · 正在生成交接文档并等待确认",
+            )
+        if is_headless:
+            if ho_mode == "auto":
+                return (
+                    "Auto-Compact · Headless Background Auto-Handoff",
+                    f"{pct_i}% ({used_k}/{cap_k}) · Stalled in background · Writing handoff (opening fresh session only if unfinished work remains)",
+                )
+            return (
+                "Auto-Compact · Headless Background Handoff Draft",
+                f"{pct_i}% ({used_k}/{cap_k}) · Stalled in background · Writing handoff and waiting for confirmation",
+            )
+        if ho_mode == "auto":
+            return (
+                "Auto-Compact · Auto-Handoff Triggered",
+                f"{pct_i}% ({used_k}/{cap_k}) · {compactions} compactions · Writing handoff (opening fresh session only if unfinished work remains)",
+            )
+        return (
+            "Auto-Compact · Handoff Draft Triggered",
+            f"{pct_i}% ({used_k}/{cap_k}) · {compactions} compactions · Writing handoff and waiting for confirmation",
+        )
+
     if notice_type == "handoff_limit":
         if lang == "zh":
             return (
@@ -3218,6 +3716,84 @@ def _maybe_respawn_queue_watcher(
         return False
 
 
+def _build_auto_handoff_reason(mode: str, info: Dict[str, Any], lang: str) -> str:
+    """Build the one-shot Stop continuation instruction for opt-in autoHandoff."""
+    used_k = f"{info.get('totalInput', 0) / 1000.0:.1f}k"
+    cap_k = f"{info.get('ctxCap', DEFAULT_CTX_CAP) // 1000}k"
+    pct_i = int(round(float(info.get("pct", 0.0))))
+    compactions = int(info.get("compactionCount", 0))
+    threshold = int(info.get("effectiveMinCompactions", compactions))
+    model_slug = str(info.get("modelSlug", "pro") or "pro")
+    trigger_kind = str(info.get("triggerKind", "compaction_limit"))
+    next_depth = max(1, int(info.get("nextDepth", 1)))
+    depth_tag = f"handoff-depth-{next_depth}"
+    depth_marker = f"[handoff-depth:{next_depth}]"
+    stall_min = int(round(float(info.get("stallSeconds", 0.0)) / 60.0))
+
+    if trigger_kind == "headless_fallback":
+        if lang == "zh":
+            header = (
+                f"[Auto-Compact 后台无界面兜底交接触发] 本会话在后台/非聚焦标签页中持续超过 {max(1, stall_min)} 分钟无法执行桌面 `/compact`，"
+                f"当前上下文已达 {used_k} / {cap_k}（{pct_i}%，已压 {compactions} 次）。"
+            )
+        else:
+            header = (
+                f"[Auto-Compact Headless Background Handoff Triggered] This conversation stalled in a background/unfocused tab for "
+                f"{max(1, stall_min)}+ min unable to desktop-compact and has reached {used_k} / {cap_k} ({pct_i}%, {compactions} compactions). "
+            )
+    else:
+        if lang == "zh":
+            header = (
+                f"[Auto-Compact 自动交接触发] 本会话已完成 {compactions} 次压缩（达到自动交接阈值 {threshold} 次），"
+                f"当前上下文 {used_k} / {cap_k}（{pct_i}%）。"
+            )
+        else:
+            header = (
+                f"[Auto-Compact Auto-Handoff Triggered] This conversation has {compactions} compactions "
+                f"(reached auto-handoff threshold {threshold}) and current context is {used_k} / {cap_k} ({pct_i}%). "
+            )
+
+    if mode == "auto":
+        if lang == "zh":
+            return (
+                f"{header}用户已开启 `autoHandoffMode=auto`，请按以下 3 步一次性完成交接并结束当前会话：\n"
+                f"1. 如已安装 `handoff` 技能，遵循其规范；在 `~/.agents/handoffs/<project-key>/` 下写入一份精炼且脱敏的交接文档（包含目标与完成标准、权威来源、已定决策、已排除路径、已验证进度与未验证项、下一步可验证动作及开场提示词；严禁写入密钥或 PII）。\n"
+                f"2. **仅当仍有已获批且未完成的任务需要继续推进时**，才调用 Antigravity 本地接口 `POST http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation`"
+                f"（请求头：`Content-Type: application/json`、`Connect-Protocol-Version: 1`、`x-antigravity-csrf-token: $ANTIGRAVITY_CSRF_TOKEN`），"
+                f"传入 `projectId`（如 `$ANTIGRAVITY_PROJECT_ID` 已设置）、简洁 `title`、`model: \"{model_slug}\"`、`tags: [\"handoff\", \"{depth_tag}\"]` 以及 `prompt: [{{\"text\": \"{depth_marker} <交接开场提示词>\"}}]`"
+                f"（提示新对话先核对最新代码与 git 状态，再继续推进未完成任务）。"
+                f"**如果当前任务/里程碑已经完成，或正在等待用户审批/决策，请跳过此步，绝对不要调用 `CreateConversation` 新开会话。**"
+                f"若本地 ConversationService 不可用，同样跳过自动建会话并如实说明。\n"
+                f"3. 在当前会话中简明回复：交接文档路径、新会话的 `title` 与 `id`（若已创建；若因里程碑已完成/等待用户决策而未创建请明确说明），并在正文代码块中完整打印可直接复制的开场提示词作为兜底，随后停止，不再开展额外任务。"
+            )
+        return (
+            f"{header}The user enabled `autoHandoffMode=auto`. Complete this one-shot handoff in 3 steps, then stop:\n"
+            f"1. Follow the `handoff` skill (if installed) and write a concise, sanitized continuation handoff file under `~/.agents/handoffs/<project-key>/` "
+            f"(Goal & Done-When, Authoritative Sources, Settled Decisions, Rejected Paths, Verified Progress & Unverified Items, Next Action, and a copyable opener prompt; zero secrets or PII).\n"
+            f"2. **ONLY if genuinely approved, unfinished work remains to execute**, open a fresh conversation via Antigravity's local `POST http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation` "
+            f"(headers: `Content-Type: application/json`, `Connect-Protocol-Version: 1`, `x-antigravity-csrf-token: $ANTIGRAVITY_CSRF_TOKEN`) "
+            f"with `projectId` (`$ANTIGRAVITY_PROJECT_ID` when set), concise `title`, `model: \"{model_slug}\"`, `tags: [\"handoff\", \"{depth_tag}\"]`, and `prompt: [{{\"text\": \"{depth_marker} <copyable opener prompt>\"}}]` "
+            f"(instructing the fresh session to rehydrate, verify live repo/git state, and continue the approved unfinished work). "
+            f"**If the current task/milestone is already complete, or blocked waiting for user approval or decisions, write the handoff file and print the copyable opener ONLY — do NOT call `CreateConversation`.** "
+            f"If local ConversationService is unavailable, skip automatic creation cleanly and note why.\n"
+            f"3. Reply concisely in this conversation with the handoff file path, the new conversation `title` and `id` (if created, or explain why creation was skipped), and the full copyable opener prompt inside a fenced code block as a fallback, then stop cleanly."
+        )
+
+    if lang == "zh":
+        return (
+            f"{header}用户已开启 `autoHandoffMode=ask`，请一次性完成以下 2 步后停止：\n"
+            f"1. 遵循 `handoff` 技能规范，在 `~/.agents/handoffs/<project-key>/` 下写入一份精炼且脱敏的交接文档（包含目标、已定决策、已排除路径、已验证进度与未验证项、下一步动作及开场提示词；严禁包含密钥或 PII）。\n"
+            f"2. 在当前会话中回复交接文档路径，并在正文代码块中完整打印可直接复制的开场提示词；随后询问用户是否需要通过 `ConversationService/CreateConversation`（推荐模型 `{model_slug}`）自动开启新会话（在用户明确确认前**不要**自动创建新会话）。"
+        )
+    return (
+        f"{header}The user enabled `autoHandoffMode=ask`. Complete these 2 steps, then stop:\n"
+        f"1. Follow the `handoff` skill (if installed) and write a concise, sanitized handoff file under `~/.agents/handoffs/<project-key>/` "
+        f"(Goal & Done-When, Settled Decisions, Rejected Paths, Verified Progress & Unverified Items, Next Action, and a copyable opener prompt; zero secrets or PII).\n"
+        f"2. Reply with the handoff file path, print the full copyable opener prompt inside a fenced code block, and ask the user whether to open a fresh conversation via `ConversationService/CreateConversation` (suggested `model: \"{model_slug}\"`). "
+        f"Do NOT create the new conversation until the user confirms."
+    )
+
+
 # ---------------------------------------------------------------------------
 # Hook evaluators (Stop + PreInvocation)
 # ---------------------------------------------------------------------------
@@ -3228,6 +3804,8 @@ def evaluate_stop_hook(
     app_data_dir: Optional[Path] = None,
     now: Optional[float] = None,
     launcher=None,
+    desktop_probe: Optional[Callable[[], Dict[str, Any]]] = None,
+    toast_sender: Optional[Callable[[str, str], bool]] = None,
 ) -> Dict[str, Any]:
     allow = {"decision": "allow"}
     if not isinstance(payload, dict):
@@ -3301,7 +3879,10 @@ def evaluate_stop_hook(
             nonlocal state_dirty
             if state_dirty:
                 all_state[conversation_id] = conv_state
-                save_state(st_path, all_state)
+                try:
+                    save_state(st_path, all_state)
+                except Exception:
+                    pass
                 state_dirty = False
 
         last_comp = int(conv_state.get("compactionCount", -1))
@@ -3315,16 +3896,355 @@ def evaluate_stop_hook(
                 _set("lastOutcome", "")
                 _set("lastOutcomeAt", 0)
                 _set("queuedAt", 0)
+                _set("bgStallSince", 0.0)
             if last_comp >= 0 and compactions != last_comp:
                 _set("compactionCount", compactions)
             remove_from_queue(queue_file_path(app_dir), conversation_id)
 
         max_auto = int(eff_cfg.get("maxAutoCompactions", 4))
+        auto_ho_mode = str(eff_cfg.get("autoHandoffMode", "off")).strip().lower()
+        if auto_ho_mode not in _VALID_AUTO_HANDOFF_MODES:
+            auto_ho_mode = "off"
+
+        compaction_ho_eligible = (
+            auto_ho_mode in ("ask", "auto")
+            and max_auto > 0
+            and compactions >= max_auto
+            and total_input >= trigger_tok
+            and not conv_state.get("autoHandoffTriggered", False)
+        )
+
+        headless_stall_sec = _coerce_int_value(
+            eff_cfg.get(
+                "headlessHandoffStallSeconds",
+                DEFAULT_CONFIG["headlessHandoffStallSeconds"],
+            ),
+            int(DEFAULT_CONFIG["headlessHandoffStallSeconds"]),
+            min_value=0,
+            max_value=MAX_HEADLESS_STALL_SECONDS,
+        )
+        headless_min_gen = _coerce_int_value(
+            eff_cfg.get(
+                "headlessHandoffMinGenCount",
+                DEFAULT_CONFIG["headlessHandoffMinGenCount"],
+            ),
+            int(DEFAULT_CONFIG["headlessHandoffMinGenCount"]),
+            min_value=MIN_HEADLESS_MIN_GEN_COUNT,
+            max_value=MAX_HEADLESS_MIN_GEN_COUNT,
+        )
+        headless_tok = parse_threshold(
+            eff_cfg.get(
+                "headlessHandoffThreshold",
+                DEFAULT_CONFIG["headlessHandoffThreshold"],
+            ),
+            ctx_cap,
+        )
+        gen_count = _coerce_int_value(metrics.get("genCount", 0), 0, min_value=0)
+        headless_base_eligible = (
+            not compaction_ho_eligible
+            and bool(eff_cfg.get("headlessHandoffFallback", False))
+            and auto_ho_mode in ("ask", "auto")
+            and max_auto > 0
+            and compactions < max_auto
+            and not conv_state.get("autoHandoffTriggered", False)
+            and not conv_state.get("triggeredInCycle", False)
+            and headless_tok is not None
+            and total_input >= headless_tok
+            and gen_count >= headless_min_gen
+        )
+
+        trigger_kind = ""
+        stall_elapsed = 0.0
+        if compaction_ho_eligible or headless_base_eligible:
+            summary_ho = read_summary_info(app_dir, conversation_id)
+            if base_cfg.get("skipSubagents", True) and summary_ho.get("nestingDepth", 0) > 0:
+                _flush()
+                return allow
+            if compaction_ho_eligible:
+                trigger_kind = "compaction_limit"
+            else:
+                probe_fn = desktop_probe if desktop_probe is not None else probe_live_desktop
+                try:
+                    desktop_raw = probe_fn()
+                except Exception:
+                    desktop_raw = {"supported": False}
+                desktop = (
+                    desktop_raw if isinstance(desktop_raw, dict) else {"supported": False}
+                )
+                desktop_supported = bool(desktop.get("supported", False))
+                fg_ok = bool(desktop.get("isAntigravityForeground", False))
+                conv_title = str(summary_ho.get("title", "") or "")
+                title_ok = titles_match(
+                    str(desktop.get("windowTitle", "") or ""), conv_title
+                )
+                bg_stall_since = _coerce_float_value(
+                    conv_state.get("bgStallSince"), 0.0, min_value=0.0
+                )
+                bg_stall_elapsed = (
+                    max(0.0, now_ts - bg_stall_since) if bg_stall_since > 0 else 0.0
+                )
+                idle_sec = _coerce_float_value(
+                    desktop.get("idleSeconds"), 0.0, min_value=0.0
+                )
+                last_outcome_state = str(conv_state.get("lastOutcome", "") or "")
+                headless_should_fire = False
+
+                if desktop_supported and fg_ok and title_ok:
+                    if bg_stall_since != 0.0 or "bgStallSince" in conv_state:
+                        _set("bgStallSince", 0.0)
+                elif desktop_supported and fg_ok and not title_ok:
+                    headless_should_fire = True
+                elif desktop_supported and not fg_ok:
+                    if (
+                        headless_stall_sec == 0
+                        or idle_sec >= float(headless_stall_sec)
+                        or (bg_stall_since > 0 and bg_stall_elapsed >= float(headless_stall_sec))
+                    ):
+                        headless_should_fire = True
+                        stall_elapsed = max(bg_stall_elapsed, idle_sec)
+                    else:
+                        if bg_stall_since <= 0:
+                            _set("bgStallSince", now_ts)
+                            bg_stall_since = now_ts
+                        stall_elapsed = (
+                            max(0.0, now_ts - bg_stall_since) if bg_stall_since > 0 else 0.0
+                        )
+                else:
+                    if bg_stall_since > 0 and bg_stall_elapsed >= float(headless_stall_sec):
+                        headless_should_fire = True
+                        stall_elapsed = bg_stall_elapsed
+                    elif headless_stall_sec == 0 and last_outcome_state in (
+                        "not_foreground",
+                        "different_tab",
+                    ):
+                        headless_should_fire = True
+                        stall_elapsed = 0.0
+
+                if headless_should_fire:
+                    trigger_kind = "headless_fallback"
+
+        if trigger_kind:
+            if bool(eff_cfg.get("dryRun", False)):
+                _set("compactionCount", compactions)
+                _set("lastOutcome", "auto_handoff_dry_run")
+                _set("lastOutcomeAt", now_ts)
+                _set("lastPct", round(pct, 1))
+                _flush()
+                return allow
+
+            project_key = _resolve_project_key(payload)
+            parsed_depth = _extract_handoff_depth_from_payload(payload)
+            state_depth = _coerce_int_value(
+                conv_state.get("handoffChainDepth", 0), 0, min_value=0, max_value=99
+            )
+            parsed_depth = max(parsed_depth, state_depth)
+            budget_path = handoff_budget_file_path(app_dir)
+            lang_hint = detect_language(str(eff_cfg.get("language", "auto")), last_input)
+            budget_allowed = False
+            ho_info: Dict[str, Any] = {}
+
+            with _locked_file(budget_path):
+                budget_data = _load_pruned_handoff_budget(budget_path, now_ts)
+                budget_ok, block_reason, budget_meta = _evaluate_handoff_budget(
+                    budget_data,
+                    eff_cfg,
+                    project_key,
+                    now_ts,
+                    parsed_depth=parsed_depth,
+                )
+                if not budget_ok:
+                    _set("compactionCount", compactions)
+                    _set("lastOutcome", "auto_handoff_budget_blocked")
+                    _set("lastOutcomeAt", now_ts)
+                    _set("autoHandoffBudgetBlockReason", block_reason)
+                    _set("lastPct", round(pct, 1))
+                    if trigger_kind == "compaction_limit":
+                        _set("handoffLimitReached", True)
+                        _set(
+                            "pendingSkipNotice",
+                            {
+                                "skipReason": block_reason,
+                                "totalInput": total_input,
+                                "ctxCap": ctx_cap,
+                                "pct": round(pct, 1),
+                                "compactionCount": compactions,
+                                "recordedAt": now_ts,
+                            },
+                        )
+                        _flush()
+                        if bool(eff_cfg.get("desktopToast", False)):
+                            block_info = {
+                                "totalInput": total_input,
+                                "ctxCap": ctx_cap,
+                                "pct": round(pct, 1),
+                                "compactionCount": compactions,
+                                "mode": auto_ho_mode,
+                                "triggerKind": trigger_kind,
+                            }
+                            _send_critical_toast(
+                                app_dir,
+                                conversation_id,
+                                "handoff_limit",
+                                block_info,
+                                lang_hint,
+                                toast_fn=toast_sender,
+                                dry_run=False,
+                                now=now_ts,
+                            )
+                        return allow
+                else:
+                    budget_allowed = True
+                    model_slug = resolve_conversation_model_slug(
+                        metrics.get("modelName") or payload.get("modelName"),
+                        "auto",
+                    )
+                    next_depth = max(1, int(budget_meta.get("nextDepth", 1)))
+                    ho_info = {
+                        "totalInput": total_input,
+                        "ctxCap": ctx_cap,
+                        "pct": round(pct, 1),
+                        "compactionCount": compactions,
+                        "effectiveMinCompactions": max_auto,
+                        "mode": auto_ho_mode,
+                        "modelSlug": model_slug,
+                        "triggerKind": trigger_kind,
+                        "nextDepth": next_depth,
+                        "stallSeconds": round(stall_elapsed, 1),
+                    }
+                    prev_conv_snapshot = dict(conv_state)
+                    conv_state["autoHandoffTriggered"] = True
+                    conv_state["autoHandoffTriggeredAt"] = now_ts
+                    conv_state["autoHandoffModeUsed"] = auto_ho_mode
+                    conv_state["autoHandoffModelUsed"] = model_slug
+                    conv_state["autoHandoffCompactions"] = compactions
+                    conv_state["autoHandoffTriggerKind"] = trigger_kind
+                    conv_state["autoHandoffChainDepth"] = next_depth
+                    conv_state["autoHandoffBudgetBlockReason"] = ""
+                    conv_state["handoffChainDepth"] = max(
+                        _coerce_int_value(
+                            conv_state.get("handoffChainDepth", 0),
+                            0,
+                            min_value=0,
+                            max_value=99,
+                        ),
+                        next_depth,
+                    )
+                    conv_state["bgStallSince"] = 0.0
+                    conv_state["handoffLimitReached"] = True
+                    conv_state["handoffNotified"] = True
+                    conv_state["compactionCount"] = compactions
+                    conv_state["lastOutcome"] = "auto_handoff"
+                    conv_state["lastOutcomeAt"] = now_ts
+                    conv_state["lastPct"] = round(pct, 1)
+                    all_state[conversation_id] = conv_state
+
+                    created_claim = False
+                    claim_path: Optional[Path] = None
+                    if base_cfg.get("deduplicateWithCompactGuard", True):
+                        claim_dir = _shared_claim_dir(st_path, app_dir, conversation_id)
+                        claim_path = _handoff_claim_path(
+                            st_path, conversation_id, compactions, claim_dir=claim_dir
+                        )
+                        created_claim = _try_claim_handoff(
+                            st_path,
+                            conversation_id,
+                            compactions,
+                            "auto-compact",
+                            {
+                                "action": "auto_handoff",
+                                "mode": auto_ho_mode,
+                                "triggerKind": trigger_kind,
+                                "depth": next_depth,
+                            },
+                            now_ts,
+                            claim_dir=claim_dir,
+                        )
+                    try:
+                        save_state(st_path, all_state, raise_on_error=True)
+                    except Exception:
+                        if created_claim and claim_path is not None:
+                            try:
+                                claim_path.unlink(missing_ok=True)
+                            except OSError:
+                                pass
+                        return allow
+
+                    budget_data["events"].append(
+                        {
+                            "ts": now_ts,
+                            "cidPrefix": conversation_id[:12],
+                            "projectKey": project_key,
+                            "mode": auto_ho_mode,
+                            "triggerKind": trigger_kind,
+                            "depth": next_depth,
+                        }
+                    )
+                    budget_data["chains"][project_key] = {
+                        "depth": next_depth,
+                        "lastTs": now_ts,
+                        "lastCidPrefix": conversation_id[:12],
+                    }
+                    try:
+                        _atomic_write_json(budget_path, budget_data, raise_on_error=True)
+                    except Exception:
+                        if created_claim and claim_path is not None:
+                            try:
+                                claim_path.unlink(missing_ok=True)
+                            except OSError:
+                                pass
+                        all_state[conversation_id] = prev_conv_snapshot
+                        try:
+                            save_state(st_path, all_state)
+                        except Exception:
+                            pass
+                        return allow
+                    state_dirty = False
+
+            if budget_allowed:
+                remove_from_queue(queue_file_path(app_dir), conversation_id)
+                raw_hit_ho = metrics.get("cacheHitPct")
+                _record_history_event(
+                    app_dir,
+                    {
+                        "ts": now_ts,
+                        "cidPrefix": conversation_id[:12],
+                        "action": "auto_handoff",
+                        "tier": (
+                            f"{auto_ho_mode}:headless"
+                            if trigger_kind == "headless_fallback"
+                            else auto_ho_mode
+                        ),
+                        "pct": round(pct, 1),
+                        "totalInput": total_input,
+                        "ctxCap": ctx_cap,
+                        "cacheHitPct": (
+                            round(float(raw_hit_ho), 1) if raw_hit_ho is not None else None
+                        ),
+                    },
+                )
+                if bool(eff_cfg.get("desktopToast", False)) and not bool(
+                    eff_cfg.get("dryRun", False)
+                ):
+                    _send_critical_toast(
+                        app_dir,
+                        conversation_id,
+                        "auto_handoff",
+                        ho_info,
+                        lang_hint,
+                        toast_fn=toast_sender,
+                        dry_run=False,
+                        now=now_ts,
+                    )
+                return {
+                    "decision": "continue",
+                    "reason": _build_auto_handoff_reason(auto_ho_mode, ho_info, lang_hint),
+                }
+
         reached_limit = max_auto > 0 and compactions >= max_auto
         if reached_limit:
             _set("handoffLimitReached", True)
             _set("compactionCount", compactions)
-        elif conv_state.get("handoffLimitReached"):
+        elif conv_state.get("handoffLimitReached") and not conv_state.get("autoHandoffTriggered"):
             _set("handoffLimitReached", False)
             if conv_state.get("handoffNotified"):
                 _set("handoffNotified", False)
@@ -3416,6 +4336,8 @@ def evaluate_stop_hook(
                 if metrics.get("cacheHitPct") is not None
                 else None
             ),
+            "afkAutoFocus": bool(eff_cfg.get("afkAutoFocus", False)),
+            "afkIdleSeconds": int(eff_cfg.get("afkIdleSeconds", 45)),
             "cfg": {
                 "settleDelaySeconds": eff_cfg["settleDelaySeconds"],
                 "waitForFocusSeconds": wait_sec,
@@ -3427,6 +4349,8 @@ def evaluate_stop_hook(
                 "strictDraftCheck": eff_cfg["strictDraftCheck"],
                 "commandText": eff_cfg["commandText"],
                 "desktopToast": bool(eff_cfg.get("desktopToast", False)),
+                "afkAutoFocus": bool(eff_cfg.get("afkAutoFocus", False)),
+                "afkIdleSeconds": int(eff_cfg.get("afkIdleSeconds", 45)),
                 "language": lang_hint,
                 "dryRun": eff_cfg["dryRun"],
             },
@@ -3614,6 +4538,25 @@ def evaluate_pre_hook(
         has_existing_state = True
 
     last_input = str(payload.get("lastUserInput") or "")
+    early_dirty = False
+    parsed_handoff_depth = _extract_handoff_depth_from_payload(payload)
+    if parsed_handoff_depth > 0:
+        prev_handoff_depth = _coerce_int_value(
+            conv_state.get("handoffChainDepth", 0), 0, min_value=0, max_value=99
+        )
+        if parsed_handoff_depth > prev_handoff_depth:
+            conv_state["handoffChainDepth"] = parsed_handoff_depth
+            early_dirty = True
+    if conv_state.get("bgStallSince"):
+        conv_state["bgStallSince"] = 0.0
+        early_dirty = True
+    if early_dirty:
+        try:
+            _commit_state(conv_state)
+        except Exception:
+            pass
+        all_state[conversation_id] = conv_state
+
     if _COMPACT_CMD_RE.match(last_input):
         # User is manually compacting right now; discard any obsolete pre-compact skip notice
         # and mark any pending account switch as handled so the next turn will not re-alert.
@@ -3728,20 +4671,7 @@ def evaluate_pre_hook(
     if notice_style not in _VALID_NOTICE_STYLES:
         notice_style = "card"
     desktop_toast = bool(cfg.get("desktopToast", False))
-    toast_fn = toast_sender if toast_sender is not None else send_desktop_toast
     dry_run_cfg = bool(cfg.get("dryRun", False))
-
-    def _emit_toast(t_title: str, t_body: str, *, handoff: bool = False) -> bool:
-        return send_toast_with_dedup(
-            app_dir,
-            t_title,
-            t_body,
-            conversation_id=conversation_id,
-            handoff=handoff,
-            dry_run=dry_run_cfg,
-            now=now_ts,
-            toast_sender=toast_fn,
-        )
 
     dedup_cg = bool(cfg.get("deduplicateWithCompactGuard", True))
     cg_conv = (
@@ -3803,6 +4733,7 @@ def evaluate_pre_hook(
             conv_state["lastOutcome"] = ""
             conv_state["lastOutcomeAt"] = 0
             conv_state["queuedAt"] = 0
+            conv_state["bgStallSince"] = 0.0
             try:
                 _commit_state(conv_state)
             except Exception:
@@ -3867,7 +4798,7 @@ def evaluate_pre_hook(
                 tier = "handoff" if is_very_high else ("high" if is_high else "low")
                 should_block = sw_mode == "guard" and is_high
 
-                will_emit = should_block or notice_style != "off" or desktop_toast
+                will_emit = should_block or notice_style != "off"
                 if not will_emit:
                     conv_state["compactionCount"] = compactions
                     conv_state["accountSwitchHandledTs"] = sw["timestamp"]
@@ -3982,11 +4913,6 @@ def evaluate_pre_hook(
                         },
                     )
 
-                if desktop_toast:
-                    t_kind = "account_switch_blocked" if should_block else "account_switch_advise"
-                    t_title, t_body = _build_toast_message(t_kind, info, lang)
-                    _emit_toast(t_title, t_body)
-
                 if should_block:
                     if notice_style == "off":
                         return {
@@ -4078,7 +5004,7 @@ def evaluate_pre_hook(
                 should_block = idle_mode == "guard"
                 idle_minutes_elapsed = round(elapsed_sec / 60.0, 1)
 
-                will_emit = should_block or notice_style != "off" or desktop_toast
+                will_emit = should_block or notice_style != "off"
                 if not will_emit:
                     conv_state["compactionCount"] = compactions
                     conv_state["idleColdReadHandledLastCallTs"] = last_call_ts
@@ -4179,11 +5105,6 @@ def evaluate_pre_hook(
                         },
                     )
 
-                if desktop_toast:
-                    t_kind = "idle_blocked" if should_block else "idle_advised"
-                    t_title, t_body = _build_toast_message(t_kind, info, lang)
-                    _emit_toast(t_title, t_body)
-
                 if should_block:
                     if notice_style == "off":
                         return {
@@ -4275,6 +5196,7 @@ def evaluate_pre_hook(
                 return {}
         conv_state["handoffNotified"] = True
         conv_state["lastNotifiedAt"] = int(now_ts)
+        conv_state["pendingSkipNotice"] = None
         all_state[conversation_id] = conv_state
         try:
             _commit_state(conv_state, raise_on_error=True)
@@ -4300,9 +5222,17 @@ def evaluate_pre_hook(
                     "cacheHitPct": round(float(raw_hit_ho), 1) if raw_hit_ho is not None else None,
                 },
             )
-        if desktop_toast:
-            t_title, t_body = _build_toast_message("handoff_limit", info, lang)
-            _emit_toast(t_title, t_body, handoff=True)
+        if desktop_toast and not dry_run_cfg:
+            _send_critical_toast(
+                app_dir,
+                conversation_id,
+                "handoff_limit",
+                info,
+                lang,
+                toast_fn=toast_sender,
+                dry_run=dry_run_cfg,
+                now=now_ts,
+            )
         if notice_style == "off":
             return {}
         return {
@@ -4387,9 +5317,6 @@ def evaluate_pre_hook(
             _commit_state(conv_state)
         except Exception:
             pass
-        if desktop_toast:
-            t_title, t_body = _build_toast_message("skip", display_info, lang)
-            _emit_toast(t_title, t_body)
         if notice_style == "off":
             return {}
         return {
@@ -4712,6 +5639,8 @@ def _collect_recent_conversations(
                 "triggeredInCycle": bool(conv.get("triggeredInCycle", False)),
                 "handoffLimitReached": bool(conv.get("handoffLimitReached", False))
                 or (max_auto_compactions > 0 and live_comp >= max_auto_compactions),
+                "autoHandoffTriggered": bool(conv.get("autoHandoffTriggered", False)),
+                "autoHandoffModeUsed": str(conv.get("autoHandoffModeUsed", "")),
                 "accountSwitchLastAction": str(conv.get("accountSwitchLastAction", "")),
                 "accountSwitchLastTier": str(conv.get("accountSwitchLastTier", "")),
                 "idleColdReadLastAction": str(conv.get("idleColdReadLastAction", "")),
@@ -4894,6 +5823,59 @@ def compute_health_warnings(
                 }
             )
 
+    ho_mode = str(cfg.get("autoHandoffMode", "off")).strip().lower()
+    if ho_mode in ("ask", "auto"):
+        max_auto_w = _coerce_int_value(cfg.get("maxAutoCompactions", 4), 4)
+        if max_auto_w <= 0:
+            warnings.append(
+                {
+                    "code": "auto_handoff_no_threshold",
+                    "severity": "warn",
+                    "en": "autoHandoffMode is enabled, but maxAutoCompactions is 0; auto-handoff will never fire.",
+                    "zh": "已启用 autoHandoffMode，但 maxAutoCompactions 为 0，自动交接永远不会触发。",
+                }
+            )
+        if trigger_tok is None:
+            warnings.append(
+                {
+                    "code": "auto_handoff_trigger_off",
+                    "severity": "warn",
+                    "en": "autoHandoffMode is enabled while trigger is off; auto-handoff waits for context to reach trigger and will not fire.",
+                    "zh": "已启用 autoHandoffMode，但 trigger 已关闭；自动交接需等待上下文达到 trigger，当前不会触发。",
+                }
+            )
+
+    headless_enabled = _coerce_bool(cfg.get("headlessHandoffFallback", False), False)
+    if headless_enabled:
+        if ho_mode == "off":
+            warnings.append(
+                {
+                    "code": "headless_fallback_with_handoff_off",
+                    "severity": "warn",
+                    "en": "headlessHandoffFallback is enabled while autoHandoffMode is off; background headless fallback will never fire.",
+                    "zh": "已启用 headlessHandoffFallback，但 autoHandoffMode 为 off，后台无界面兜底交接不会生效。",
+                }
+            )
+        headless_tok = parse_threshold(cfg.get("headlessHandoffThreshold", "70%"), cap)
+        if headless_tok is None:
+            warnings.append(
+                {
+                    "code": "headless_threshold_off",
+                    "severity": "warn",
+                    "en": "headlessHandoffFallback is enabled but headlessHandoffThreshold resolves to off.",
+                    "zh": "已启用 headlessHandoffFallback，但 headlessHandoffThreshold 解析为 off，兜底交接无法触发。",
+                }
+            )
+        elif trigger_tok is not None and headless_tok <= trigger_tok:
+            warnings.append(
+                {
+                    "code": "headless_below_trigger",
+                    "severity": "warn",
+                    "en": "headlessHandoffThreshold is less than or equal to trigger; raise it above trigger (e.g. 70%) so normal desktop compaction tries first.",
+                    "zh": "headlessHandoffThreshold 小于或等于 trigger；建议设为高于 trigger（如 70%）以便优先执行常规桌面压缩。",
+                }
+            )
+
     return warnings
 
 
@@ -4925,7 +5907,13 @@ def run_doctor(
             parse_threshold(cfg.get(k, DEFAULT_CONFIG[k]), 512_000),
             512_000,
         )
-        for k in ("trigger", "resetBelow", "accountSwitchThreshold", "idleColdReadThreshold")
+        for k in (
+            "trigger",
+            "resetBelow",
+            "accountSwitchThreshold",
+            "idleColdReadThreshold",
+            "headlessHandoffThreshold",
+        )
     }
     resolved_200k = {
         k: format_threshold_label(
@@ -4933,7 +5921,13 @@ def run_doctor(
             parse_threshold(cfg.get(k, DEFAULT_CONFIG[k]), 200_000),
             200_000,
         )
-        for k in ("trigger", "resetBelow", "accountSwitchThreshold", "idleColdReadThreshold")
+        for k in (
+            "trigger",
+            "resetBelow",
+            "accountSwitchThreshold",
+            "idleColdReadThreshold",
+            "headlessHandoffThreshold",
+        )
     }
     qpath = queue_file_path(resolved_app_dir)
     bg_lock = bg_watcher_lock_path(qpath)
@@ -5002,6 +5996,40 @@ def run_doctor(
             "resolvedOn512k": resolved_512k["idleColdReadThreshold"],
             "resolvedOn200k": resolved_200k["idleColdReadThreshold"],
         },
+        "autoHandoffMode": cfg.get("autoHandoffMode", DEFAULT_CONFIG["autoHandoffMode"]),
+        "autoHandoffStatus": {
+            "mode": cfg.get("autoHandoffMode", DEFAULT_CONFIG["autoHandoffMode"]),
+            "maxPerHour": cfg.get("autoHandoffMaxPerHour", DEFAULT_CONFIG["autoHandoffMaxPerHour"]),
+            "maxPerDay": cfg.get("autoHandoffMaxPerDay", DEFAULT_CONFIG["autoHandoffMaxPerDay"]),
+            "minIntervalSeconds": cfg.get(
+                "autoHandoffMinIntervalSeconds",
+                DEFAULT_CONFIG["autoHandoffMinIntervalSeconds"],
+            ),
+            "maxChainDepth": cfg.get(
+                "autoHandoffMaxChainDepth",
+                DEFAULT_CONFIG["autoHandoffMaxChainDepth"],
+            ),
+            "headlessFallback": bool(
+                cfg.get("headlessHandoffFallback", DEFAULT_CONFIG["headlessHandoffFallback"])
+            ),
+            "headlessThreshold": cfg.get(
+                "headlessHandoffThreshold",
+                DEFAULT_CONFIG["headlessHandoffThreshold"],
+            ),
+            "headlessResolvedOn512k": resolved_512k["headlessHandoffThreshold"],
+            "headlessResolvedOn200k": resolved_200k["headlessHandoffThreshold"],
+            "headlessStallSeconds": cfg.get(
+                "headlessHandoffStallSeconds",
+                DEFAULT_CONFIG["headlessHandoffStallSeconds"],
+            ),
+            "headlessMinGenCount": cfg.get(
+                "headlessHandoffMinGenCount",
+                DEFAULT_CONFIG["headlessHandoffMinGenCount"],
+            ),
+            "budgetStatus": read_auto_handoff_budget_status(resolved_app_dir, now=now_ts),
+        },
+        "afkAutoFocus": cfg.get("afkAutoFocus", DEFAULT_CONFIG["afkAutoFocus"]),
+        "afkIdleSeconds": cfg.get("afkIdleSeconds", DEFAULT_CONFIG["afkIdleSeconds"]),
         "backgroundQueueStatus": {
             "queuePath": str(qpath),
             "watcherLockPath": str(bg_lock),
@@ -5087,6 +6115,7 @@ def _coerce_cli_model_overrides(value: Any) -> Dict[str, Any]:
         "resetBelow",
         "accountSwitchThreshold",
         "idleColdReadThreshold",
+        "headlessHandoffThreshold",
     )
     for pattern, override in value.items():
         if not isinstance(pattern, str) or not pattern.strip():
@@ -5132,7 +6161,13 @@ def _coerce_cli_model_overrides(value: Any) -> Dict[str, Any]:
 
 def _coerce_cli_value(key: str, raw: str) -> Any:
     low = raw.strip().lower()
-    if key in ("trigger", "resetBelow", "accountSwitchThreshold", "idleColdReadThreshold"):
+    if key in (
+        "trigger",
+        "resetBelow",
+        "accountSwitchThreshold",
+        "idleColdReadThreshold",
+        "headlessHandoffThreshold",
+    ):
         if low in ("null", "none", "off", "false", "0"):
             return "off"
         match = _THRESH_RE.match(raw)
@@ -5156,6 +6191,12 @@ def _coerce_cli_value(key: str, raw: str) -> Any:
         if low not in _VALID_IDLE_COLD_READ_MODES:
             raise ValueError(f"idleColdReadMode must be one of: {', '.join(_VALID_IDLE_COLD_READ_MODES)}")
         return low
+    if key == "autoHandoffMode":
+        if low not in _VALID_AUTO_HANDOFF_MODES:
+            raise ValueError(
+                f"autoHandoffMode must be one of: {', '.join(_VALID_AUTO_HANDOFF_MODES)}"
+            )
+        return low
     if key in (
         "enabled",
         "backgroundQueue",
@@ -5166,6 +6207,8 @@ def _coerce_cli_value(key: str, raw: str) -> Any:
         "notifyOnSkip",
         "desktopToast",
         "deduplicateWithCompactGuard",
+        "headlessHandoffFallback",
+        "afkAutoFocus",
         "dryRun",
     ):
         if low in ("1", "true", "yes", "on"):
@@ -5181,6 +6224,24 @@ def _coerce_cli_value(key: str, raw: str) -> Any:
         if not math.isfinite(num) or num != int(num) or num < 0:
             raise ValueError("backgroundWaitSeconds must be an integer between 0 and 86400")
         return max(0, min(86400, int(num)))
+    int_ranges = {
+        "autoHandoffMaxPerHour": (0, MAX_AUTO_HANDOFF_PER_HOUR),
+        "autoHandoffMaxPerDay": (0, MAX_AUTO_HANDOFF_PER_DAY),
+        "autoHandoffMinIntervalSeconds": (0, MAX_AUTO_HANDOFF_MIN_INTERVAL),
+        "autoHandoffMaxChainDepth": (0, MAX_AUTO_HANDOFF_CHAIN_DEPTH),
+        "headlessHandoffMinGenCount": (MIN_HEADLESS_MIN_GEN_COUNT, MAX_HEADLESS_MIN_GEN_COUNT),
+        "headlessHandoffStallSeconds": (0, MAX_HEADLESS_STALL_SECONDS),
+        "afkIdleSeconds": (MIN_AFK_IDLE_SECONDS, MAX_AFK_IDLE_SECONDS),
+    }
+    if key in int_ranges:
+        lo, hi = int_ranges[key]
+        try:
+            num = float(raw.strip())
+        except (TypeError, ValueError):
+            raise ValueError(f"{key} must be an integer between {lo} and {hi}")
+        if not math.isfinite(num) or num != int(num) or num < lo or num > hi:
+            raise ValueError(f"{key} must be an integer between {lo} and {hi}")
+        return int(num)
     if key in (
         "cooldownSeconds",
         "softSkipRetrySeconds",
@@ -5330,11 +6391,23 @@ def run_cli_config(argv: List[str], user_cfg_file: Optional[Path] = None) -> int
         cfg = load_config(workspace_dir=ws_dir, user_cfg_file=ufile)
         preview_512k = {
             k: format_threshold_label(cfg[k], parse_threshold(cfg[k], 512_000), 512_000)
-            for k in ("trigger", "resetBelow", "accountSwitchThreshold", "idleColdReadThreshold")
+            for k in (
+                "trigger",
+                "resetBelow",
+                "accountSwitchThreshold",
+                "idleColdReadThreshold",
+                "headlessHandoffThreshold",
+            )
         }
         preview_200k = {
             k: format_threshold_label(cfg[k], parse_threshold(cfg[k], 200_000), 200_000)
-            for k in ("trigger", "resetBelow", "accountSwitchThreshold", "idleColdReadThreshold")
+            for k in (
+                "trigger",
+                "resetBelow",
+                "accountSwitchThreshold",
+                "idleColdReadThreshold",
+                "headlessHandoffThreshold",
+            )
         }
         _write_cli_json(
             {

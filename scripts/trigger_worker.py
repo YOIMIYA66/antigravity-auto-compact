@@ -34,7 +34,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -69,62 +69,14 @@ _MAC_PLAIN_TEXT_RE = re.compile(
 # Pure title-matching & macOS parsing helpers (unit-tested on all OSes)
 # ---------------------------------------------------------------------------
 
-_TRUNC_ANTIGRAVITY_SUFFIX_RE = re.compile(
-    r"\s+[-—|]\s+antig(?:r(?:a(?:v(?:i(?:t(?:y)?)?)?)?)?)?(?:\s*(?:\.{2,3}|…))?\s*$"
-)
-_CJK_WEIGHT_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\u3040-\u30ff\uac00-\ud7af]")
+_TRUNC_ANTIGRAVITY_SUFFIX_RE = ac._TRUNC_ANTIGRAVITY_SUFFIX_RE
+_CJK_WEIGHT_RE = ac._CJK_WEIGHT_RE
+_norm_title = ac._norm_title
+_has_truncation_ellipsis = ac._has_truncation_ellipsis
+_weighted_title_len = ac._weighted_title_len
+titles_match = ac.titles_match
 
 _WIN_NON_TEXT_CLIPBOARD_FORMATS = frozenset({2, 6, 8, 12, 14, 15, 17})
-
-
-def _norm_title(s: str) -> str:
-    s = (s or "").strip().lower()
-    s = _TRUNC_ANTIGRAVITY_SUFFIX_RE.sub("", s).strip()
-    s = s.rstrip(".… ").strip()
-    s = re.sub(r"\s+", " ", s)
-    return s
-
-
-def _has_truncation_ellipsis(raw_title: str) -> bool:
-    s = (raw_title or "").strip().lower()
-    s = _TRUNC_ANTIGRAVITY_SUFFIX_RE.sub("", s).strip()
-    return s.endswith("...") or s.endswith("…") or bool(re.search(r"\.{2,3}$", s))
-
-
-def _weighted_title_len(text: str) -> int:
-    total = 0
-    for ch in text:
-        total += 2 if _CJK_WEIGHT_RE.match(ch) else 1
-    return total
-
-
-def titles_match(window_title: str, expected_title: str) -> bool:
-    """Safely match Antigravity desktop window title against conversation summary title."""
-    wt_truncated = _has_truncation_ellipsis(window_title)
-    et_truncated = _has_truncation_ellipsis(expected_title)
-    wt = _norm_title(window_title)
-    et = _norm_title(expected_title)
-    if not et:
-        # Untitled conversation: only match if window title itself is generic Antigravity
-        return wt in ("", "antigravity", "new conversation")
-    if not wt:
-        return False
-    if wt == et:
-        return True
-    # Separator-delimited prefix match works for any title length (including CJK/short titles)
-    seps = (" - ", " — ", " | ")
-    if any(wt.startswith(et + sep) for sep in seps):
-        return True
-    if any(et.startswith(wt + sep) for sep in seps):
-        return True
-    # Non-separator prefix match is only safe when the shorter title was explicitly truncated
-    if len(wt) <= len(et):
-        short, long_s, short_trunc = wt, et, wt_truncated
-    else:
-        short, long_s, short_trunc = et, wt, et_truncated
-    if short_trunc and long_s.startswith(short) and _weighted_title_len(short) >= 8:
-        return True
-    return False
 
 
 def parse_ioreg_idle_seconds(stdout: str) -> Optional[float]:
@@ -251,6 +203,17 @@ def refresh_worker_lock(
 # Windows Win32 zero-dependency backend (ctypes only)
 # ---------------------------------------------------------------------------
 
+def _job_afk_auto_focus_enabled(job: Dict[str, Any]) -> bool:
+    if not isinstance(job, dict):
+        return False
+    if "afkAutoFocus" in job:
+        return bool(job.get("afkAutoFocus"))
+    cfg = job.get("cfg")
+    if isinstance(cfg, dict):
+        return bool(cfg.get("afkAutoFocus", False))
+    return False
+
+
 if sys.platform == "win32":
     from ctypes import wintypes
 
@@ -343,6 +306,21 @@ if sys.platform == "win32":
     user32.SetClipboardData.restype = wintypes.HANDLE
     user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
     user32.SendInput.restype = wintypes.UINT
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+    user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+    user32.AttachThreadInput.restype = wintypes.BOOL
+    user32.BringWindowToTop.argtypes = [wintypes.HWND]
+    user32.BringWindowToTop.restype = wintypes.BOOL
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
 
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -357,6 +335,8 @@ if sys.platform == "win32":
     kernel32.CloseHandle.restype = wintypes.BOOL
     kernel32.GetTickCount.argtypes = []
     kernel32.GetTickCount.restype = wintypes.DWORD
+    kernel32.GetCurrentThreadId.argtypes = []
+    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
     kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
     kernel32.GlobalLock.restype = ctypes.c_void_p
     kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
@@ -366,29 +346,40 @@ if sys.platform == "win32":
     kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
     kernel32.GlobalFree.restype = wintypes.HGLOBAL
 
+    def _win_window_title(hwnd: int) -> str:
+        try:
+            length = user32.GetWindowTextLengthW(hwnd)
+            buf = ctypes.create_unicode_buffer(max(1, length + 2))
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            return buf.value
+        except Exception:
+            return ""
+
+    def _win_process_name_for_hwnd(hwnd: int) -> str:
+        try:
+            pid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if not pid.value:
+                return ""
+            hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+            if not hproc:
+                return ""
+            try:
+                pbuf = ctypes.create_unicode_buffer(1024)
+                plen = wintypes.DWORD(1024)
+                if kernel32.QueryFullProcessImageNameW(hproc, 0, pbuf, ctypes.byref(plen)):
+                    return Path(pbuf.value).name.lower()
+                return ""
+            finally:
+                kernel32.CloseHandle(hproc)
+        except Exception:
+            return ""
+
     def _win_foreground_info() -> Tuple[int, str, str]:
         hwnd = int(user32.GetForegroundWindow() or 0)
         if not hwnd:
             return 0, "", ""
-        length = user32.GetWindowTextLengthW(hwnd)
-        buf = ctypes.create_unicode_buffer(length + 2)
-        user32.GetWindowTextW(hwnd, buf, length + 1)
-        title = buf.value
-
-        pid = wintypes.DWORD(0)
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        proc_name = ""
-        if pid.value:
-            hproc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
-            if hproc:
-                try:
-                    pbuf = ctypes.create_unicode_buffer(1024)
-                    plen = wintypes.DWORD(1024)
-                    if kernel32.QueryFullProcessImageNameW(hproc, 0, pbuf, ctypes.byref(plen)):
-                        proc_name = Path(pbuf.value).name.lower()
-                finally:
-                    kernel32.CloseHandle(hproc)
-        return hwnd, proc_name, title
+        return hwnd, _win_process_name_for_hwnd(hwnd), _win_window_title(hwnd)
 
     def _win_idle_seconds() -> float:
         lii = LASTINPUTINFO()
@@ -613,6 +604,132 @@ if sys.platform == "win32":
         time.sleep(0.03)
         _win_send_vk(VK_RETURN, True)
         return True, "triggered"
+
+    def _win_enum_antigravity_windows() -> List[Tuple[int, str]]:
+        """Enumerate visible, non-minimized windows belonging to Antigravity."""
+        results: List[Tuple[int, str]] = []
+        try:
+            @WNDENUMPROC
+            def _cb(hwnd: int, _lparam: int) -> bool:
+                try:
+                    if not hwnd:
+                        return True
+                    if not user32.IsWindowVisible(hwnd):
+                        return True
+                    if user32.IsIconic(hwnd):
+                        return True
+                    if _is_antigravity_proc(_win_process_name_for_hwnd(int(hwnd))):
+                        results.append((int(hwnd), _win_window_title(int(hwnd))))
+                except Exception:
+                    pass
+                return True
+
+            user32.EnumWindows(_cb, 0)
+        except Exception:
+            pass
+        return results
+
+    def _win_find_matching_antigravity_window(expected_title: str) -> int:
+        for hwnd, title in _win_enum_antigravity_windows():
+            if titles_match(title, expected_title):
+                return int(hwnd)
+        return 0
+
+    def _win_thread_id(hwnd: int) -> int:
+        if not hwnd:
+            return 0
+        try:
+            pid = wintypes.DWORD(0)
+            return int(user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) or 0)
+        except Exception:
+            return 0
+
+    def _win_focus_window(hwnd: int) -> bool:
+        if not hwnd:
+            return False
+        try:
+            if user32.SetForegroundWindow(hwnd):
+                return True
+        except Exception:
+            pass
+        try:
+            cur_tid = int(kernel32.GetCurrentThreadId() or 0)
+            fg_hwnd = int(user32.GetForegroundWindow() or 0)
+            fg_tid = _win_thread_id(fg_hwnd)
+            target_tid = _win_thread_id(hwnd)
+            attached: List[int] = []
+            for tid in (fg_tid, target_tid):
+                if tid and cur_tid and tid != cur_tid and tid not in attached:
+                    if user32.AttachThreadInput(cur_tid, tid, True):
+                        attached.append(tid)
+            try:
+                if user32.SetForegroundWindow(hwnd):
+                    return True
+                try:
+                    user32.BringWindowToTop(hwnd)
+                except Exception:
+                    pass
+                return int(user32.GetForegroundWindow() or 0) == int(hwnd)
+            finally:
+                for tid in attached:
+                    try:
+                        user32.AttachThreadInput(cur_tid, tid, False)
+                    except Exception:
+                        pass
+        except Exception:
+            return False
+
+    def _win_restore_foreground(prev_hwnd: int) -> None:
+        if not prev_hwnd:
+            return
+        try:
+            if user32.IsWindow(prev_hwnd):
+                user32.SetForegroundWindow(prev_hwnd)
+        except Exception:
+            pass
+
+    def _win_try_afk_auto_focus(
+        job: Dict[str, Any],
+        *,
+        gate_runner: Optional[Callable[[Dict[str, Any]], Tuple[bool, str]]] = None,
+        sleeper: Optional[Callable[[float], None]] = None,
+    ) -> Tuple[bool, str]:
+        """Briefly focus a matching Antigravity window when AFK, run gates, then restore focus."""
+        if not _job_afk_auto_focus_enabled(job):
+            return False, "not_foreground"
+        job_cfg = job.get("cfg") if isinstance(job.get("cfg"), dict) else {}
+        afk_idle_sec = float(
+            ac._coerce_int_value(
+                job.get("afkIdleSeconds", job_cfg.get("afkIdleSeconds", 45)),
+                45,
+                min_value=ac.MIN_AFK_IDLE_SECONDS,
+                max_value=ac.MAX_AFK_IDLE_SECONDS,
+            )
+        )
+        idle_sec = ac._coerce_float_value(_win_idle_seconds(), 0.0, min_value=0.0)
+        if idle_sec < afk_idle_sec:
+            return False, "not_foreground"
+        if _win_any_modifier_held():
+            return False, "not_foreground"
+        prev_hwnd, prev_proc, _prev_title = _win_foreground_info()
+        prev_hwnd = int(prev_hwnd or 0)
+        if not prev_hwnd:
+            return False, "not_foreground"
+        prev_proc_low = (prev_proc or "").strip().lower()
+        if prev_proc_low in ("lockapp.exe", "logonui.exe") or prev_proc_low.endswith(".scr"):
+            return False, "not_foreground"
+        agy_hwnd = _win_find_matching_antigravity_window(str(job.get("expectedTitle", "")))
+        if not agy_hwnd:
+            return False, "different_tab"
+        if not _win_focus_window(agy_hwnd):
+            return False, "not_foreground"
+        runner = gate_runner if gate_runner is not None else execute_windows_gates
+        sleep_fn = sleeper if sleeper is not None else time.sleep
+        try:
+            sleep_fn(0.15)
+            return runner(job)
+        finally:
+            _win_restore_foreground(prev_hwnd)
 
 
 # ---------------------------------------------------------------------------
@@ -875,8 +992,8 @@ def _maybe_send_trigger_toast(
     job: Dict[str, Any],
     toast_sender: Optional[Callable[[str, str], bool]] = None,
 ) -> None:
-    cfg = job.get("cfg", {})
-    if not cfg.get("desktopToast", False):
+    cfg = job.get("cfg") if isinstance(job.get("cfg"), dict) else {}
+    if not cfg.get("desktopToast", False) or "triggered" not in ac.CRITICAL_TOAST_TYPES:
         return
     lang = ac.detect_language(
         str(cfg.get("language", "auto")),
@@ -912,9 +1029,13 @@ def _db_matches_expected(app_dir: Path, cid: str, job: Dict[str, Any]) -> bool:
     )
     if metrics is None:
         return False
-    if int(metrics["compactionCount"]) != int(job.get("expectedCompactions", -1)):
+    expected_compactions = ac._coerce_int_value(
+        job.get("expectedCompactions", -1), -1, min_value=-1
+    )
+    expected_gen_idx = ac._coerce_int_value(job.get("expectedGenIdx", -1), -1, min_value=-1)
+    if int(metrics["compactionCount"]) != expected_compactions:
         return False
-    if int(metrics["lastGenIdx"]) != int(job.get("expectedGenIdx", -1)):
+    if int(metrics["lastGenIdx"]) != expected_gen_idx:
         return False
     return True
 
@@ -925,6 +1046,23 @@ def _run_gate_safely(
 ) -> Tuple[bool, str]:
     try:
         return runner(job)
+    except Exception:
+        return False, "gate_error"
+
+
+def _run_afk_auto_focus_safely(
+    job: Dict[str, Any],
+    *,
+    runner: Optional[Callable[[Dict[str, Any]], Tuple[bool, str]]],
+    sleeper: Callable[[float], None],
+) -> Tuple[bool, str]:
+    if sys.platform != "win32":
+        return False, "unsupported_os"
+    try:
+        afk_fn = globals().get("_win_try_afk_auto_focus")
+        if afk_fn is None:
+            return False, "unsupported_os"
+        return afk_fn(job, gate_runner=runner, sleeper=sleeper)
     except Exception:
         return False, "gate_error"
 
@@ -940,10 +1078,12 @@ def run_job(
     now_wall: Callable[[], float] = time.time,
     pid_checker: Optional[Callable[[int], bool]] = None,
 ) -> Tuple[bool, str]:
-    cfg = job.get("cfg", {})
-    settle = float(cfg.get("settleDelaySeconds", 1.5))
-    wait_sec = max(0.0, float(cfg.get("waitForFocusSeconds", 0)))
-    poll_sec = max(0.2, float(cfg.get("focusPollSeconds", 2.0)))
+    cfg = job.get("cfg") if isinstance(job.get("cfg"), dict) else {}
+    settle = ac._coerce_float_value(cfg.get("settleDelaySeconds", 1.5), 1.5, min_value=0.0)
+    wait_sec = max(0.0, ac._coerce_float_value(cfg.get("waitForFocusSeconds", 0), 0.0))
+    poll_sec = ac._coerce_float_value(
+        cfg.get("focusPollSeconds", 2.0), 2.0, min_value=0.2, max_value=30.0
+    )
 
     app_dir = Path(job["appDataDir"])
     cid = job["conversationId"]
@@ -1092,7 +1232,7 @@ def run_queue_watcher(
                         ac.remove_from_queue(queue_path, cid)
                         _clear_cid_state(cid)
                         continue
-                    expires_at = float(job.get("expiresAt", 0.0))
+                    expires_at = ac._coerce_float_value(job.get("expiresAt", 0.0), 0.0)
                     if expires_at > 0 and now_ts >= expires_at:
                         ac.remove_from_queue(queue_path, cid)
                         final_reason = last_reasons.pop(cid, None) or str(
@@ -1115,7 +1255,7 @@ def run_queue_watcher(
 
                 active_jobs: Dict[str, Dict[str, Any]] = {}
                 for cid, job in list(pending_jobs.items()):
-                    job_cfg = job.get("cfg", {})
+                    job_cfg = job.get("cfg") if isinstance(job.get("cfg"), dict) else {}
                     require_fg = bool(job_cfg.get("requireForeground", True))
                     require_title = bool(job_cfg.get("requireTitleMatch", True))
                     fg_ok = (not require_fg) or _is_antigravity_proc(proc_name)
@@ -1151,21 +1291,33 @@ def run_queue_watcher(
                 # 3. Execute 5 gates only for foreground-matched active jobs
                 triggered_or_removed = False
                 for cid, job in list(active_jobs.items()):
-                    job_cfg = job.get("cfg", {})
+                    job_cfg = job.get("cfg") if isinstance(job.get("cfg"), dict) else {}
                     require_fg = bool(job_cfg.get("requireForeground", True))
                     require_title = bool(job_cfg.get("requireTitleMatch", True))
+                    fg_missing = require_fg and not _is_antigravity_proc(proc_name)
+                    afk_try = (
+                        fg_missing
+                        and _job_afk_auto_focus_enabled(job)
+                        and sys.platform == "win32"
+                    )
 
-                    if require_fg and not _is_antigravity_proc(proc_name):
+                    if fg_missing and not afk_try:
                         last_reasons[cid] = "not_foreground"
                         continue
 
-                    if require_title and not titles_match(win_title, str(job.get("expectedTitle", ""))):
+                    if (
+                        not afk_try
+                        and require_title
+                        and not titles_match(win_title, str(job.get("expectedTitle", "")))
+                    ):
                         last_reasons[cid] = "different_tab"
                         continue
 
                     # Honor per-job settleDelaySeconds before firing gates
-                    enqueued_at = float(job.get("enqueuedAt", 0.0))
-                    settle = float(job_cfg.get("settleDelaySeconds", 1.5))
+                    enqueued_at = ac._coerce_float_value(job.get("enqueuedAt", 0.0), 0.0)
+                    settle = ac._coerce_float_value(
+                        job_cfg.get("settleDelaySeconds", 1.5), 1.5, min_value=0.0
+                    )
                     if enqueued_at > 0 and settle > 0 and (now_ts - enqueued_at) < settle:
                         continue
 
@@ -1185,7 +1337,11 @@ def run_queue_watcher(
                         triggered_or_removed = True
                         continue
 
-                    if runner is None:
+                    if afk_try:
+                        ok, reason = _run_afk_auto_focus_safely(
+                            job, runner=runner, sleeper=sleeper
+                        )
+                    elif runner is None:
                         ok, reason = False, "unsupported_os"
                     else:
                         ok, reason = _run_gate_safely(runner, job)
@@ -1224,7 +1380,14 @@ def run_queue_watcher(
                     continue
 
                 poll_candidates = [
-                    max(0.2, float(j.get("cfg", {}).get("focusPollSeconds", 2.0)))
+                    ac._coerce_float_value(
+                        (j.get("cfg") if isinstance(j.get("cfg"), dict) else {}).get(
+                            "focusPollSeconds", 2.0
+                        ),
+                        2.0,
+                        min_value=0.2,
+                        max_value=30.0,
+                    )
                     for j in active_jobs.values()
                 ]
                 poll_sec = min(poll_candidates) if poll_candidates else 2.0
@@ -1235,14 +1398,19 @@ def run_queue_watcher(
                             if last_reasons.get(cid) != "user_active":
                                 continue
                             j_cfg = j.get("cfg") if isinstance(j.get("cfg"), dict) else {}
-                            idle_required = float(j_cfg.get("idleSeconds", 2.5))
+                            idle_required = ac._coerce_float_value(
+                                j_cfg.get("idleSeconds", 2.5), 2.5, min_value=0.0
+                            )
                             idle_wait = max(0.25, idle_required - float(current_idle) + 0.05)
                             if idle_wait < poll_sec:
                                 poll_sec = idle_wait
                 now_for_settle = float(now_wall())
                 for j in active_jobs.values():
-                    enq = float(j.get("enqueuedAt", 0.0))
-                    st = float(j.get("cfg", {}).get("settleDelaySeconds", 1.5))
+                    enq = ac._coerce_float_value(j.get("enqueuedAt", 0.0), 0.0)
+                    j_cfg = j.get("cfg") if isinstance(j.get("cfg"), dict) else {}
+                    st = ac._coerce_float_value(
+                        j_cfg.get("settleDelaySeconds", 1.5), 1.5, min_value=0.0
+                    )
                     if enq > 0 and st > 0:
                         rem_settle = enq + st - now_for_settle
                         if 0 < rem_settle < poll_sec:
@@ -1282,6 +1450,8 @@ def record_outcome(job: Dict[str, Any], ok: bool, reason: str) -> None:
         now_i = int(time.time())
         conv_state["lastOutcome"] = reason
         conv_state["lastOutcomeAt"] = now_i
+        if ok or reason in ("user_active", "draft_present", "db_changed", "triggered"):
+            conv_state["bgStallSince"] = 0.0
         if ok or reason == "db_changed":
             conv_state["triggeredInCycle"] = bool(ok)
             conv_state["pendingSkipNotice"] = None
