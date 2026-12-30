@@ -17,12 +17,12 @@
   </p>
 
   <p>
-    <a href="https://github.com/YOIMIYA66/antigravity-auto-compact/actions/workflows/ci.yml"><img src="https://github.com/YOIMIYA66/antigravity-auto-compact/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-    <img src="./assets/badges/zh/token-0-tokens.svg" alt="0 Token 注入" />
-    <img src="./assets/badges/zh/rpc.svg" alt="不改客户端" />
-    <img src="./assets/badges/zh/windows-macos.svg" alt="双平台五重闸门" />
-    <img src="./assets/badges/zh/python-3.svg" alt="零依赖" />
-    <img src="./assets/badges/zh/license-mit.svg" alt="MIT License" />
+    <a href="https://github.com/YOIMIYA66/antigravity-auto-compact/actions/workflows/ci.yml">CI</a> ·
+    <code>0 Token 注入</code> ·
+    <code>不改客户端</code> ·
+    <code>Windows &amp; macOS 双平台五重闸门</code> ·
+    <code>Python 3 零依赖</code> ·
+    <code>MIT</code>
   </p>
 </div>
 

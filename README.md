@@ -17,12 +17,12 @@
   </p>
 
   <p>
-    <a href="https://github.com/YOIMIYA66/antigravity-auto-compact/actions/workflows/ci.yml"><img src="https://github.com/YOIMIYA66/antigravity-auto-compact/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-    <img src="./assets/badges/model-token-injection-0-tokens.svg" alt="0 Token Injection" />
-    <img src="./assets/badges/client-patching-undocumented-rpc-none.svg" alt="No Client Patching" />
-    <img src="./assets/badges/platforms-windows-macos-5-gate-parity.svg" alt="Win & macOS Parity" />
-    <img src="./assets/badges/dependencies-python-3-stdlib-only.svg" alt="Zero Dependencies" />
-    <img src="./assets/badges/license-mit.svg" alt="MIT License" />
+    <a href="https://github.com/YOIMIYA66/antigravity-auto-compact/actions/workflows/ci.yml">CI</a> ·
+    <code>0-Token Injection</code> ·
+    <code>No Client Patching</code> ·
+    <code>Windows &amp; macOS (5-Gate Parity)</code> ·
+    <code>Python 3 Stdlib Only</code> ·
+    <code>MIT</code>
   </p>
 </div>
 

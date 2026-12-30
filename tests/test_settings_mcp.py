@@ -1795,6 +1795,8 @@ console.log(JSON.stringify(result));
             'ev.target.id === "breakersDetails"',
             "breakersOpen",
             "Critical OS banners only",
+            ".tab-panels { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; }",
+            ".tab-panel[hidden] { pointer-events: none; z-index: -1; }",
         ):
             self.assertIn(marker, html, marker)
 
