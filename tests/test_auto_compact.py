@@ -1657,7 +1657,7 @@ class AutoCompactTests(unittest.TestCase):
             }
             noop_toast = lambda t, b: True
             res_block = ac.evaluate_pre_hook(
-                payload_high, cfg=cfg_guard, app_data_dir=app_dir, now=now_ts, toast_sender=noop_toast, ls_log_path=log_path
+                payload_high, cfg=cfg_guard, app_data_dir=app_dir, now=now_ts, toast_sender=noop_toast, ls_log_path=log_path, launcher=lambda _job: True
             )
             self.assertEqual(res_block.get("terminationBehavior"), "terminate")
             self.assertIn("已拦下切号冷读确认", res_block["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
@@ -1721,6 +1721,7 @@ class AutoCompactTests(unittest.TestCase):
                 now=now_ts,
                 toast_sender=noop_toast,
                 ls_log_path=log_path,
+                launcher=lambda _job: True,
             )
             self.assertEqual(res_silent.get("terminationBehavior"), "terminate")
             self.assertIn("errorMessage", res_silent["injectSteps"][0])
@@ -2200,6 +2201,7 @@ class AutoCompactTests(unittest.TestCase):
                 app_data_dir=app_dir,
                 now=now_ts,
                 ls_log_path=log_path,
+                launcher=lambda _job: True,
             )
             self.assertEqual(res_own.get("terminationBehavior"), "terminate")
             own_claim = ac._account_switch_claim_path(st_own, "cid-own", sw_ts)
@@ -2286,6 +2288,7 @@ class AutoCompactTests(unittest.TestCase):
                 app_data_dir=app_dir,
                 now=now_ts,
                 ls_log_path=log_path,
+                launcher=lambda _job: True,
             )
             self.assertEqual(res_ov.get("terminationBehavior"), "terminate")
 
@@ -2303,6 +2306,7 @@ class AutoCompactTests(unittest.TestCase):
                     cfg=base_cfg,
                     app_data_dir=app_dir,
                     now=now_ts,
+                    launcher=lambda _job: True,
                 )
             self.assertEqual(res_cache.get("terminationBehavior"), "terminate")
             self.assertTrue((app_dir / ".agy_last_account_switch.json").is_file())
@@ -2806,6 +2810,7 @@ class AutoCompactTests(unittest.TestCase):
                     app_data_dir=app_dir,
                     now=sw_ts + 10.0,
                     ls_log_path=log_path,
+                    launcher=lambda _job: True,
                 )
             self.assertEqual(res, {})
             self.assertNotIn("terminationBehavior", res)
@@ -3395,6 +3400,7 @@ class AutoCompactTests(unittest.TestCase):
                 app_data_dir=app_dir_g,
                 now=base_ts + 10 * 60.0 + 1.0,
                 ls_log_path=missing_log,
+                launcher=lambda _job: True,
             )
             self.assertEqual(res_g.get("terminationBehavior"), "terminate")
             md_g = res_g["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
@@ -3510,6 +3516,7 @@ class AutoCompactTests(unittest.TestCase):
                 app_data_dir=app_dir_w,
                 now=sw_ts + 25.0,
                 ls_log_path=log_path,
+                launcher=lambda _job: True,
             )
             self.assertEqual(res_sw.get("terminationBehavior"), "terminate")
             md_sw = res_sw["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
@@ -3538,6 +3545,7 @@ class AutoCompactTests(unittest.TestCase):
                     app_data_dir=app_dir_f,
                     now=base_ts + 25 * 60.0,
                     ls_log_path=missing_log,
+                    launcher=lambda _job: True,
                 )
             self.assertEqual(res_f, {})
             self.assertNotIn("terminationBehavior", res_f)
@@ -3556,6 +3564,7 @@ class AutoCompactTests(unittest.TestCase):
                 app_data_dir=app_dir_sil,
                 now=base_ts + 25 * 60.0,
                 ls_log_path=missing_log,
+                launcher=lambda _job: True,
             )
             self.assertEqual(res_sil.get("terminationBehavior"), "terminate")
             self.assertIn("errorMessage", res_sil["injectSteps"][0])
@@ -4416,8 +4425,10 @@ class Wave1WorkerAndGuardTests(unittest.TestCase):
                 idleColdReadMode="guard",
                 idleColdReadThreshold="35%",
             )
+            launched: list = []
             first = ac.evaluate_pre_hook(
-                _pre_payload(cid, art_dir), cfg=cfg, app_data_dir=app_dir, now=sw_ts + 25.0, ls_log_path=log_path
+                _pre_payload(cid, art_dir), cfg=cfg, app_data_dir=app_dir, now=sw_ts + 25.0, ls_log_path=log_path,
+                launcher=launched.append,
             )
             self.assertEqual(first.get("terminationBehavior"), "terminate")
             self.assertIn("systemMessage", first["injectSteps"][0])
@@ -4429,9 +4440,11 @@ class Wave1WorkerAndGuardTests(unittest.TestCase):
 
             # User resends as instructed: idle cold-read guard must not block again on the same call ts
             second = ac.evaluate_pre_hook(
-                _pre_payload(cid, art_dir), cfg=cfg, app_data_dir=app_dir, now=sw_ts + 30 * 60.0, ls_log_path=log_path
+                _pre_payload(cid, art_dir), cfg=cfg, app_data_dir=app_dir, now=sw_ts + 30 * 60.0, ls_log_path=log_path,
+                launcher=launched.append,
             )
             self.assertEqual(second, {})
+            self.assertEqual(len(launched), 1)
             st2 = ac.load_state(st_path)[cid]
             self.assertEqual(st2["accountSwitchLastAction"], "guard_blocked")
             self.assertEqual(st2["idleColdReadLastAction"], "suppressed_by_switch")
@@ -4466,6 +4479,7 @@ class Wave1WorkerAndGuardTests(unittest.TestCase):
             res_n2 = ac.evaluate_pre_hook(
                 _pre_payload("cid-nested", art_dir_n), cfg=dict(cfg_sub, skipSubagents=False),
                 app_data_dir=app_dir_n, now=base_ts + 25 * 60.0, ls_log_path=missing_log,
+                launcher=lambda _job: True,
             )
             self.assertEqual(res_n2.get("terminationBehavior"), "terminate")
 
@@ -4508,6 +4522,7 @@ class Wave1WorkerAndGuardTests(unittest.TestCase):
             res_x = ac.evaluate_pre_hook(
                 _pre_payload("cid-compaction-cmd", art_dir_x, "/compaction"), cfg=cfg_model,
                 app_data_dir=app_dir_x, now=base_ts, ls_log_path=missing_log,
+                launcher=lambda _job: True,
             )
             self.assertEqual(res_x.get("terminationBehavior"), "terminate")
             st_x = ac.load_state(art_dir_x / "scratch" / ".auto_compact_state.json")["cid-compaction-cmd"]
@@ -4587,7 +4602,7 @@ class Wave1ClaimAndDetectionTests(unittest.TestCase):
             )
             res = ac.evaluate_pre_hook(
                 _pre_payload("cid-sib-silent", art_dir), cfg=cfg, app_data_dir=app_dir,
-                now=sw_ts + 25.0, ls_log_path=log_path,
+                now=sw_ts + 25.0, ls_log_path=log_path, launcher=lambda _job: True,
             )
             self.assertEqual(res.get("terminationBehavior"), "terminate")
             st = ac.load_state(st_path)["cid-sib-silent"]
@@ -4622,7 +4637,7 @@ class Wave1ClaimAndDetectionTests(unittest.TestCase):
             with mock.patch.object(ac, "save_state", side_effect=OSError("disk full")):
                 res = ac.evaluate_pre_hook(
                     _pre_payload("cid-rollback", art_dir), cfg=cfg, app_data_dir=app_dir,
-                    now=sw_ts + 25.0, ls_log_path=log_path,
+                    now=sw_ts + 25.0, ls_log_path=log_path, launcher=lambda _job: True,
                 )
             self.assertEqual(res, {})
             self.assertFalse(st_path.exists())
@@ -4648,6 +4663,7 @@ class Wave1ClaimAndDetectionTests(unittest.TestCase):
                     app_data_dir=app_dir_f,
                     now=sw_ts + 25.0,
                     ls_log_path=log_path,
+                    launcher=lambda _job: True,
                 )
             self.assertEqual(res_f.get("terminationBehavior"), "terminate")
             fallback_st = app_dir_f / "auto_compact_state.json"
@@ -5162,6 +5178,7 @@ class Wave1ConfigAndIOTests(unittest.TestCase):
                 app_data_dir=app_dir,
                 now=sw_ts + 25.0,
                 ls_log_path=log_path,
+                launcher=lambda _job: True,
             )
             self.assertEqual(res.get("terminationBehavior"), "terminate")
             st = ac.load_state(art_dir / "scratch" / ".auto_compact_state.json")[cid]
@@ -6317,6 +6334,7 @@ class V170AutoHandoffAndAfkTests(unittest.TestCase):
                 app_data_dir=app_dir,
                 now=base_ts + 25 * 60.0,
                 ls_log_path=missing_log,
+                launcher=lambda _job: True,
             )
             self.assertEqual(res.get("terminationBehavior"), "terminate")
 
@@ -7981,6 +7999,7 @@ class Wave1BackendReliabilityTests(unittest.TestCase):
                 app_data_dir=app2,
                 now=sw_ts + 25.0,
                 ls_log_path=log_path2,
+                launcher=lambda _job: True,
             )
             self.assertEqual(res2.get("terminationBehavior"), "terminate")
             st2 = ac.load_state(st2_path)[cid2]
@@ -8027,6 +8046,7 @@ class Wave1BackendReliabilityTests(unittest.TestCase):
                 app_data_dir=app4,
                 now=base_ts + 25 * 60.0,
                 ls_log_path=d4 / "missing.log",
+                launcher=lambda _job: True,
             )
             self.assertEqual(res4.get("terminationBehavior"), "terminate")
             st4 = ac.load_state(st4_path)[cid4]
@@ -9454,6 +9474,797 @@ class TokenSavingsAttributionTests(unittest.TestCase):
             )
             self.assertIn("lifetime", degraded["tokenSavingsSummary"])
             self.assertIn("buckets", degraded["cacheMissAttribution"])
+
+
+class PreHookAutoScheduleCompactTests(unittest.TestCase):
+    """PreInvocation cold-read blocks auto-schedule desktop /compact at high tier."""
+
+    def _idle_cfg(self, **overrides) -> dict:
+        cfg = dict(
+            ac.DEFAULT_CONFIG,
+            language="zh",
+            accountSwitchGuard="off",
+            idleColdReadMinutes=10,
+            idleColdReadMode="guard",
+            idleColdReadThreshold="35%",
+        )
+        cfg.update(overrides)
+        return cfg
+
+    def test_idle_blocked_high_auto_schedules_with_full_gate_config_and_notice(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            base_ts = int(time.time()) - 3600
+            now_ts = base_ts + 25 * 60.0
+            cid = "cid-auto-idle-zh"
+            app_dir, art_dir = create_switch_env(tmp / "zh", cid, 220_000, base_ts)
+            st_path = art_dir / "scratch" / ".auto_compact_state.json"
+            qpath = ac.queue_file_path(app_dir)
+            cfg = self._idle_cfg(
+                settleDelaySeconds=2.25,
+                waitForFocusSeconds=77,
+                backgroundWaitSeconds=456,
+                focusPollSeconds=1.25,
+                idleSeconds=3.5,
+                requireForeground=False,
+                requireTitleMatch=False,
+                strictDraftCheck=False,
+                commandText="/compact custom next",
+                desktopToast=True,
+                afkAutoFocus=True,
+                afkIdleSeconds=61,
+            )
+            launched: list = []
+            res = ac.evaluate_pre_hook(
+                _pre_payload(cid, art_dir, "继续"),
+                cfg=cfg,
+                app_data_dir=app_dir,
+                now=now_ts,
+                ls_log_path=tmp / "missing.log",
+                launcher=launched.append,
+            )
+            self.assertEqual(res.get("terminationBehavior"), "terminate")
+            self.assertEqual(len(launched), 1)
+            job = launched[0]
+            self.assertEqual(job["mode"], "watch_queue")
+            self.assertEqual(job["queuePath"], str(qpath))
+            self.assertEqual(job["lockPath"], str(ac.bg_watcher_lock_path(qpath)))
+            self.assertEqual(job["enqueuedAt"], now_ts)
+            self.assertEqual(job["expiresAt"], now_ts + 456.0)
+            self.assertEqual(job["conversationId"], cid)
+            self.assertEqual(job["appDataDir"], str(app_dir))
+            self.assertEqual(job["statePath"], str(st_path))
+            self.assertEqual(job["expectedTitle"], "Refactor auth middleware")
+            self.assertEqual(job["expectedGenIdx"], 0)
+            self.assertEqual(job["expectedCompactions"], 0)
+            self.assertEqual(job["totalInput"], 220_000)
+            self.assertEqual(job["ctxCap"], 512_000)
+            self.assertEqual(job["pct"], 43.0)
+            self.assertEqual(job["cacheHitPct"], 0.0)
+            self.assertIs(job["afkAutoFocus"], True)
+            self.assertEqual(job["afkIdleSeconds"], 61)
+            self.assertEqual(job["cfg"]["settleDelaySeconds"], 2.25)
+            self.assertEqual(job["cfg"]["waitForFocusSeconds"], 77)
+            self.assertEqual(job["cfg"]["backgroundWaitSeconds"], 456)
+            self.assertEqual(job["cfg"]["focusPollSeconds"], 1.25)
+            self.assertEqual(job["cfg"]["idleSeconds"], 3.5)
+            self.assertIs(job["cfg"]["requireForeground"], False)
+            self.assertIs(job["cfg"]["requireTitleMatch"], False)
+            self.assertIs(job["cfg"]["strictDraftCheck"], False)
+            self.assertEqual(job["cfg"]["commandText"], "/compact custom next")
+            self.assertIs(job["cfg"]["desktopToast"], True)
+            self.assertIs(job["cfg"]["afkAutoFocus"], True)
+            self.assertEqual(job["cfg"]["afkIdleSeconds"], 61)
+            self.assertEqual(job["cfg"]["language"], "zh")
+            self.assertIs(job["cfg"]["dryRun"], False)
+
+            queued = ac.load_queue(qpath)
+            self.assertIn(cid, queued)
+            self.assertNotIn("mode", queued[cid])
+            self.assertEqual(queued[cid]["cfg"]["strictDraftCheck"], False)
+            self.assertEqual(queued[cid]["cfg"]["commandText"], "/compact custom next")
+
+            st = ac.load_state(st_path)[cid]
+            self.assertEqual(st["lastAttemptAt"], now_ts)
+            self.assertEqual(st["lastTriggerAttemptAt"], now_ts)
+            self.assertEqual(st["lastPct"], 43.0)
+            self.assertEqual(st["queuedAt"], now_ts)
+            self.assertEqual(st["idleColdReadLastAction"], "guard_blocked")
+            self.assertEqual(st["idleColdReadLastTier"], "high")
+
+            hist = ac.load_history(app_dir)
+            self.assertEqual([e.get("action") for e in hist], ["idle_blocked"])
+
+            md = res["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertIn("已拦下", md)
+            self.assertIn("再发一次", md)
+            self.assertIn("/compact", md)
+            self.assertIn("已自动调度", md)
+
+            # EN card wording indicates auto-scheduled desktop /compact
+            cid_en = "cid-auto-idle-en"
+            app_en, art_en = create_switch_env(tmp / "en", cid_en, 220_000, base_ts)
+            cfg_en = self._idle_cfg(language="en")
+            launched_en: list = []
+            res_en = ac.evaluate_pre_hook(
+                _pre_payload(cid_en, art_en, "continue"),
+                cfg=cfg_en,
+                app_data_dir=app_en,
+                now=now_ts,
+                ls_log_path=tmp / "missing.log",
+                launcher=launched_en.append,
+            )
+            self.assertEqual(res_en.get("terminationBehavior"), "terminate")
+            self.assertEqual(len(launched_en), 1)
+            md_en = res_en["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertIn("blocked", md_en.lower())
+            self.assertIn("/compact", md_en)
+            self.assertIn("resend", md_en.lower())
+            self.assertIn("automatically scheduled", md_en.lower())
+
+            # noticeStyle=off plain block also signals auto-scheduled with manual fallback
+            cid_off = "cid-auto-idle-off"
+            app_off, art_off = create_switch_env(tmp / "off", cid_off, 220_000, base_ts)
+            cfg_off = self._idle_cfg(noticeStyle="off")
+            launched_off: list = []
+            res_off = ac.evaluate_pre_hook(
+                _pre_payload(cid_off, art_off, "继续"),
+                cfg=cfg_off,
+                app_data_dir=app_off,
+                now=now_ts,
+                ls_log_path=tmp / "missing.log",
+                launcher=launched_off.append,
+            )
+            self.assertEqual(res_off.get("terminationBehavior"), "terminate")
+            self.assertEqual(len(launched_off), 1)
+            user_msg = res_off["injectSteps"][0]["errorMessage"]["userMessage"]
+            self.assertIn("已拦下", user_msg)
+            self.assertIn("/compact", user_msg)
+            self.assertIn("再发一次", user_msg)
+            self.assertIn("已自动调度", user_msg)
+
+    def test_switch_blocked_high_auto_schedules_queue_and_single_job_modes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            sw_dt = datetime.datetime(2026, 12, 29, 13, 58, 59, 500000)
+            sw_ts = sw_dt.timestamp()
+            now_ts = sw_ts + 25.0
+            before_sw = int(sw_ts - 60)
+
+            # Queue mode
+            cid_q = "cid-auto-sw-q"
+            case_q = tmp / "queue"
+            case_q.mkdir()
+            app_q, art_q = create_switch_env(case_q, cid_q, 220_000, before_sw)
+            log_q = write_switch_log(case_q, sw_dt)
+            st_q = art_q / "scratch" / ".auto_compact_state.json"
+            cfg_q = dict(
+                ac.DEFAULT_CONFIG,
+                accountSwitchGuard="guard",
+                accountSwitchThreshold="40%",
+                language="zh",
+            )
+            launched_q: list = []
+            res_q = ac.evaluate_pre_hook(
+                _pre_payload(cid_q, art_q, "继续"),
+                cfg=cfg_q,
+                app_data_dir=app_q,
+                now=now_ts,
+                ls_log_path=log_q,
+                launcher=launched_q.append,
+            )
+            self.assertEqual(res_q.get("terminationBehavior"), "terminate")
+            self.assertEqual(len(launched_q), 1)
+            job_q = launched_q[0]
+            self.assertEqual(job_q["mode"], "watch_queue")
+            self.assertEqual(job_q["cfg"]["commandText"], "/compact")
+            self.assertEqual(job_q["cfg"]["strictDraftCheck"], True)
+            self.assertEqual(job_q["cfg"]["requireTitleMatch"], True)
+            self.assertEqual(job_q["cfg"]["requireForeground"], True)
+            self.assertEqual(job_q["expectedTitle"], "Refactor auth middleware")
+            self.assertEqual(job_q["expectedGenIdx"], 0)
+            self.assertEqual(job_q["expectedCompactions"], 0)
+            self.assertIn(cid_q, ac.load_queue(ac.queue_file_path(app_q)))
+            st_q_data = ac.load_state(st_q)[cid_q]
+            self.assertEqual(st_q_data["queuedAt"], now_ts)
+            self.assertEqual(st_q_data["lastAttemptAt"], now_ts)
+            self.assertEqual(st_q_data["accountSwitchLastAction"], "guard_blocked")
+            md_q = res_q["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertIn("已拦下切号冷读确认", md_q)
+            self.assertIn("已自动调度", md_q)
+
+            # Single-job mode (backgroundQueue=False)
+            cid_s = "cid-auto-sw-single"
+            case_s = tmp / "single"
+            case_s.mkdir()
+            app_s, art_s = create_switch_env(case_s, cid_s, 220_000, before_sw)
+            log_s = write_switch_log(case_s, sw_dt)
+            st_s = art_s / "scratch" / ".auto_compact_state.json"
+            cfg_s = dict(
+                ac.DEFAULT_CONFIG,
+                backgroundQueue=False,
+                accountSwitchGuard="guard",
+                accountSwitchThreshold="40%",
+                language="en",
+            )
+            launched_s: list = []
+            res_s = ac.evaluate_pre_hook(
+                _pre_payload(cid_s, art_s, "continue"),
+                cfg=cfg_s,
+                app_data_dir=app_s,
+                now=now_ts,
+                ls_log_path=log_s,
+                launcher=launched_s.append,
+            )
+            self.assertEqual(res_s.get("terminationBehavior"), "terminate")
+            self.assertEqual(len(launched_s), 1)
+            job_s = launched_s[0]
+            self.assertNotIn("mode", job_s)
+            self.assertEqual(job_s["conversationId"], cid_s)
+            self.assertEqual(job_s["cfg"]["strictDraftCheck"], True)
+            self.assertEqual(job_s["cfg"]["requireTitleMatch"], True)
+            self.assertEqual(job_s["cfg"]["requireForeground"], True)
+            self.assertEqual(job_s["cfg"]["commandText"], "/compact")
+            self.assertEqual(job_s["expectedTitle"], "Refactor auth middleware")
+            self.assertEqual(job_s["expectedGenIdx"], 0)
+            self.assertEqual(job_s["expectedCompactions"], 0)
+            self.assertFalse(ac.queue_file_path(app_s).exists())
+            st_s_data = ac.load_state(st_s)[cid_s]
+            self.assertEqual(st_s_data["lastAttemptAt"], now_ts)
+            self.assertEqual(st_s_data["lastTriggerAttemptAt"], now_ts)
+            md_s = res_s["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertIn("blocked", md_s.lower())
+            self.assertIn("/compact", md_s)
+            self.assertIn("resend", md_s.lower())
+            self.assertIn("automatically scheduled", md_s.lower())
+
+            # Active worker lock: no duplicate worker launch, still considered scheduled
+            cid_l = "cid-auto-sw-lock"
+            case_l = tmp / "lock"
+            case_l.mkdir()
+            app_l, art_l = create_switch_env(case_l, cid_l, 220_000, before_sw)
+            log_l = write_switch_log(case_l, sw_dt)
+            st_l = art_l / "scratch" / ".auto_compact_state.json"
+            lock_path = ac.worker_lock_path(st_l, cid_l)
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            lock_path.write_text(
+                json.dumps({"pid": os.getpid(), "startedAt": now_ts - 5.0}),
+                encoding="utf-8",
+            )
+            cfg_l = dict(cfg_s, language="zh")
+            launched_l: list = []
+            with mock.patch.object(ac, "is_pid_alive", return_value=True):
+                res_l = ac.evaluate_pre_hook(
+                    _pre_payload(cid_l, art_l, "继续"),
+                    cfg=cfg_l,
+                    app_data_dir=app_l,
+                    now=now_ts,
+                    ls_log_path=log_l,
+                    launcher=launched_l.append,
+                )
+            self.assertEqual(res_l.get("terminationBehavior"), "terminate")
+            self.assertEqual(launched_l, [])
+            md_l = res_l["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertIn("已自动调度", md_l)
+
+    def test_launch_failure_rolls_back_queue_and_falls_back_to_manual_notice(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            base_ts = int(time.time()) - 3600
+            now_ts = base_ts + 25 * 60.0
+
+            # Queue mode: launcher returns False -> rollback queue + manual wording
+            cid_false = "cid-auto-false"
+            case_false = tmp / "false"
+            case_false.mkdir()
+            app_f, art_f = create_switch_env(case_false, cid_false, 220_000, base_ts)
+            st_f = art_f / "scratch" / ".auto_compact_state.json"
+            attempts: list = []
+
+            def fail_launcher(_job):
+                attempts.append(_job)
+                return False
+
+            res_f = ac.evaluate_pre_hook(
+                _pre_payload(cid_false, art_f, "继续"),
+                cfg=self._idle_cfg(),
+                app_data_dir=app_f,
+                now=now_ts,
+                ls_log_path=tmp / "missing.log",
+                launcher=fail_launcher,
+            )
+            self.assertEqual(res_f.get("terminationBehavior"), "terminate")
+            self.assertEqual(len(attempts), 1)
+            self.assertNotIn(cid_false, ac.load_queue(ac.queue_file_path(app_f)))
+            self.assertEqual(ac.load_state(st_f)[cid_false]["queuedAt"], 0)
+            md_f = res_f["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertNotIn("已自动调度", md_f)
+            self.assertIn("已拦下", md_f)
+            self.assertIn("/compact", md_f)
+            self.assertIn("再发一次", md_f)
+            self.assertEqual(
+                [e.get("action") for e in ac.load_history(app_f)], ["idle_blocked"]
+            )
+
+            # Queue mode: launcher raises -> rollback queue + manual wording
+            sw_dt = datetime.datetime(2026, 12, 29, 13, 58, 59, 500000)
+            sw_ts = sw_dt.timestamp()
+            sw_now = sw_ts + 25.0
+            before_sw = int(sw_ts - 60)
+            cid_raise = "cid-auto-raise"
+            case_raise = tmp / "raise"
+            case_raise.mkdir()
+            app_r, art_r = create_switch_env(case_raise, cid_raise, 220_000, before_sw)
+            log_r = write_switch_log(case_raise, sw_dt)
+            st_r = art_r / "scratch" / ".auto_compact_state.json"
+            attempts_r: list = []
+
+            def raising_launcher(job):
+                attempts_r.append(job)
+                raise RuntimeError("launch failed")
+
+            res_r = ac.evaluate_pre_hook(
+                _pre_payload(cid_raise, art_r, "继续"),
+                cfg=dict(
+                    ac.DEFAULT_CONFIG,
+                    accountSwitchGuard="guard",
+                    accountSwitchThreshold="40%",
+                    language="zh",
+                ),
+                app_data_dir=app_r,
+                now=sw_now,
+                ls_log_path=log_r,
+                launcher=raising_launcher,
+            )
+            self.assertEqual(res_r.get("terminationBehavior"), "terminate")
+            self.assertEqual(len(attempts_r), 1)
+            self.assertNotIn(cid_raise, ac.load_queue(ac.queue_file_path(app_r)))
+            self.assertEqual(ac.load_state(st_r)[cid_raise]["queuedAt"], 0)
+            md_r = res_r["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertNotIn("已自动调度", md_r)
+            self.assertIn("已拦下", md_r)
+            self.assertIn("/compact", md_r)
+
+            # Single-job mode launch failure also falls back to manual wording
+            cid_sf = "cid-auto-single-false"
+            case_sf = tmp / "single-false"
+            case_sf.mkdir()
+            app_sf, art_sf = create_switch_env(case_sf, cid_sf, 220_000, before_sw)
+            log_sf = write_switch_log(case_sf, sw_dt)
+            launched_sf: list = []
+            res_sf = ac.evaluate_pre_hook(
+                _pre_payload(cid_sf, art_sf, "继续"),
+                cfg=dict(
+                    ac.DEFAULT_CONFIG,
+                    backgroundQueue=False,
+                    accountSwitchGuard="guard",
+                    accountSwitchThreshold="40%",
+                    language="zh",
+                ),
+                app_data_dir=app_sf,
+                now=sw_now,
+                ls_log_path=log_sf,
+                launcher=lambda job: launched_sf.append(job) or False,
+            )
+            self.assertEqual(res_sf.get("terminationBehavior"), "terminate")
+            self.assertEqual(len(launched_sf), 1)
+            md_sf = res_sf["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertNotIn("已自动调度", md_sf)
+            self.assertIn("已拦下", md_sf)
+            self.assertIn("/compact", md_sf)
+
+            # State commit failure fails open and never schedules desktop /compact
+            cid_cf = "cid-auto-commit-fail"
+            case_cf = tmp / "commit-fail"
+            case_cf.mkdir()
+            app_cf, art_cf = create_switch_env(case_cf, cid_cf, 220_000, base_ts)
+            launched_cf: list = []
+            with mock.patch.object(ac, "save_state", side_effect=OSError("disk full")):
+                res_cf = ac.evaluate_pre_hook(
+                    _pre_payload(cid_cf, art_cf, "继续"),
+                    cfg=self._idle_cfg(),
+                    app_data_dir=app_cf,
+                    now=now_ts,
+                    ls_log_path=tmp / "missing.log",
+                    launcher=launched_cf.append,
+                )
+            self.assertEqual(res_cf, {})
+            self.assertEqual(launched_cf, [])
+
+    def test_preserved_boundaries_never_auto_schedule(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            base_ts = int(time.time()) - 3600
+            now_idle = base_ts + 25 * 60.0
+            sw_dt = datetime.datetime(2026, 12, 29, 13, 58, 59, 500000)
+            sw_ts = sw_dt.timestamp()
+            before_sw = int(sw_ts - 60)
+            now_sw = sw_ts + 25.0
+
+            # model_switch_blocked at both high and handoff tiers never auto-schedules
+            for label, compactions in (("high", 0), ("handoff", 4)):
+                case = tmp / f"ms-{label}"
+                cid = f"cid-ms-boundary-{label}"
+                app_d, art_d = create_mock_env(
+                    case,
+                    cid,
+                    100_000,
+                    100_000,
+                    compactions=compactions,
+                    model_name="Gemini Neon (High)",
+                    gen_idx=42,
+                )
+                payload = _pre_payload(cid, art_d, "继续改代码")
+                payload["modelName"] = "claude-sonnet-5-5-medium"
+                launched: list = []
+                res = ac.evaluate_pre_hook(
+                    payload,
+                    cfg=dict(
+                        ac.DEFAULT_CONFIG,
+                        accountSwitchGuard="off",
+                        modelSwitchGuard="guard",
+                        modelSwitchThreshold="35%",
+                        language="zh",
+                    ),
+                    app_data_dir=app_d,
+                    now=2000.0,
+                    launcher=launched.append,
+                )
+                self.assertEqual(res.get("terminationBehavior"), "terminate")
+                self.assertEqual(launched, [])
+                md = res["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+                self.assertNotIn("已自动调度", md)
+                self.assertIn("/compact", md)
+
+            # idle_blocked at handoff tier never auto-schedules
+            for label, total_in, compactions in (
+                ("compactions", 220_000, 4),
+                ("trigger", 300_000, 0),
+            ):
+                case = tmp / f"idle-ho-{label}"
+                cid = f"cid-idle-ho-{label}"
+                app_d, art_d = create_switch_env(case, cid, total_in, base_ts, compactions=compactions)
+                launched = []
+                res = ac.evaluate_pre_hook(
+                    _pre_payload(cid, art_d, "继续"),
+                    cfg=self._idle_cfg(maxAutoCompactions=4),
+                    app_data_dir=app_d,
+                    now=now_idle,
+                    ls_log_path=tmp / "missing.log",
+                    launcher=launched.append,
+                )
+                self.assertEqual(res.get("terminationBehavior"), "terminate")
+                self.assertEqual(launched, [])
+                md = res["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+                self.assertNotIn("已自动调度", md)
+                self.assertIn("handoff", md)
+
+            # switch_blocked at handoff tier never auto-schedules
+            for label, total_in, compactions in (
+                ("compactions", 220_000, 4),
+                ("trigger", 300_000, 0),
+            ):
+                case = tmp / f"sw-ho-{label}"
+                case.mkdir()
+                cid = f"cid-sw-ho-{label}"
+                app_d, art_d = create_switch_env(case, cid, total_in, before_sw, compactions=compactions)
+                log_d = write_switch_log(case, sw_dt)
+                launched = []
+                res = ac.evaluate_pre_hook(
+                    _pre_payload(cid, art_d, "继续"),
+                    cfg=dict(
+                        ac.DEFAULT_CONFIG,
+                        accountSwitchGuard="guard",
+                        accountSwitchThreshold="40%",
+                        maxAutoCompactions=4,
+                        language="zh",
+                    ),
+                    app_data_dir=app_d,
+                    now=now_sw,
+                    ls_log_path=log_d,
+                    launcher=launched.append,
+                )
+                self.assertEqual(res.get("terminationBehavior"), "terminate")
+                self.assertEqual(launched, [])
+                md = res["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+                self.assertNotIn("已自动调度", md)
+                self.assertIn("handoff", md)
+
+            # Non-blocking advisories never auto-schedule
+            case_ia = tmp / "idle-advise"
+            cid_ia = "cid-idle-advise-boundary"
+            app_ia, art_ia = create_switch_env(case_ia, cid_ia, 220_000, base_ts)
+            launched_ia: list = []
+            res_ia = ac.evaluate_pre_hook(
+                _pre_payload(cid_ia, art_ia, "继续"),
+                cfg=self._idle_cfg(idleColdReadMode="advise"),
+                app_data_dir=app_ia,
+                now=now_idle,
+                ls_log_path=tmp / "missing.log",
+                launcher=launched_ia.append,
+            )
+            self.assertNotIn("terminationBehavior", res_ia)
+            self.assertEqual(launched_ia, [])
+            self.assertNotIn(
+                "已自动调度",
+                res_ia["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"],
+            )
+
+            case_sa = tmp / "switch-advise"
+            case_sa.mkdir()
+            cid_sa = "cid-switch-advise-boundary"
+            app_sa, art_sa = create_switch_env(case_sa, cid_sa, 220_000, before_sw)
+            log_sa = write_switch_log(case_sa, sw_dt)
+            launched_sa: list = []
+            res_sa = ac.evaluate_pre_hook(
+                _pre_payload(cid_sa, art_sa, "继续"),
+                cfg=dict(
+                    ac.DEFAULT_CONFIG,
+                    accountSwitchGuard="advise",
+                    accountSwitchThreshold="40%",
+                    language="zh",
+                ),
+                app_data_dir=app_sa,
+                now=now_sw,
+                ls_log_path=log_sa,
+                launcher=launched_sa.append,
+            )
+            self.assertNotIn("terminationBehavior", res_sa)
+            self.assertEqual(launched_sa, [])
+            self.assertNotIn(
+                "已自动调度",
+                res_sa["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"],
+            )
+
+            case_sl = tmp / "switch-low"
+            case_sl.mkdir()
+            cid_sl = "cid-switch-low-boundary"
+            app_sl, art_sl = create_switch_env(case_sl, cid_sl, 94_000, before_sw)
+            log_sl = write_switch_log(case_sl, sw_dt)
+            launched_sl: list = []
+            res_sl = ac.evaluate_pre_hook(
+                _pre_payload(cid_sl, art_sl, "继续"),
+                cfg=dict(
+                    ac.DEFAULT_CONFIG,
+                    accountSwitchGuard="guard",
+                    accountSwitchThreshold="40%",
+                    language="zh",
+                ),
+                app_data_dir=app_sl,
+                now=now_sw,
+                ls_log_path=log_sl,
+                launcher=launched_sl.append,
+            )
+            self.assertNotIn("terminationBehavior", res_sl)
+            self.assertEqual(launched_sl, [])
+
+    def test_resend_cancels_queued_desktop_compact_job(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            base_ts = int(time.time()) - 3600
+            now_ts = base_ts + 25 * 60.0
+
+            # Idle guard block then immediate resend dequeues the scheduled job
+            cid_i = "cid-auto-resend-idle"
+            case_i = tmp / "idle"
+            app_i, art_i = create_switch_env(case_i, cid_i, 220_000, base_ts)
+            qpath_i = ac.queue_file_path(app_i)
+            st_i = art_i / "scratch" / ".auto_compact_state.json"
+            launched_i: list = []
+            payload_i = _pre_payload(cid_i, art_i, "继续")
+            res_i1 = ac.evaluate_pre_hook(
+                payload_i,
+                cfg=self._idle_cfg(),
+                app_data_dir=app_i,
+                now=now_ts,
+                ls_log_path=tmp / "missing.log",
+                launcher=launched_i.append,
+            )
+            self.assertEqual(res_i1.get("terminationBehavior"), "terminate")
+            self.assertEqual(len(launched_i), 1)
+            self.assertIn(cid_i, ac.load_queue(qpath_i))
+            self.assertEqual(ac.load_state(st_i)[cid_i]["queuedAt"], now_ts)
+
+            res_i2 = ac.evaluate_pre_hook(
+                payload_i,
+                cfg=self._idle_cfg(),
+                app_data_dir=app_i,
+                now=now_ts + 5.0,
+                ls_log_path=tmp / "missing.log",
+                launcher=launched_i.append,
+            )
+            self.assertEqual(res_i2, {})
+            self.assertEqual(len(launched_i), 1)
+            self.assertNotIn(cid_i, ac.load_queue(qpath_i))
+            st_i2 = ac.load_state(st_i)[cid_i]
+            self.assertEqual(st_i2["queuedAt"], 0)
+            self.assertEqual(st_i2["lastOutcome"], "superseded_by_user")
+
+            # Account-switch block then immediate resend dequeues the scheduled job
+            sw_dt = datetime.datetime(2026, 12, 29, 13, 58, 59, 500000)
+            sw_ts = sw_dt.timestamp()
+            before_sw = int(sw_ts - 60)
+            cid_s = "cid-auto-resend-switch"
+            case_s = tmp / "switch"
+            case_s.mkdir()
+            app_s, art_s = create_switch_env(case_s, cid_s, 220_000, before_sw)
+            log_s = write_switch_log(case_s, sw_dt)
+            qpath_s = ac.queue_file_path(app_s)
+            launched_s: list = []
+            payload_s = _pre_payload(cid_s, art_s, "继续")
+            cfg_s = dict(
+                ac.DEFAULT_CONFIG,
+                accountSwitchGuard="guard",
+                accountSwitchThreshold="40%",
+                language="zh",
+            )
+            res_s1 = ac.evaluate_pre_hook(
+                payload_s,
+                cfg=cfg_s,
+                app_data_dir=app_s,
+                now=sw_ts + 25.0,
+                ls_log_path=log_s,
+                launcher=launched_s.append,
+            )
+            self.assertEqual(res_s1.get("terminationBehavior"), "terminate")
+            self.assertEqual(len(launched_s), 1)
+            self.assertIn(cid_s, ac.load_queue(qpath_s))
+
+            res_s2 = ac.evaluate_pre_hook(
+                payload_s,
+                cfg=cfg_s,
+                app_data_dir=app_s,
+                now=sw_ts + 30.0,
+                ls_log_path=log_s,
+                launcher=launched_s.append,
+            )
+            self.assertEqual(res_s2, {})
+            self.assertEqual(len(launched_s), 1)
+            self.assertNotIn(cid_s, ac.load_queue(qpath_s))
+
+    def test_default_config_has_no_new_keys_and_version_unchanged(self) -> None:
+        expected_keys = {
+            "enabled",
+            "trigger",
+            "resetBelow",
+            "cooldownSeconds",
+            "softSkipRetrySeconds",
+            "minCallsSinceCompact",
+            "maxAutoCompactions",
+            "settleDelaySeconds",
+            "waitForFocusSeconds",
+            "backgroundQueue",
+            "backgroundWaitSeconds",
+            "focusPollSeconds",
+            "idleSeconds",
+            "requireForeground",
+            "requireTitleMatch",
+            "strictDraftCheck",
+            "skipSubagents",
+            "commandText",
+            "notifyOnSkip",
+            "noticeStyle",
+            "desktopToast",
+            "deduplicateWithCompactGuard",
+            "accountSwitchGuard",
+            "accountSwitchThreshold",
+            "modelSwitchGuard",
+            "modelSwitchThreshold",
+            "idleColdReadMinutes",
+            "idleColdReadMode",
+            "idleColdReadThreshold",
+            "autoHandoffMode",
+            "autoHandoffMaxPerHour",
+            "autoHandoffMaxPerDay",
+            "autoHandoffMinIntervalSeconds",
+            "autoHandoffMaxChainDepth",
+            "headlessHandoffFallback",
+            "headlessHandoffThreshold",
+            "headlessHandoffMinGenCount",
+            "headlessHandoffStallSeconds",
+            "afkAutoFocus",
+            "afkIdleSeconds",
+            "dryRun",
+            "language",
+            "thresholdsByModel",
+        }
+        self.assertEqual(set(ac.DEFAULT_CONFIG.keys()), expected_keys)
+        self.assertEqual(ac.VERSION, "1.9.0")
+
+    def test_auto_scheduled_notice_wording_all_styles_bilingual(self) -> None:
+        info_sw = {
+            "totalInput": 220_000,
+            "ctxCap": 512_000,
+            "pct": 43.0,
+            "compactionCount": 1,
+            "tier": "high",
+            "autoCompactScheduled": True,
+        }
+        info_sw_manual = dict(info_sw, autoCompactScheduled=False)
+        for lang in ("zh", "en"):
+            auto_phrase = "已自动调度" if lang == "zh" else "automatically scheduled"
+            resend_phrase = "再发" if lang == "zh" else "resend"
+            blocked_phrase = "已拦" if lang == "zh" else "blocked"
+            for style in ("card", "compact", "detailed"):
+                auto_text = ac._build_account_switch_notice(
+                    "high", info_sw, lang, style=style, blocked=True
+                )
+                self.assertIn(auto_phrase, auto_text.lower() if lang == "en" else auto_text)
+                self.assertIn("/compact", auto_text)
+                self.assertIn(resend_phrase, auto_text.lower() if lang == "en" else auto_text)
+                self.assertIn(blocked_phrase, auto_text.lower() if lang == "en" else auto_text)
+                manual_text = ac._build_account_switch_notice(
+                    "high", info_sw_manual, lang, style=style, blocked=True
+                )
+                self.assertNotIn(auto_phrase, manual_text)
+                self.assertIn("/compact", manual_text)
+
+            plain_auto = ac._build_account_switch_plain_block("high", info_sw, lang)
+            self.assertIn(auto_phrase, plain_auto.lower() if lang == "en" else plain_auto)
+            self.assertIn("/compact", plain_auto)
+            self.assertIn(blocked_phrase, plain_auto.lower() if lang == "en" else plain_auto)
+            plain_manual = ac._build_account_switch_plain_block("high", info_sw_manual, lang)
+            self.assertNotIn(auto_phrase, plain_manual)
+            self.assertIn("/compact", plain_manual)
+
+            handoff_text = ac._build_account_switch_notice(
+                "handoff", dict(info_sw, tier="handoff"), lang, style="card", blocked=True
+            )
+            self.assertNotIn(auto_phrase, handoff_text)
+            self.assertNotIn(
+                auto_phrase,
+                ac._build_account_switch_plain_block(
+                    "handoff", dict(info_sw, tier="handoff"), lang
+                ),
+            )
+
+        info_idle = {
+            "totalInput": 220_000,
+            "ctxCap": 512_000,
+            "pct": 43.0,
+            "compactionCount": 1,
+            "tier": "high",
+            "idleMinutes": 25.0,
+            "autoCompactScheduled": True,
+        }
+        info_idle_manual = dict(info_idle, autoCompactScheduled=False)
+        for lang in ("zh", "en"):
+            auto_phrase = "已自动调度" if lang == "zh" else "automatically scheduled"
+            resend_phrase = "再发" if lang == "zh" else "resend"
+            blocked_phrase = "已拦" if lang == "zh" else "blocked"
+            for style in ("card", "compact", "detailed"):
+                auto_text = ac.build_idle_cold_read_notice(
+                    "high", info_idle, lang, style=style, blocked=True
+                )
+                self.assertIn(auto_phrase, auto_text.lower() if lang == "en" else auto_text)
+                self.assertIn("/compact", auto_text)
+                self.assertIn(resend_phrase, auto_text.lower() if lang == "en" else auto_text)
+                self.assertIn(blocked_phrase, auto_text.lower() if lang == "en" else auto_text)
+                manual_text = ac.build_idle_cold_read_notice(
+                    "high", info_idle_manual, lang, style=style, blocked=True
+                )
+                self.assertNotIn(auto_phrase, manual_text)
+                self.assertIn("/compact", manual_text)
+
+            plain_auto = ac._build_idle_cold_plain_block("high", info_idle, lang)
+            self.assertIn(auto_phrase, plain_auto.lower() if lang == "en" else plain_auto)
+            self.assertIn("/compact", plain_auto)
+            self.assertIn(blocked_phrase, plain_auto.lower() if lang == "en" else plain_auto)
+            plain_manual = ac._build_idle_cold_plain_block("high", info_idle_manual, lang)
+            self.assertNotIn(auto_phrase, plain_manual)
+            self.assertIn("/compact", plain_manual)
+
+            handoff_idle = dict(info_idle, tier="handoff")
+            self.assertNotIn(
+                auto_phrase,
+                ac.build_idle_cold_read_notice(
+                    "handoff", handoff_idle, lang, style="card", blocked=True
+                ),
+            )
+            self.assertNotIn(
+                auto_phrase,
+                ac._build_idle_cold_plain_block("handoff", handoff_idle, lang),
+            )
 
 
 if __name__ == "__main__":

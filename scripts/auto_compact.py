@@ -3841,6 +3841,18 @@ def _build_account_switch_notice(
                     f"> **Auto-Compact · Blocked High-Cost Cold Read After Account Switch** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · `{compactions}` compactions  \n"
                     f"> First call on a switched account has `0%` KV cache hit; prefer a clean `handoff` new chat (or `/compact`, or resend once to proceed)"
                 )
+            if tier == "high" and bool(info.get("autoCompactScheduled", False)):
+                if lang == "zh":
+                    return (
+                        f"> [!IMPORTANT]\n"
+                        f"> **Auto-Compact · 已拦下切号冷读确认（已自动调度桌面 `/compact`）** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · 切号后首轮 `0%` 命中  \n"
+                        f"> 已拦下本轮冷读并已自动调度桌面 `/compact`；若桌面注入失败或被安全闸门拦住，请手动输入 `/compact <下一步>`（预计 10 轮内收尾请**再发一次直接放行**并取消自动压缩）"
+                    )
+                return (
+                    f"> [!IMPORTANT]\n"
+                    f"> **Auto-Compact · Account-Switch Cold-Read Check — Desktop `/compact` Auto-Scheduled** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · `0%` cache hit on first turn  \n"
+                    f"> Cold read blocked and desktop `/compact` has been automatically scheduled; if desktop injection fails or is held by a safety gate, run `/compact <next-step>` manually (**resend once to cancel and proceed directly**)"
+                )
             if lang == "zh":
                 return (
                     f"> [!IMPORTANT]\n"
@@ -3897,7 +3909,11 @@ def _build_account_switch_notice(
                     return f"> 🛡️ **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · 已拦切号高成本冷读 · 建议 `handoff` 或再发一次放行"
                 return f"> 🛡️ **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · blocked high-cost post-switch cold read · `handoff` or resend"
             if lang == "zh":
+                if tier == "high" and bool(info.get("autoCompactScheduled", False)):
+                    return f"> 🛡️ **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · 已拦切号冷读 · 已自动调度桌面 /compact（失败时手动输入；再发一次放行）"
                 return f"> 🛡️ **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · 已拦切号冷读 · 短任务再发放行 / 长任务 `/compact`"
+            if tier == "high" and bool(info.get("autoCompactScheduled", False)):
+                return f"> 🛡️ **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · blocked post-switch cold read · desktop /compact automatically scheduled (run /compact manually if held; resend once to proceed)"
             return f"> 🛡️ **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · blocked post-switch cold read · resend to proceed or `/compact`"
         if tier == "handoff":
             if lang == "zh":
@@ -3924,6 +3940,18 @@ def _build_account_switch_notice(
                 f"**[Auto-Compact] Blocked high-cost 0% cold read after account switch**\n"
                 f"- Current context: `{used_k} / {cap_k}` (**{pct_i}%**, `{compactions}` compactions)\n"
                 f"- Account switches reset KV cache to 0%; start a clean `handoff` chat, run `/compact`, or **resend once to proceed**."
+            )
+        if tier == "high" and bool(info.get("autoCompactScheduled", False)):
+            if lang == "zh":
+                return (
+                    f"**[Auto-Compact] 已拦下切号后的首轮冷读确认（已自动调度桌面 `/compact`）**\n"
+                    f"- 当前上下文：`{used_k} / {cap_k}`（**{pct_i}%**，跨号首轮 `0%` 缓存命中）\n"
+                    f"- 已拦下本轮冷读并已自动调度桌面 `/compact`；若桌面注入失败或被安全闸门拦住，请手动输入 `/compact <下一步>`；若预计 10 轮内收尾，**再发一次即可直接放行**并取消自动压缩。"
+                )
+            return (
+                f"**[Auto-Compact] Post-account-switch cold-read confirmation — desktop `/compact` auto-scheduled**\n"
+                f"- Current context: `{used_k} / {cap_k}` (**{pct_i}%**, `0%` cache hit on first post-switch call)\n"
+                f"- Cold read blocked and desktop `/compact` has been automatically scheduled; if desktop injection fails or is held by a safety gate, run `/compact <next-step>` manually. **Resend once to cancel and proceed directly** if finishing soon."
             )
         if lang == "zh":
             return (
@@ -3979,9 +4007,19 @@ def _build_account_switch_plain_block(tier: str, info: Dict[str, Any], lang: str
     cap_k = f"{info.get('ctxCap', DEFAULT_CTX_CAP) // 1000}k"
     pct_i = int(round(float(info.get("pct", 0.0))))
     if lang == "zh":
-        hint = "建议 handoff 开新会话或输入 /compact，再发一次将直接放行" if tier == "handoff" else "短任务再发一次直接放行，长任务可先输入 /compact"
+        if tier == "handoff":
+            hint = "建议 handoff 开新会话或输入 /compact，再发一次将直接放行"
+        elif tier == "high" and bool(info.get("autoCompactScheduled", False)):
+            hint = "已自动调度桌面 /compact；若桌面注入失败或被安全闸门拦截，请手动输入 /compact，再发一次将直接放行并取消自动压缩"
+        else:
+            hint = "短任务再发一次直接放行，长任务可先输入 /compact"
         return f"[Auto-Compact] 已拦下切号后高上下文 0% 冷读 ({pct_i}%, {used_k}/{cap_k})：{hint}。"
-    hint = "handoff or /compact recommended; resend once to proceed" if tier == "handoff" else "resend once to proceed or run /compact"
+    if tier == "handoff":
+        hint = "handoff or /compact recommended; resend once to proceed"
+    elif tier == "high" and bool(info.get("autoCompactScheduled", False)):
+        hint = "desktop /compact automatically scheduled (run /compact manually if held by a safety gate); resend once to cancel and proceed"
+    else:
+        hint = "resend once to proceed or run /compact"
     return f"[Auto-Compact] Blocked post-account-switch 0% cold read ({pct_i}%, {used_k}/{cap_k}): {hint}."
 
 
@@ -4033,6 +4071,18 @@ def build_idle_cold_read_notice(
                     f"> **Auto-Compact · Blocked High-Cost Cold Read After Idle** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · idle {minutes}m · `{compactions}` compactions  \n"
                     f"> Server-side KV cache expired while idle; this turn is a `0%` cold read. Prefer `handoff` for a clean chat or run `/compact` to avoid the cold read (**resend once to proceed**)"
                 )
+            if tier == "high" and bool(info.get("autoCompactScheduled", False)):
+                if lang == "zh":
+                    return (
+                        f"> [!IMPORTANT]\n"
+                        f"> **Auto-Compact · 已拦下长时间闲置后的冷读确认（已自动调度桌面 `/compact`）** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · 已闲置 {minutes} 分钟  \n"
+                        f"> 已拦下本轮冷读并已自动调度桌面 `/compact`；若桌面注入失败或被安全闸门拦住，请手动输入 `/compact <下一步>`（预计很快收尾可**再发一次直接放行**并取消自动压缩）"
+                    )
+                return (
+                    f"> [!IMPORTANT]\n"
+                    f"> **Auto-Compact · Idle Cold-Read Confirmation — Desktop `/compact` Auto-Scheduled** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · idle {minutes}m  \n"
+                    f"> Idle cold read blocked and desktop `/compact` has been automatically scheduled; if desktop injection fails or is held by a safety gate, run `/compact <next-step>` manually (**resend once to cancel and proceed directly**)"
+                )
             if lang == "zh":
                 return (
                     f"> [!IMPORTANT]\n"
@@ -4076,7 +4126,11 @@ def build_idle_cold_read_notice(
                     return f"> **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · 已闲置 {minutes} 分钟 · 已拦久置高成本冷读 · `handoff` 或 `/compact` 避免冷读（再发一次放行）"
                 return f"> **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · idle {minutes}m · blocked idle cold read · `handoff` or `/compact` avoids cold read (resend once to proceed)"
             if lang == "zh":
+                if tier == "high" and bool(info.get("autoCompactScheduled", False)):
+                    return f"> **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · 已闲置 {minutes} 分钟 · 已拦久置冷读 · 已自动调度桌面 /compact（失败时手动输入；再发一次放行）"
                 return f"> **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · 已闲置 {minutes} 分钟 · 已拦久置冷读 · `/compact` 避免冷读 / 再发一次放行"
+            if tier == "high" and bool(info.get("autoCompactScheduled", False)):
+                return f"> **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · idle {minutes}m · blocked idle cold read · desktop /compact automatically scheduled (run /compact manually if held; resend once to proceed)"
             return f"> **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · idle {minutes}m · blocked idle cold read · `/compact` avoids cold read / resend once to proceed"
         if tier == "handoff":
             if lang == "zh":
@@ -4099,6 +4153,18 @@ def build_idle_cold_read_notice(
                 f"**[Auto-Compact] Blocked high-cost 0% cold read after long idle**\n"
                 f"- Current context: `{used_k} / {cap_k}` (**{pct_i}%**, `{compactions}` compactions) · idle {minutes}m\n"
                 f"- Server-side KV cache expired while idle; start a clean `handoff` chat or run `/compact` to avoid the cold read, or **resend once to proceed**."
+            )
+        if tier == "high" and bool(info.get("autoCompactScheduled", False)):
+            if lang == "zh":
+                return (
+                    f"**[Auto-Compact] 已拦下长时间闲置后的冷读确认（已自动调度桌面 `/compact`）**\n"
+                    f"- 当前上下文：`{used_k} / {cap_k}`（**{pct_i}%**）· 已闲置 {minutes} 分钟\n"
+                    f"- 已拦下本轮冷读并已自动调度桌面 `/compact`；若桌面注入失败或被安全闸门拦住，请手动输入 `/compact <下一步>`，或**再发一次直接放行**并取消自动压缩。"
+                )
+            return (
+                f"**[Auto-Compact] Idle cold-read confirmation — desktop `/compact` auto-scheduled**\n"
+                f"- Current context: `{used_k} / {cap_k}` (**{pct_i}%**) · idle {minutes}m\n"
+                f"- Idle cold read blocked and desktop `/compact` has been automatically scheduled; if desktop injection fails or is held by a safety gate, run `/compact <next-step>` manually, or **resend once to cancel and proceed directly**."
             )
         if lang == "zh":
             return (
@@ -4143,17 +4209,19 @@ def _build_idle_cold_plain_block(tier: str, info: Dict[str, Any], lang: str) -> 
     pct_i = int(round(float(info.get("pct", 0.0))))
     minutes = _idle_minutes_label(info)
     if lang == "zh":
-        hint = (
-            "建议 handoff 开新会话或输入 /compact，再发一次将直接放行"
-            if tier == "handoff"
-            else "建议先输入 /compact 避免冷读，再发一次将直接放行"
-        )
+        if tier == "handoff":
+            hint = "建议 handoff 开新会话或输入 /compact，再发一次将直接放行"
+        elif tier == "high" and bool(info.get("autoCompactScheduled", False)):
+            hint = "已自动调度桌面 /compact；若桌面注入失败或被安全闸门拦截，请手动输入 /compact，再发一次将直接放行并取消自动压缩"
+        else:
+            hint = "建议先输入 /compact 避免冷读，再发一次将直接放行"
         return f"[Auto-Compact] 已拦下长时间闲置后的高成本冷读 ({pct_i}%, {used_k}/{cap_k}, 已闲置 {minutes} 分钟)：{hint}。"
-    hint = (
-        "handoff or /compact recommended; resend once to proceed"
-        if tier == "handoff"
-        else "run /compact to avoid the cold read, or resend once to proceed"
-    )
+    if tier == "handoff":
+        hint = "handoff or /compact recommended; resend once to proceed"
+    elif tier == "high" and bool(info.get("autoCompactScheduled", False)):
+        hint = "desktop /compact automatically scheduled (run /compact manually if held by a safety gate); resend once to cancel and proceed"
+    else:
+        hint = "run /compact to avoid the cold read, or resend once to proceed"
     return f"[Auto-Compact] Blocked costly cold read after long idle ({pct_i}%, {used_k}/{cap_k}, idle {minutes}m): {hint}."
 
 
@@ -4648,6 +4716,137 @@ def _maybe_respawn_queue_watcher(
         return True
     except Exception:
         return False
+
+
+def _build_desktop_compact_job(
+    conversation_id: str,
+    app_dir: Path,
+    st_path: Path,
+    summary: Dict[str, Any],
+    metrics: Dict[str, Any],
+    eff_cfg: Dict[str, Any],
+    total_input: int,
+    ctx_cap: int,
+    pct: float,
+    compactions: int,
+    lang_hint: str,
+) -> Dict[str, Any]:
+    wait_sec = max(0, int(float(eff_cfg.get("waitForFocusSeconds", DEFAULT_CONFIG["waitForFocusSeconds"]))))
+    bg_wait_sec = max(
+        0,
+        min(
+            86400,
+            int(float(eff_cfg.get("backgroundWaitSeconds", DEFAULT_CONFIG["backgroundWaitSeconds"]))),
+        ),
+    )
+    poll_sec = max(0.2, float(eff_cfg.get("focusPollSeconds", DEFAULT_CONFIG["focusPollSeconds"])))
+    raw_cache_hit = metrics.get("cacheHitPct")
+    return {
+        "conversationId": conversation_id,
+        "appDataDir": str(app_dir),
+        "statePath": str(st_path),
+        "expectedTitle": summary.get("title", ""),
+        "expectedGenIdx": metrics.get("lastGenIdx", -1),
+        "expectedCompactions": compactions,
+        "totalInput": total_input,
+        "ctxCap": ctx_cap,
+        "pct": round(pct, 1),
+        "cacheHitPct": round(float(raw_cache_hit), 1) if raw_cache_hit is not None else None,
+        "afkAutoFocus": bool(eff_cfg.get("afkAutoFocus", False)),
+        "afkIdleSeconds": int(eff_cfg.get("afkIdleSeconds", 45)),
+        "cfg": {
+            "settleDelaySeconds": eff_cfg.get(
+                "settleDelaySeconds", DEFAULT_CONFIG["settleDelaySeconds"]
+            ),
+            "waitForFocusSeconds": wait_sec,
+            "backgroundWaitSeconds": bg_wait_sec,
+            "focusPollSeconds": poll_sec,
+            "idleSeconds": eff_cfg.get("idleSeconds", DEFAULT_CONFIG["idleSeconds"]),
+            "requireForeground": eff_cfg.get(
+                "requireForeground", DEFAULT_CONFIG["requireForeground"]
+            ),
+            "requireTitleMatch": eff_cfg.get(
+                "requireTitleMatch", DEFAULT_CONFIG["requireTitleMatch"]
+            ),
+            "strictDraftCheck": eff_cfg.get(
+                "strictDraftCheck", DEFAULT_CONFIG["strictDraftCheck"]
+            ),
+            "commandText": eff_cfg.get("commandText", DEFAULT_CONFIG["commandText"]),
+            "desktopToast": bool(eff_cfg.get("desktopToast", False)),
+            "afkAutoFocus": bool(eff_cfg.get("afkAutoFocus", False)),
+            "afkIdleSeconds": int(eff_cfg.get("afkIdleSeconds", 45)),
+            "language": lang_hint,
+            "dryRun": eff_cfg.get("dryRun", DEFAULT_CONFIG["dryRun"]),
+        },
+    }
+
+
+def _schedule_desktop_compact_job(
+    job: Dict[str, Any],
+    *,
+    app_dir: Path,
+    st_path: Path,
+    conversation_id: str,
+    now_ts: float,
+    background_queue: bool,
+    launcher: Optional[Callable[[Dict[str, Any]], Any]] = None,
+    after_enqueue: Optional[Callable[[], None]] = None,
+) -> Tuple[bool, bool]:
+    """Queue or launch the desktop /compact worker. Returns (scheduled, queued)."""
+    job_cfg = job.get("cfg") if isinstance(job.get("cfg"), dict) else {}
+    wait_sec = max(0, int(float(job_cfg.get("waitForFocusSeconds", 180))))
+    bg_wait_sec = max(0, min(86400, int(float(job_cfg.get("backgroundWaitSeconds", 1800)))))
+
+    def _launch(launch_payload: Dict[str, Any], spawn: Callable[[], bool]) -> bool:
+        # Injected test launchers often return None (e.g. list.append); only False/raise means failed.
+        try:
+            if launcher is not None:
+                return launcher(launch_payload) is not False
+            return bool(spawn())
+        except Exception:
+            return False
+
+    if background_queue:
+        qpath = queue_file_path(app_dir)
+        bg_lock = bg_watcher_lock_path(qpath)
+        expires_at = now_ts + float(max(wait_sec, bg_wait_sec))
+        try:
+            enqueue_background_job(qpath, job, expires_at, now=now_ts)
+        except Exception:
+            try:
+                remove_from_queue(qpath, conversation_id)
+            except Exception:
+                pass
+            return False, False
+        if after_enqueue is not None:
+            try:
+                after_enqueue()
+            except Exception:
+                pass
+        if is_lock_file_active(bg_lock, BG_WATCHER_LOCK_MAX_AGE, now=now_ts):
+            return True, True
+        launch_payload = dict(
+            job,
+            mode="watch_queue",
+            queuePath=str(qpath),
+            lockPath=str(bg_lock),
+            enqueuedAt=now_ts,
+            expiresAt=expires_at,
+        )
+        if not _launch(launch_payload, lambda: spawn_queue_watcher(qpath, bg_lock)):
+            try:
+                remove_from_queue(qpath, conversation_id)
+            except Exception:
+                pass
+            return False, False
+        return True, True
+
+    max_lock_age = max(60.0, float(wait_sec) + 30.0)
+    if is_worker_lock_active(st_path, conversation_id, max_lock_age, now=now_ts):
+        return True, False
+    if not _launch(job, lambda: spawn_trigger_worker(job)):
+        return False, False
+    return True, False
 
 
 def _build_auto_handoff_reason(mode: str, info: Dict[str, Any], lang: str) -> str:
@@ -5292,8 +5491,6 @@ def evaluate_stop_hook(
 
         wait_sec = max(0, int(float(eff_cfg.get("waitForFocusSeconds", 180))))
         bg_queue_enabled = bool(eff_cfg.get("backgroundQueue", True))
-        bg_wait_sec = max(0, min(86400, int(float(eff_cfg.get("backgroundWaitSeconds", 1800)))))
-        poll_sec = max(0.2, float(eff_cfg.get("focusPollSeconds", 2.0)))
         last_attempt = max(
             float(conv_state.get("lastAttemptAt", 0.0)),
             float(conv_state.get("lastTriggerAttemptAt", 0.0)),
@@ -5335,85 +5532,60 @@ def evaluate_stop_hook(
             return allow
 
         lang_hint = detect_language(str(eff_cfg.get("language", "auto")), last_input)
-        job = {
-            "conversationId": conversation_id,
-            "appDataDir": str(app_dir),
-            "statePath": str(st_path),
-            "expectedTitle": summary.get("title", ""),
-            "expectedGenIdx": metrics.get("lastGenIdx", -1),
-            "expectedCompactions": compactions,
-            "totalInput": total_input,
-            "ctxCap": ctx_cap,
-            "pct": round(pct, 1),
-            "cacheHitPct": (
-                round(float(metrics["cacheHitPct"]), 1)
-                if metrics.get("cacheHitPct") is not None
-                else None
-            ),
-            "afkAutoFocus": bool(eff_cfg.get("afkAutoFocus", False)),
-            "afkIdleSeconds": int(eff_cfg.get("afkIdleSeconds", 45)),
-            "cfg": {
-                "settleDelaySeconds": eff_cfg["settleDelaySeconds"],
-                "waitForFocusSeconds": wait_sec,
-                "backgroundWaitSeconds": bg_wait_sec,
-                "focusPollSeconds": poll_sec,
-                "idleSeconds": eff_cfg["idleSeconds"],
-                "requireForeground": eff_cfg["requireForeground"],
-                "requireTitleMatch": eff_cfg["requireTitleMatch"],
-                "strictDraftCheck": eff_cfg["strictDraftCheck"],
-                "commandText": eff_cfg["commandText"],
-                "desktopToast": bool(eff_cfg.get("desktopToast", False)),
-                "afkAutoFocus": bool(eff_cfg.get("afkAutoFocus", False)),
-                "afkIdleSeconds": int(eff_cfg.get("afkIdleSeconds", 45)),
-                "language": lang_hint,
-                "dryRun": eff_cfg["dryRun"],
-            },
-        }
+        job = _build_desktop_compact_job(
+            conversation_id,
+            app_dir,
+            st_path,
+            summary,
+            metrics,
+            eff_cfg,
+            total_input,
+            ctx_cap,
+            pct,
+            compactions,
+            lang_hint,
+        )
 
         if bg_queue_enabled:
-            qpath = queue_file_path(app_dir)
-            bg_lock = bg_watcher_lock_path(qpath)
-            expires_at = now_ts + float(max(wait_sec, bg_wait_sec))
-            enqueue_background_job(qpath, job, expires_at, now=now_ts)
 
-            conv_state["compactionCount"] = compactions
-            conv_state["lastAttemptAt"] = now_ts
-            conv_state["lastTriggerAttemptAt"] = now_ts
-            conv_state["queuedAt"] = now_ts
-            conv_state["lastPct"] = round(pct, 1)
-            all_state[conversation_id] = conv_state
-            save_state(st_path, all_state)
-            state_dirty = False
-            if not bool(eff_cfg.get("dryRun", False)):
-                raw_hit = metrics.get("cacheHitPct")
-                _record_history_event(
-                    app_dir,
-                    {
-                        "ts": now_ts,
-                        "cidPrefix": conversation_id[:12],
-                        "action": "queued",
-                        "tier": "",
-                        "pct": round(pct, 1),
-                        "totalInput": total_input,
-                        "ctxCap": ctx_cap,
-                        "cacheHitPct": round(float(raw_hit), 1) if raw_hit is not None else None,
-                    },
-                )
-
-            watcher_active = is_lock_file_active(bg_lock, BG_WATCHER_LOCK_MAX_AGE, now=now_ts)
-            if not watcher_active:
-                if launcher is not None:
-                    launch_payload = dict(
-                        job,
-                        mode="watch_queue",
-                        queuePath=str(qpath),
-                        lockPath=str(bg_lock),
-                        enqueuedAt=now_ts,
-                        expiresAt=expires_at,
+            def _after_enqueue() -> None:
+                nonlocal state_dirty
+                conv_state["compactionCount"] = compactions
+                conv_state["lastAttemptAt"] = now_ts
+                conv_state["lastTriggerAttemptAt"] = now_ts
+                conv_state["queuedAt"] = now_ts
+                conv_state["lastPct"] = round(pct, 1)
+                all_state[conversation_id] = conv_state
+                save_state(st_path, all_state)
+                state_dirty = False
+                if not bool(eff_cfg.get("dryRun", False)):
+                    raw_hit = metrics.get("cacheHitPct")
+                    _record_history_event(
+                        app_dir,
+                        {
+                            "ts": now_ts,
+                            "cidPrefix": conversation_id[:12],
+                            "action": "queued",
+                            "tier": "",
+                            "pct": round(pct, 1),
+                            "totalInput": total_input,
+                            "ctxCap": ctx_cap,
+                            "cacheHitPct": (
+                                round(float(raw_hit), 1) if raw_hit is not None else None
+                            ),
+                        },
                     )
-                    launcher(launch_payload)
-                else:
-                    spawn_queue_watcher(qpath, bg_lock)
+
+            _schedule_desktop_compact_job(
+                job,
+                app_dir=app_dir,
+                st_path=st_path,
+                conversation_id=conversation_id,
+                now_ts=now_ts,
+                background_queue=True,
+                launcher=launcher,
+                after_enqueue=_after_enqueue,
+            )
             return allow
 
         conv_state["compactionCount"] = compactions
@@ -5423,9 +5595,15 @@ def evaluate_stop_hook(
         all_state[conversation_id] = conv_state
         save_state(st_path, all_state)
         state_dirty = False
-
-        launch_fn = launcher if launcher is not None else spawn_trigger_worker
-        launch_fn(job)
+        _schedule_desktop_compact_job(
+            job,
+            app_dir=app_dir,
+            st_path=st_path,
+            conversation_id=conversation_id,
+            now_ts=now_ts,
+            background_queue=False,
+            launcher=launcher,
+        )
         return allow
 
 
@@ -5491,6 +5669,7 @@ def evaluate_pre_hook(
     now: Optional[float] = None,
     toast_sender: Optional[Callable[[str, str], bool]] = None,
     ls_log_path: Optional[Path] = None,
+    launcher: Optional[Callable[[Dict[str, Any]], Any]] = None,
 ) -> Dict[str, Any]:
     if not isinstance(payload, dict) or payload.get("invocationNum", 0) != 0:
         return {}
@@ -5779,6 +5958,55 @@ def evaluate_pre_hook(
                 pass
             all_state[conversation_id] = conv_state
 
+    def _auto_schedule_desktop_compact(
+        eff_cfg: Dict[str, Any],
+        *,
+        total_in: int,
+        ctx_cap: int,
+        pct_val: float,
+        compactions: int,
+        lang_hint: str,
+    ) -> bool:
+        if live_metrics is None:
+            return False
+        job = _build_desktop_compact_job(
+            conversation_id,
+            app_dir,
+            st_path,
+            _summary_info(),
+            live_metrics,
+            eff_cfg,
+            total_in,
+            ctx_cap,
+            pct_val,
+            compactions,
+            lang_hint,
+        )
+        bg_queue_enabled = bool(eff_cfg.get("backgroundQueue", True))
+        scheduled, queued = _schedule_desktop_compact_job(
+            job,
+            app_dir=app_dir,
+            st_path=st_path,
+            conversation_id=conversation_id,
+            now_ts=now_ts,
+            background_queue=bg_queue_enabled,
+            launcher=launcher,
+        )
+        if scheduled:
+            conv_state["lastAttemptAt"] = now_ts
+            conv_state["lastTriggerAttemptAt"] = now_ts
+            conv_state["lastPct"] = round(pct_val, 1)
+            if queued:
+                conv_state["queuedAt"] = now_ts
+        elif bg_queue_enabled:
+            conv_state["queuedAt"] = 0
+        all_state[conversation_id] = conv_state
+        try:
+            _commit_state(conv_state)
+        except Exception:
+            pass
+        return scheduled
+
     # Account-switch cold-read guard (runs before first post-switch LLM call on existing conversations)
     account_switch_fired = False
     if (
@@ -5951,6 +6179,18 @@ def evaluate_pre_hook(
                             "cacheHitPct": round(float(raw_hit_sw), 1) if raw_hit_sw is not None else None,
                         },
                     )
+
+                auto_compact_scheduled = False
+                if should_block and tier == "high" and not at_handoff:
+                    auto_compact_scheduled = _auto_schedule_desktop_compact(
+                        eff_cfg,
+                        total_in=total_in,
+                        ctx_cap=ctx_cap,
+                        pct_val=pct_val,
+                        compactions=compactions,
+                        lang_hint=lang,
+                    )
+                info["autoCompactScheduled"] = bool(auto_compact_scheduled)
 
                 if should_block:
                     if notice_style == "off":
@@ -6352,6 +6592,18 @@ def evaluate_pre_hook(
                         },
                     )
 
+                auto_compact_scheduled = False
+                if should_block and tier == "high" and not at_handoff:
+                    auto_compact_scheduled = _auto_schedule_desktop_compact(
+                        eff_cfg,
+                        total_in=total_in,
+                        ctx_cap=ctx_cap,
+                        pct_val=pct_val,
+                        compactions=compactions,
+                        lang_hint=lang,
+                    )
+                info["autoCompactScheduled"] = bool(auto_compact_scheduled)
+
                 if should_block:
                     if notice_style == "off":
                         return {
@@ -6628,6 +6880,7 @@ def evaluate_pre_hook(
     now: Optional[float] = None,
     toast_sender: Optional[Callable[[str, str], bool]] = None,
     ls_log_path: Optional[Path] = None,
+    launcher: Optional[Callable[[Dict[str, Any]], Any]] = None,
 ) -> Dict[str, Any]:
     return _pre_hook_impl(
         payload,
@@ -6636,6 +6889,7 @@ def evaluate_pre_hook(
         now=now,
         toast_sender=toast_sender,
         ls_log_path=ls_log_path,
+        launcher=launcher,
     )
 
 
