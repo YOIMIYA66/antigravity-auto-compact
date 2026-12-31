@@ -8,6 +8,7 @@
     <a href="#工作原理架构图">架构图</a> ·
     <a href="#可视化设置面板mcp-app--v170">可视化设置</a> ·
     <a href="#切号冷读智能保护">切号保护</a> ·
+    <a href="#v1100-重点升级">v1.10.0 冷读拦截自动压缩</a> ·
     <a href="#v190-重点升级">v1.9.0 交接锁重武装与省流归因</a> ·
     <a href="#v180-切模型发前-0-token-软拦截与智能交接分流">v1.8.0 切模型守卫</a> ·
     <a href="#实测拐点与默认阈值">实测默认阈值</a> ·
@@ -87,6 +88,14 @@ Auto-Compact v1.7.0 内置零外部依赖的 **Antigravity MCP App** 可视化�
 `/compact` 输入永远豁免，并会将该次切号标记为已处理。`thresholdsByModel` 中任意模型规则均可覆盖 `accountSwitchThreshold`（例如 `{"claude":{"accountSwitchThreshold":"30%"}}`）。语言服务重启或日志轮转后，最近切号时间可通过 **72 小时缓存**（`~/.gemini/antigravity/.agy_last_account_switch.json`）恢复。与 Compact Guard 的协同通过按「会话 + 切号时间戳」的原子 `O_EXCL` claim 文件实现**无竞态去重**，保证同一轮只会有一个插件出卡片。
 
 `--doctor` 与可视化设置面板会展示每个会话的实时 `cacheHitPct`，以及 `accountSwitchStatus`（切号保护模式 + 512K 解析阈值）和 `accountSwitchLastAction` 遥测（`guard_blocked` / `advised` / `deduped_by_sibling` / `manual_compact`）。
+
+---
+
+## v1.10.0 重点升级
+
+- **冷读守卫拦停后自动触发桌面 `/compact`（零新增配置项）**：当 `PreInvocation` 因长时闲置（`idle_blocked`）或切号（`switch_blocked`）执行 0-Token 软拦截，且当前会话仍有压缩额度（`compactions < maxAutoCompactions` 或 `maxAutoCompactions == 0`，包含上下文已达/超过 `trigger` 的情形）时，插件在拦停冷读的同时直接自动调度现有五重安全闸门桌面 `/compact` 注入器（完整复用 `strictDraftCheck`、`requireTitleMatch`、`requireForeground`、`idleSeconds`、`settleDelaySeconds`、`afkAutoFocus`），告别反复手动敲 `/compact`。
+- **安全回滚、即时取消与人工拍板边界保留**：若桌面触发器启动失败（或后续被安全闸门拦截），自动回滚队列并退回提示手动输入 `/compact`；直接再发一次原消息会立即取消排队任务并放行。已达 `maxAutoCompactions` 上限（`at_handoff`）、切模型拦截（`model_switch_blocked`）以及非拦截提醒绝不自动触发桌面 `/compact`，完整保留人工拍板边界。
+- **全样式双语文案对齐**：`card`、`compact`、`detailed` 与 `noticeStyle: "off"` 纯文本拦截提示均已区分「已自动调度桌面 `/compact`」与「退回手动输入」中英文说明。
 
 ---
 
