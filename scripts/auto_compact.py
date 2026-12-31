@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "enabled": True,
@@ -151,6 +151,8 @@ SOFT_SKIP_OUTCOMES = frozenset({
 
 DEFAULT_CTX_CAP = 512_000
 COMPACTION_STEP_TYPE = 23
+TOKEN_SAVINGS_CACHE_FILENAME = ".agy_token_savings_cache.json"
+TOKEN_SAVINGS_CACHE_SCHEMA_VERSION = 1
 _CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
 _THRESH_RE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*(%|k|m)?\s*$", re.IGNORECASE)
 _SAFE_LOCK_PREFIX_RE = re.compile(r"[^A-Za-z0-9_-]")
@@ -1986,6 +1988,10 @@ _HANDOFF_LATCH_RESET_KEYS = (
     "autoHandoffTriggered",
     "autoHandoffTriggeredAt",
     "autoHandoffModeUsed",
+    "autoHandoffCompactions",
+    "autoHandoffGenCount",
+    "autoHandoffTotalInput",
+    "autoHandoffResetSeen",
     "handoffLimitReached",
     "bgStallSince",
 )
@@ -2382,7 +2388,11 @@ def _record_history_event(app_dir: Path, event: Dict[str, Any], max_entries: int
 # Read-only SQLite queries
 # ---------------------------------------------------------------------------
 
-def _open_readonly_sqlite(db_path: Path) -> Optional["sqlite3.Connection"]:
+def _open_readonly_sqlite(
+    db_path: Path,
+    *,
+    timeout: float = 0.5,
+) -> Optional["sqlite3.Connection"]:
     if not db_path.is_file():
         return None
     import sqlite3
@@ -2392,7 +2402,7 @@ def _open_readonly_sqlite(db_path: Path) -> Optional["sqlite3.Connection"]:
     for suffix in ("?mode=ro", "?mode=ro&immutable=1"):
         conn = None
         try:
-            conn = sqlite3.connect(f"file:{quoted}{suffix}", uri=True, timeout=0.5)
+            conn = sqlite3.connect(f"file:{quoted}{suffix}", uri=True, timeout=timeout)
             # Touch the schema (not just the server) so locked or non-SQLite files fall through
             conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
             return conn
@@ -3068,6 +3078,473 @@ def read_conversation_metrics(
             conn.close()
         except Exception:
             pass
+
+
+# ---------------------------------------------------------------------------
+# Incremental token-savings ROI & cache-miss attribution analytics
+# ---------------------------------------------------------------------------
+
+_TOKEN_SAVINGS_ATTR_BUCKETS = (
+    "newContent",
+    "compactionRebuild",
+    "modelSwitch",
+    "idleTtlOrCold",
+)
+_TOKEN_SAVINGS_ALL_BUCKETS = (
+    "newContent",
+    "compactionRebuild",
+    "modelSwitch",
+    "accountSwitch",
+    "idleTtlOrCold",
+)
+
+
+def _empty_token_savings_window() -> Dict[str, Any]:
+    return {
+        "conversations": 0,
+        "compactedConversations": 0,
+        "compactions": 0,
+        "matchedDrops": 0,
+        "positiveRoiDrops": 0,
+        "positiveRoiPct": 0.0,
+        "llmCalls": 0,
+        "totalInput": 0,
+        "cachedInput": 0,
+        "uncachedInput": 0,
+        "cacheHitPct": 0.0,
+        "grossInputAvoided": 0,
+        "netUncachedEquivSaved": 0,
+    }
+
+
+def _empty_cache_miss_attribution() -> Dict[str, Any]:
+    return {
+        "totalUncached": 0,
+        "buckets": {
+            name: {"calls": 0, "uncached": 0, "sharePct": 0.0}
+            for name in _TOKEN_SAVINGS_ALL_BUCKETS
+        },
+        "guardedEvents": {
+            "accountSwitchBlocked": 0,
+            "accountSwitchAdvised": 0,
+            "modelSwitchBlocked": 0,
+            "modelSwitchAdvised": 0,
+            "idleBlocked": 0,
+            "idleAdvised": 0,
+            "totalColdReadsGuarded": 0,
+            "estimatedColdReadTokensGuarded": 0,
+        },
+    }
+
+
+def _empty_token_savings_result() -> Dict[str, Any]:
+    return {
+        "schemaVersion": TOKEN_SAVINGS_CACHE_SCHEMA_VERSION,
+        "cacheStats": {"scannedDbs": 0, "cachedDbs": 0, "totalDbs": 0},
+        "tokenSavingsSummary": {
+            "last7d": _empty_token_savings_window(),
+            "last30d": _empty_token_savings_window(),
+            "lifetime": _empty_token_savings_window(),
+            "methodology": "dual_metric_uncached_equiv",
+        },
+        "cacheMissAttribution": _empty_cache_miss_attribution(),
+    }
+
+
+def _is_sharp_compaction_drop(prev_ti: int, curr_ti: int) -> bool:
+    return prev_ti >= 40_000 and curr_ti < prev_ti * 0.72 and (prev_ti - curr_ti) >= 20_000
+
+
+def _scan_conversation_db_for_token_savings(db_path: Path) -> Optional[Dict[str, Any]]:
+    conn = _open_readonly_sqlite(db_path, timeout=2.0)
+    if conn is None:
+        return None
+    try:
+        parsed: List[Dict[str, Any]] = []
+        try:
+            rows = conn.execute(
+                "SELECT idx, data FROM gen_metadata ORDER BY idx ASC"
+            ).fetchall()
+        except Exception:
+            rows = []
+        for _idx, data in rows:
+            if isinstance(data, memoryview):
+                data = data.tobytes()
+            if data is None:
+                continue
+            item = parse_gen_metadata(data)
+            if item is not None:
+                parsed.append(item)
+
+        compactions = 0
+        try:
+            has_steps = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps' LIMIT 1"
+            ).fetchone()
+            if has_steps is not None:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM steps WHERE step_type = ?",
+                    (COMPACTION_STEP_TYPE,),
+                ).fetchone()
+                if row and row[0]:
+                    compactions = int(row[0])
+        except Exception:
+            compactions = 0
+
+        drop_indices: List[int] = []
+        for i in range(1, len(parsed)):
+            prev_ti = int(parsed[i - 1].get("totalInput", 0) or 0)
+            curr_ti = int(parsed[i].get("totalInput", 0) or 0)
+            if _is_sharp_compaction_drop(prev_ti, curr_ti):
+                drop_indices.append(i)
+
+        matched_drops = 0
+        positive_roi_drops = 0
+        gross_input_avoided = 0
+        net_uncached_equiv_saved = 0
+        if compactions > 0:
+            for pos, drop_i in enumerate(drop_indices):
+                next_i = drop_indices[pos + 1] if pos + 1 < len(drop_indices) else len(parsed)
+                seg = parsed[drop_i:next_i]
+                prev_ti = int(parsed[drop_i - 1].get("totalInput", 0) or 0)
+                curr_m = parsed[drop_i]
+                curr_ti = int(curr_m.get("totalInput", 0) or 0)
+                drop_tok = prev_ti - curr_ti
+                cold_calls = sum(
+                    1 for x in seg[1:] if float(x.get("cacheHitPct", 0.0) or 0.0) < 50.0
+                )
+                warm_calls = max(0, len(seg) - 1 - cold_calls)
+                gross = drop_tok * len(seg)
+                compact_call_est = int(0.1 * prev_ti) + 12_000
+                net = int(
+                    round(
+                        drop_tok * (0.1 * warm_calls + 1.0 * cold_calls)
+                        - int(curr_m.get("uncached", 0) or 0)
+                        - compact_call_est
+                    )
+                )
+                gross_input_avoided += gross
+                net_uncached_equiv_saved += net
+                matched_drops += 1
+                if net > 0:
+                    positive_roi_drops += 1
+
+        drop_index_set = set(drop_indices)
+        attribution: Dict[str, Dict[str, int]] = {
+            name: {"calls": 0, "uncached": 0} for name in _TOKEN_SAVINGS_ATTR_BUCKETS
+        }
+        total_input_sum = 0
+        cached_sum = 0
+        uncached_sum = 0
+        for i, curr in enumerate(parsed):
+            row_ti = int(curr.get("totalInput", 0) or 0)
+            row_uncached = int(curr.get("uncached", 0) or 0)
+            row_cached = int(curr.get("cached", 0) or 0)
+            total_input_sum += row_ti
+            cached_sum += row_cached
+            uncached_sum += row_uncached
+            if row_ti <= 0 or row_uncached <= 0:
+                continue
+            hit = float(curr.get("cacheHitPct", 0.0) or 0.0)
+            if i == 0:
+                bucket = "newContent"
+            elif i in drop_index_set:
+                bucket = "compactionRebuild"
+            else:
+                prev = parsed[i - 1]
+                prev_model = canonical_model_key(prev.get("modelName"))
+                curr_model = canonical_model_key(curr.get("modelName"))
+                if prev_model and curr_model and prev_model != curr_model and hit < 50.0:
+                    bucket = "modelSwitch"
+                elif hit < 50.0 and row_ti >= 50_000:
+                    bucket = "idleTtlOrCold"
+                else:
+                    bucket = "newContent"
+            attribution[bucket]["calls"] += 1
+            attribution[bucket]["uncached"] += row_uncached
+
+        return {
+            "compactions": compactions,
+            "matchedDrops": matched_drops,
+            "positiveRoiDrops": positive_roi_drops,
+            "llmCalls": len(parsed),
+            "totalInput": total_input_sum,
+            "cachedInput": cached_sum,
+            "uncachedInput": uncached_sum,
+            "grossInputAvoided": gross_input_avoided,
+            "netUncachedEquivSaved": net_uncached_equiv_saved,
+            "attribution": attribution,
+        }
+    except Exception:
+        return None
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def compute_token_savings_and_attribution(
+    app_data_dir: Path,
+    *,
+    history_events: Optional[List[Dict[str, Any]]] = None,
+    now: Optional[float] = None,
+) -> Dict[str, Any]:
+    app_dir = Path(app_data_dir)
+    conversations_dir = app_dir / "conversations"
+    now_ts = float(now if now is not None else time.time())
+    cache_path = app_dir / TOKEN_SAVINGS_CACHE_FILENAME
+
+    db_paths: List[Tuple[str, Path]] = []
+    try:
+        if conversations_dir.is_dir():
+            for db_path in sorted(conversations_dir.glob("*.db")):
+                db_paths.append((db_path.stem, db_path))
+    except OSError:
+        db_paths = []
+
+    scanned_dbs = 0
+    cached_dbs = 0
+    pruned = 0
+    cache_missing = False
+    cache_entries: Dict[str, Any] = {}
+
+    lock = _locked_file(cache_path)
+    try:
+        lock.acquire()
+    except Exception:
+        pass
+    try:
+        try:
+            raw_cache = json.loads(_read_text_with_retry(cache_path))
+            if (
+                isinstance(raw_cache, dict)
+                and raw_cache.get("schemaVersion") == TOKEN_SAVINGS_CACHE_SCHEMA_VERSION
+                and isinstance(raw_cache.get("dbs"), dict)
+            ):
+                cache_entries = dict(raw_cache["dbs"])
+            else:
+                cache_missing = True
+        except FileNotFoundError:
+            cache_missing = True
+        except Exception:
+            cache_missing = True
+
+        valid_stems = {stem for stem, _ in db_paths}
+        for stale_key in [k for k in list(cache_entries.keys()) if k not in valid_stems]:
+            cache_entries.pop(stale_key, None)
+            pruned += 1
+
+        for stem, db_path in db_paths:
+            try:
+                st = db_path.stat()
+                mtime_ns = int(st.st_mtime_ns)
+                mtime = float(st.st_mtime)
+                size = int(st.st_size)
+            except OSError:
+                continue
+            cached = cache_entries.get(stem)
+            if (
+                isinstance(cached, dict)
+                and cached.get("mtimeNs") == mtime_ns
+                and cached.get("size") == size
+            ):
+                cached_dbs += 1
+                continue
+            scanned_dbs += 1
+            scanned = _scan_conversation_db_for_token_savings(db_path)
+            if scanned is None:
+                continue
+            entry: Dict[str, Any] = {
+                "mtimeNs": mtime_ns,
+                "mtime": mtime,
+                "size": size,
+            }
+            entry.update(scanned)
+            cache_entries[stem] = entry
+
+        dirty = scanned_dbs > 0 or pruned > 0 or cache_missing
+        if dirty:
+            try:
+                _atomic_write_json(
+                    cache_path,
+                    {
+                        "schemaVersion": TOKEN_SAVINGS_CACHE_SCHEMA_VERSION,
+                        "dbs": cache_entries,
+                    },
+                )
+            except Exception:
+                pass
+    finally:
+        try:
+            lock.release()
+        except Exception:
+            pass
+
+    entries: List[Dict[str, Any]] = []
+    for stem in sorted({stem for stem, _ in db_paths}):
+        entry = cache_entries.get(stem)
+        if isinstance(entry, dict):
+            entries.append(entry)
+
+    def _entry_int(entry: Dict[str, Any], key: str) -> int:
+        return _coerce_int_value(
+            entry.get(key, 0), 0, min_value=-(1 << 60), max_value=(1 << 60)
+        )
+
+    def _summarize_window(window_entries: List[Dict[str, Any]]) -> Dict[str, Any]:
+        matched = sum(_entry_int(e, "matchedDrops") for e in window_entries)
+        positive = sum(_entry_int(e, "positiveRoiDrops") for e in window_entries)
+        total_in = sum(_entry_int(e, "totalInput") for e in window_entries)
+        cached_in = sum(_entry_int(e, "cachedInput") for e in window_entries)
+        return {
+            "conversations": sum(
+                1 for e in window_entries if _entry_int(e, "llmCalls") > 0
+            ),
+            "compactedConversations": sum(
+                1 for e in window_entries if _entry_int(e, "compactions") > 0
+            ),
+            "compactions": sum(_entry_int(e, "compactions") for e in window_entries),
+            "matchedDrops": matched,
+            "positiveRoiDrops": positive,
+            "positiveRoiPct": round(100.0 * positive / matched, 1) if matched > 0 else 0.0,
+            "llmCalls": sum(_entry_int(e, "llmCalls") for e in window_entries),
+            "totalInput": total_in,
+            "cachedInput": cached_in,
+            "uncachedInput": sum(_entry_int(e, "uncachedInput") for e in window_entries),
+            "cacheHitPct": round(100.0 * cached_in / total_in, 1) if total_in > 0 else 0.0,
+            "grossInputAvoided": sum(
+                _entry_int(e, "grossInputAvoided") for e in window_entries
+            ),
+            "netUncachedEquivSaved": sum(
+                _entry_int(e, "netUncachedEquivSaved") for e in window_entries
+            ),
+        }
+
+    cutoff_7d = now_ts - 7 * 86400
+    cutoff_30d = now_ts - 30 * 86400
+    entries_7d = [
+        e
+        for e in entries
+        if _coerce_float_value(e.get("mtime", 0.0), 0.0, min_value=0.0) >= cutoff_7d
+    ]
+    entries_30d = [
+        e
+        for e in entries
+        if _coerce_float_value(e.get("mtime", 0.0), 0.0, min_value=0.0) >= cutoff_30d
+    ]
+
+    summary = {
+        "last7d": _summarize_window(entries_7d),
+        "last30d": _summarize_window(entries_30d),
+        "lifetime": _summarize_window(entries),
+        "methodology": "dual_metric_uncached_equiv",
+    }
+
+    attr_totals: Dict[str, Dict[str, int]] = {
+        name: {"calls": 0, "uncached": 0} for name in _TOKEN_SAVINGS_ATTR_BUCKETS
+    }
+    for entry in entries:
+        entry_attr = entry.get("attribution")
+        if not isinstance(entry_attr, dict):
+            continue
+        for name in _TOKEN_SAVINGS_ATTR_BUCKETS:
+            bucket = entry_attr.get(name)
+            if not isinstance(bucket, dict):
+                continue
+            attr_totals[name]["calls"] += _coerce_int_value(
+                bucket.get("calls", 0), 0, min_value=0
+            )
+            attr_totals[name]["uncached"] += _coerce_int_value(
+                bucket.get("uncached", 0), 0, min_value=0
+            )
+
+    events = history_events if history_events is not None else load_history(app_dir)
+    if not isinstance(events, list):
+        events = []
+    guarded = {
+        "accountSwitchBlocked": 0,
+        "accountSwitchAdvised": 0,
+        "modelSwitchBlocked": 0,
+        "modelSwitchAdvised": 0,
+        "idleBlocked": 0,
+        "idleAdvised": 0,
+        "totalColdReadsGuarded": 0,
+        "estimatedColdReadTokensGuarded": 0,
+    }
+    account_switch_calls = 0
+    account_switch_uncached = 0
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        action = str(ev.get("action", "") or "")
+        total_in_ev = _coerce_int_value(ev.get("totalInput", 0), 0, min_value=0)
+        if action == "switch_blocked":
+            guarded["accountSwitchBlocked"] += 1
+            guarded["estimatedColdReadTokensGuarded"] += total_in_ev
+        elif action == "switch_advised":
+            guarded["accountSwitchAdvised"] += 1
+            raw_hit = ev.get("cacheHitPct")
+            hit_val = _coerce_float_value(
+                raw_hit, 50.0, min_value=None, max_value=None
+            ) if raw_hit is not None else None
+            if hit_val is not None and hit_val < 50.0:
+                account_switch_calls += 1
+                account_switch_uncached += total_in_ev
+        elif action == "model_switch_blocked":
+            guarded["modelSwitchBlocked"] += 1
+            guarded["estimatedColdReadTokensGuarded"] += total_in_ev
+        elif action == "model_switch_advised":
+            guarded["modelSwitchAdvised"] += 1
+        elif action == "idle_blocked":
+            guarded["idleBlocked"] += 1
+            guarded["estimatedColdReadTokensGuarded"] += total_in_ev
+        elif action == "idle_advised":
+            guarded["idleAdvised"] += 1
+    guarded["totalColdReadsGuarded"] = (
+        guarded["accountSwitchBlocked"]
+        + guarded["accountSwitchAdvised"]
+        + guarded["modelSwitchBlocked"]
+        + guarded["modelSwitchAdvised"]
+        + guarded["idleBlocked"]
+        + guarded["idleAdvised"]
+    )
+
+    raw_buckets: Dict[str, Dict[str, int]] = {
+        "newContent": dict(attr_totals["newContent"]),
+        "compactionRebuild": dict(attr_totals["compactionRebuild"]),
+        "modelSwitch": dict(attr_totals["modelSwitch"]),
+        "accountSwitch": {"calls": account_switch_calls, "uncached": account_switch_uncached},
+        "idleTtlOrCold": dict(attr_totals["idleTtlOrCold"]),
+    }
+    total_uncached = sum(b["uncached"] for b in raw_buckets.values())
+    buckets: Dict[str, Dict[str, Any]] = {}
+    for name in _TOKEN_SAVINGS_ALL_BUCKETS:
+        data = raw_buckets[name]
+        buckets[name] = {
+            "calls": int(data["calls"]),
+            "uncached": int(data["uncached"]),
+            "sharePct": (
+                round(100.0 * data["uncached"] / total_uncached, 1)
+                if total_uncached > 0
+                else 0.0
+            ),
+        }
+
+    return {
+        "schemaVersion": TOKEN_SAVINGS_CACHE_SCHEMA_VERSION,
+        "cacheStats": {
+            "scannedDbs": scanned_dbs,
+            "cachedDbs": cached_dbs,
+            "totalDbs": len(db_paths),
+        },
+        "tokenSavingsSummary": summary,
+        "cacheMissAttribution": {
+            "totalUncached": int(total_uncached),
+            "buckets": buckets,
+            "guardedEvents": guarded,
+        },
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -4258,6 +4735,59 @@ def _build_auto_handoff_reason(mode: str, info: Dict[str, Any], lang: str) -> st
 # Hook evaluators (Stop + PreInvocation)
 # ---------------------------------------------------------------------------
 
+def _should_rearm_auto_handoff_latch(
+    conv_state: Dict[str, Any],
+    *,
+    compactions: int,
+    total_input: int,
+    ctx_cap: int,
+    gen_count: int,
+    trigger_tok: Optional[int],
+    eff_cfg: Dict[str, Any],
+    now_ts: float,
+) -> bool:
+    if not isinstance(conv_state, dict) or not conv_state.get("autoHandoffTriggered", False):
+        return False
+    if trigger_tok is None or trigger_tok <= 0:
+        return False
+
+    # Path A: post-standby compaction or context reset cycle
+    if bool(conv_state.get("autoHandoffResetSeen", False)) and total_input >= trigger_tok:
+        return True
+    raw_comp = conv_state.get("autoHandoffCompactions")
+    if (
+        isinstance(raw_comp, (int, float))
+        and not isinstance(raw_comp, bool)
+        and math.isfinite(float(raw_comp))
+        and float(raw_comp) >= 0
+        and float(raw_comp) == int(raw_comp)
+        and compactions > int(raw_comp)
+        and total_input >= trigger_tok
+    ):
+        return True
+
+    # Path B: same-cycle continued growth without /compact
+    prev_total = _coerce_int_value(conv_state.get("autoHandoffTotalInput"), 0, min_value=0)
+    prev_gen = _coerce_int_value(conv_state.get("autoHandoffGenCount"), 0, min_value=0)
+    if prev_total > 0 and prev_gen > 0:
+        growth_floor = prev_total + max(1, int(round(0.15 * max(1, int(ctx_cap)))))
+        if total_input >= max(trigger_tok, growth_floor) and gen_count >= prev_gen + 6:
+            min_gap = max(
+                60,
+                _coerce_int_value(
+                    eff_cfg.get("autoHandoffMinIntervalSeconds", 1800),
+                    1800,
+                    min_value=0,
+                ),
+            )
+            triggered_at = _coerce_float_value(
+                conv_state.get("autoHandoffTriggeredAt", 0.0), 0.0, min_value=0.0
+            )
+            if (now_ts - triggered_at) >= min_gap:
+                return True
+    return False
+
+
 def evaluate_stop_hook(
     payload: Dict[str, Any],
     cfg: Optional[Dict[str, Any]] = None,
@@ -4357,6 +4887,14 @@ def evaluate_stop_hook(
                 _set("lastOutcomeAt", 0)
                 _set("queuedAt", 0)
                 _set("bgStallSince", 0.0)
+            if conv_state.get("autoHandoffTriggered", False) and (
+                (reset_tok is not None and total_input < reset_tok)
+                or compactions
+                > _coerce_int_value(
+                    conv_state.get("autoHandoffCompactions"), compactions, min_value=0
+                )
+            ):
+                _set("autoHandoffResetSeen", True)
             if last_comp >= 0 and compactions != last_comp:
                 _set("compactionCount", compactions)
             remove_from_queue(queue_file_path(app_dir), conversation_id)
@@ -4365,6 +4903,21 @@ def evaluate_stop_hook(
         auto_ho_mode = str(eff_cfg.get("autoHandoffMode", "off")).strip().lower()
         if auto_ho_mode not in _VALID_AUTO_HANDOFF_MODES:
             auto_ho_mode = "off"
+
+        gen_count = _coerce_int_value(metrics.get("genCount", 0), 0, min_value=0)
+        if _should_rearm_auto_handoff_latch(
+            conv_state,
+            compactions=compactions,
+            total_input=total_input,
+            ctx_cap=ctx_cap,
+            gen_count=gen_count,
+            trigger_tok=trigger_tok,
+            eff_cfg=eff_cfg,
+            now_ts=now_ts,
+        ):
+            _set("autoHandoffTriggered", False)
+            _set("autoHandoffResetSeen", False)
+            _set("handoffNotified", False)
 
         compaction_ho_eligible = (
             auto_ho_mode in ("ask", "auto")
@@ -4399,7 +4952,6 @@ def evaluate_stop_hook(
             ),
             ctx_cap,
         )
-        gen_count = _coerce_int_value(metrics.get("genCount", 0), 0, min_value=0)
         headless_base_eligible = (
             not compaction_ho_eligible
             and bool(eff_cfg.get("headlessHandoffFallback", False))
@@ -4576,6 +5128,9 @@ def evaluate_stop_hook(
                     conv_state["autoHandoffModeUsed"] = auto_ho_mode
                     conv_state["autoHandoffModelUsed"] = model_slug
                     conv_state["autoHandoffCompactions"] = compactions
+                    conv_state["autoHandoffGenCount"] = gen_count
+                    conv_state["autoHandoffTotalInput"] = total_input
+                    conv_state["autoHandoffResetSeen"] = False
                     conv_state["autoHandoffTriggerKind"] = trigger_kind
                     conv_state["autoHandoffChainDepth"] = next_depth
                     conv_state["autoHandoffBudgetBlockReason"] = ""
@@ -5873,13 +6428,23 @@ def evaluate_pre_hook(
         trigger_tok_ho = parse_threshold(eff_cfg_ho.get("trigger", "55%"), ctx_cap)
         max_auto_ho = _coerce_int_value(eff_cfg_ho.get("maxAutoCompactions", 4), 4, min_value=0)
         budget_block_reason = str(conv_state.get("autoHandoffBudgetBlockReason") or "").strip()
+        ho_prev_compactions = conv_state.get("autoHandoffCompactions")
+        ho_latch_rearm_ready = bool(conv_state.get("autoHandoffResetSeen", False)) or (
+            isinstance(ho_prev_compactions, (int, float))
+            and not isinstance(ho_prev_compactions, bool)
+            and math.isfinite(float(ho_prev_compactions))
+            and float(ho_prev_compactions) >= 0
+            and float(ho_prev_compactions) == int(ho_prev_compactions)
+            and compactions_ho > int(ho_prev_compactions)
+        )
+        auto_ho_triggered_eff = bool(conv_state.get("autoHandoffTriggered", False)) and not ho_latch_rearm_ready
         auto_ho_armed = (
             bool(eff_cfg_ho.get("enabled", True))
             and auto_ho_mode in ("auto", "ask")
             and max_auto_ho > 0
             and compactions_ho >= max_auto_ho
             and trigger_tok_ho is not None
-            and not bool(conv_state.get("autoHandoffTriggered", False))
+            and not auto_ho_triggered_eff
             and not bool(budget_block_reason)
         )
         if auto_ho_armed:
@@ -6637,6 +7202,7 @@ def run_doctor(
     app_data_dir: Optional[Path] = None,
     live_probe: bool = True,
     _preloaded: Optional[Tuple[Dict[str, Any], Dict[str, Any]]] = None,
+    include_token_savings: bool = True,
 ) -> Dict[str, Any]:
     import platform
 
@@ -6722,6 +7288,22 @@ def run_doctor(
         log_path=ls_log, now=now_ts, cache_path=sw_cache, write_cache=False
     )
     history_events = load_history(resolved_app_dir)[:_HISTORY_MAX_ENTRIES]
+    if include_token_savings:
+        try:
+            token_savings = compute_token_savings_and_attribution(
+                resolved_app_dir,
+                history_events=history_events,
+                now=now_ts,
+            )
+        except Exception:
+            token_savings = _empty_token_savings_result()
+        token_savings_summary = token_savings.get("tokenSavingsSummary")
+        cache_miss_attribution = token_savings.get("cacheMissAttribution")
+        token_savings_cache_stats = token_savings.get("cacheStats")
+    else:
+        token_savings_summary = None
+        cache_miss_attribution = None
+        token_savings_cache_stats = {"scannedDbs": 0, "cachedDbs": 0, "totalDbs": 0}
     return {
         "version": VERSION,
         "pythonVersion": platform.python_version(),
@@ -6805,6 +7387,9 @@ def run_doctor(
         "siblingCompactGuardDetected": _detect_sibling_compact_guard(resolved_plugin_root, resolved_app_dir),
         "recentHistory": history_events,
         "historySummary": summarize_history(history_events),
+        "tokenSavingsSummary": token_savings_summary,
+        "cacheMissAttribution": cache_miss_attribution,
+        "tokenSavingsCacheStats": token_savings_cache_stats,
         "healthWarnings": compute_health_warnings(
             cfg,
             ls_log_found=ls_log.is_file(),

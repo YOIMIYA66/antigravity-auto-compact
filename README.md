@@ -8,6 +8,7 @@
     <a href="#architecture">Architecture</a> ·
     <a href="#visual-settings-panel-mcp-app--v170">Visual Settings</a> ·
     <a href="#account-switch-cold-read-guard">Switch Guard</a> ·
+    <a href="#whats-new-in-v190">v1.9.0 Standby Re-Arm &amp; Token-Savings ROI</a> ·
     <a href="#whats-new-in-v180">v1.8.0 Model-Switch Guard</a> ·
     <a href="#empirical-defaults-512k-replay">Empirical Defaults</a> ·
     <a href="#the-5-safety-gates">5 Safety Gates</a> ·
@@ -87,6 +88,14 @@ In `PreInvocation`, the guard applies a **3-tier strategy**:
 `/compact` input is always exempt and marks the pending switch as handled. Any model rule in `thresholdsByModel` can override `accountSwitchThreshold` (e.g. `{"claude":{"accountSwitchThreshold":"30%"}}`). After a language-server restart or log rotation, the last switch timestamp survives via a **72h cache** (`~/.gemini/antigravity/.agy_last_account_switch.json`). Coordination with Compact Guard is **race-free** via an atomic `O_EXCL` claim file per conversation/switch timestamp, so only one plugin emits the card.
 
 Live `cacheHitPct` and switch telemetry (`guard_blocked`, `advised`, `deduped_by_sibling`, `manual_compact`) are surfaced per conversation in `--doctor` and the Visual Settings Panel.
+
+---
+
+## What's New in v1.9.0
+
+- **Standby-Latch Re-Arm Fix**: After `autoHandoff` fires, the conversation latch is no longer permanent. When the user follows `resume: standby` and keeps working in the same conversation, the latch re-arms cleanly through two guarded paths while preserving same-turn anti-loop safety: **Path A** re-arms after a new `/compact` cycle or a drop below `resetBelow` followed by climbing back to `trigger`; **Path B** re-arms on same-cycle continued growth of `+15%` context above the prior handoff watermark plus at least 6 new generations and `autoHandoffMinIntervalSeconds` elapsed. Legacy persisted states containing only `{autoHandoffTriggered: true}` stay latched, global circuit breakers still apply, `PreInvocation` armed notices reflect re-arming, and `reset_handoff_latch` clears the new latch fields (`autoHandoffCompactions`, `autoHandoffGenCount`, `autoHandoffTotalInput`, `autoHandoffResetSeen`).
+- **Incremental Token-Savings ROI & 5-Category Cache-Miss Attribution**: New read-only, zero-dependency SQLite analytics engine (`compute_token_savings_and_attribution()`) backed by a shared incremental cache (`.agy_token_savings_cache.json`, `schemaVersion: 1`, mtime/size validated, locked and atomically written). It computes `last7d` / `last30d` / `lifetime` windows with a **dual metric** (`grossInputAvoided` context payload avoided and `netUncachedEquivSaved` uncached-equivalent net savings with KV-cache discount and compaction call cost), `positiveRoiPct`, and 5 honest cache-miss root causes (`newContent`, `compactionRebuild`, `modelSwitch`, `accountSwitch`, `idleTtlOrCold`) plus `guardedEvents` cold-read telemetry. It is **never called in hooks**, so hook latency is unchanged.
+- **Diagnostics, Settings MCP & UI**: `--doctor` exposes `tokenSavingsSummary`, `cacheMissAttribution`, and `tokenSavingsCacheStats`; the Visual Settings Panel Diagnostics tab adds a **Compaction ROI & Estimated Token Savings** card with a `7D` / `30D` / `All` selector and a **Cache-Miss Attribution (5 Root Causes)** breakdown with share bars; Copy Diagnostics includes compact ROI/attribution fields; `includeDoctor: false` fast saves skip all DB scanning.
 
 ---
 

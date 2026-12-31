@@ -8,6 +8,7 @@
     <a href="#工作原理架构图">架构图</a> ·
     <a href="#可视化设置面板mcp-app--v170">可视化设置</a> ·
     <a href="#切号冷读智能保护">切号保护</a> ·
+    <a href="#v190-重点升级">v1.9.0 交接锁重武装与省流归因</a> ·
     <a href="#v180-切模型发前-0-token-软拦截与智能交接分流">v1.8.0 切模型守卫</a> ·
     <a href="#实测拐点与默认阈值">实测默认阈值</a> ·
     <a href="#五重安全闸门windows--macos-完整对齐">五重安全闸门</a> ·
@@ -86,6 +87,14 @@ Auto-Compact v1.7.0 内置零外部依赖的 **Antigravity MCP App** 可视化�
 `/compact` 输入永远豁免，并会将该次切号标记为已处理。`thresholdsByModel` 中任意模型规则均可覆盖 `accountSwitchThreshold`（例如 `{"claude":{"accountSwitchThreshold":"30%"}}`）。语言服务重启或日志轮转后，最近切号时间可通过 **72 小时缓存**（`~/.gemini/antigravity/.agy_last_account_switch.json`）恢复。与 Compact Guard 的协同通过按「会话 + 切号时间戳」的原子 `O_EXCL` claim 文件实现**无竞态去重**，保证同一轮只会有一个插件出卡片。
 
 `--doctor` 与可视化设置面板会展示每个会话的实时 `cacheHitPct`，以及 `accountSwitchStatus`（切号保护模式 + 512K 解析阈值）和 `accountSwitchLastAction` 遥测（`guard_blocked` / `advised` / `deduped_by_sibling` / `manual_compact`）。
+
+---
+
+## v1.9.0 重点升级
+
+- **Standby 交接锁自动重武装修复**：`autoHandoff` 触发后不再永久锁死。当助手遵循 `resume: standby` 仅保存交接文档、用户继续在同一会话工作时，通过两条受控路径安全重武装并保留同回合防循环保护：**路径 A** 在出现新一次 `/compact` 或上下文跌破 `resetBelow` 后重新爬升回 `trigger` 时重武装；**路径 B** 在未手动 `/compact` 的同周期内上下文较上次交接水位再增长 `+15%`、且新增至少 6 次模型生成并超过 `autoHandoffMinIntervalSeconds` 时重武装。仅含 `{autoHandoffTriggered: true}` 的旧版状态保持锁定，全局熔断器继续生效，`PreInvocation` 就绪提醒同步反映重武装，`reset_handoff_latch` 也会清理新增字段（`autoHandoffCompactions`、`autoHandoffGenCount`、`autoHandoffTotalInput`、`autoHandoffResetSeen`）。
+- **增量式 Token 节省 ROI 与 5 类缓存未命中归因**：新增零依赖只读 SQLite 分析引擎（`compute_token_savings_and_attribution()`）及共享增量缓存（`.agy_token_savings_cache.json`，`schemaVersion: 1`，按 mtime/size 校验、加锁并原子写入）。提供 `last7d` / `last30d` / `lifetime` 三个时间窗口、**双口径指标**（`grossInputAvoided` 规避上下文载荷毛收益与 `netUncachedEquivSaved` 计入 KV 缓存折扣及压缩调用成本后的未缓存等价净节省）、`positiveRoiPct`，以及 5 类诚实归因（`newContent`、`compactionRebuild`、`modelSwitch`、`accountSwitch`、`idleTtlOrCold`）与 `guardedEvents` 冷读防护遥测。该引擎**绝不在 Hook 路径调用**，触发延迟保持不变。
+- **诊断、设置 MCP 与可视化面板**：`--doctor` 暴露 `tokenSavingsSummary`、`cacheMissAttribution` 与 `tokenSavingsCacheStats`；可视化设置面板「实时诊断」页新增带 `7D` / `30D` / `全部` 切换的**压缩收益与预估节省 Token** 卡片，以及带占比条的**缓存未命中归因（5 大根因）**列表；「复制诊断信息」包含精简 ROI 与归因字段；`includeDoctor: false` 快速保存不扫描任何数据库。
 
 ---
 

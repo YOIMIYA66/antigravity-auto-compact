@@ -1054,7 +1054,7 @@ class AutoCompactTests(unittest.TestCase):
                 "recentConversations",
             ):
                 self.assertIn(key, cli_report)
-            self.assertEqual(cli_report["version"], "1.8.0")
+            self.assertEqual(cli_report["version"], "1.9.0")
 
     def test_multi_conversation_background_queue_end_to_end(self) -> None:
         """Conversations A & B share one singleton watcher; switching B -> A compacts both and exits."""
@@ -8828,6 +8828,632 @@ class ModelSwitchGuardTests(unittest.TestCase):
             self.assertIn("UpdateConversation", reason)
             self.assertIn("annotations.pinned", reason)
             self.assertIn("annotations.conversationGroupId", reason)
+
+
+class StandbyLatchRearmTests(unittest.TestCase):
+    """v1.9.0: auto-handoff latch re-arms after standby without breaking same-turn anti-loop."""
+
+    _CFG = dict(
+        ac.DEFAULT_CONFIG,
+        autoHandoffMode="auto",
+        maxAutoCompactions=4,
+        minCallsSinceCompact=0,
+        autoHandoffMinIntervalSeconds=60,
+        autoHandoffMaxPerHour=10,
+        autoHandoffMaxPerDay=50,
+    )
+
+    def test_latch_persists_watermarks_and_rearms_via_new_compaction_or_reset_cycle(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "cid-rearm-path-a"
+            app_dir, art = create_mock_env(
+                tmp, cid, 50_000, 250_000, compactions=4, model_name="Gemini Neon (High)"
+            )
+            st_path = art / "scratch" / ".auto_compact_state.json"
+            payload = _stop_payload(cid, art, "继续推进")
+
+            res1 = ac.evaluate_stop_hook(
+                payload, cfg=dict(self._CFG), app_data_dir=app_dir, now=1000.0
+            )
+            self.assertEqual(res1.get("decision"), "continue")
+            st = ac.load_state(st_path)[cid]
+            self.assertTrue(st["autoHandoffTriggered"])
+            self.assertEqual(st["autoHandoffTriggeredAt"], 1000.0)
+            self.assertEqual(st["autoHandoffCompactions"], 4)
+            self.assertEqual(st["autoHandoffGenCount"], 1)
+            self.assertEqual(st["autoHandoffTotalInput"], 300_000)
+            self.assertFalse(st["autoHandoffResetSeen"])
+
+            # Same-turn re-evaluation must never loop.
+            res2 = ac.evaluate_stop_hook(
+                payload, cfg=dict(self._CFG), app_data_dir=app_dir, now=1010.0
+            )
+            self.assertEqual(res2, {"decision": "allow"})
+            self.assertTrue(ac.load_state(st_path)[cid]["autoHandoffTriggered"])
+
+            # Still latched: unchanged context, no new compaction, growth far below +15%.
+            create_mock_env(
+                tmp,
+                cid,
+                50_000,
+                250_000,
+                compactions=4,
+                extra_history=[(50_000, 250_000)] * 7,
+                model_name="Gemini Neon (High)",
+            )
+            res3 = ac.evaluate_stop_hook(
+                payload, cfg=dict(self._CFG), app_data_dir=app_dir, now=5000.0
+            )
+            self.assertEqual(res3, {"decision": "allow"})
+            st = ac.load_state(st_path)[cid]
+            self.assertTrue(st["autoHandoffTriggered"])
+            self.assertFalse(st.get("autoHandoffResetSeen", False))
+
+            # Path A (new compaction): 5 > autoHandoffCompactions(4) and >= trigger -> re-arm + fire.
+            create_mock_env(
+                tmp, cid, 50_000, 250_000, compactions=5, model_name="Gemini Neon (High)"
+            )
+            res4 = ac.evaluate_stop_hook(
+                payload, cfg=dict(self._CFG), app_data_dir=app_dir, now=6000.0
+            )
+            self.assertEqual(res4.get("decision"), "continue")
+            st = ac.load_state(st_path)[cid]
+            self.assertTrue(st["autoHandoffTriggered"])
+            self.assertEqual(st["autoHandoffTriggeredAt"], 6000.0)
+            self.assertEqual(st["autoHandoffCompactions"], 5)
+            self.assertEqual(st["autoHandoffTotalInput"], 300_000)
+            self.assertFalse(st["autoHandoffResetSeen"])
+            self.assertTrue(st["handoffNotified"])
+
+            # Drop below resetBelow (25% = 128k): reset cycle is seen, latch stays armed-off.
+            create_mock_env(
+                tmp, cid, 20_000, 80_000, compactions=5, model_name="Gemini Neon (High)"
+            )
+            res5 = ac.evaluate_stop_hook(
+                payload, cfg=dict(self._CFG), app_data_dir=app_dir, now=7000.0
+            )
+            self.assertEqual(res5, {"decision": "allow"})
+            st = ac.load_state(st_path)[cid]
+            self.assertTrue(st["autoHandoffTriggered"])
+            self.assertTrue(st["autoHandoffResetSeen"])
+
+            # Climbing back but still below trigger must NOT re-arm.
+            create_mock_env(
+                tmp, cid, 50_000, 150_000, compactions=5, model_name="Gemini Neon (High)"
+            )
+            res6 = ac.evaluate_stop_hook(
+                payload, cfg=dict(self._CFG), app_data_dir=app_dir, now=7100.0
+            )
+            self.assertEqual(res6, {"decision": "allow"})
+            st = ac.load_state(st_path)[cid]
+            self.assertTrue(st["autoHandoffTriggered"])
+            self.assertTrue(st["autoHandoffResetSeen"])
+
+            # Path A (reset cycle): back above trigger -> re-arm + fire again.
+            create_mock_env(
+                tmp, cid, 50_000, 250_000, compactions=5, model_name="Gemini Neon (High)"
+            )
+            res7 = ac.evaluate_stop_hook(
+                payload, cfg=dict(self._CFG), app_data_dir=app_dir, now=8000.0
+            )
+            self.assertEqual(res7.get("decision"), "continue")
+            st = ac.load_state(st_path)[cid]
+            self.assertTrue(st["autoHandoffTriggered"])
+            self.assertEqual(st["autoHandoffTriggeredAt"], 8000.0)
+            self.assertFalse(st["autoHandoffResetSeen"])
+
+            handoffs = [
+                e
+                for e in ac.load_history(app_dir)
+                if e.get("action") == "auto_handoff" and e.get("tier") == "auto"
+            ]
+            self.assertEqual(len(handoffs), 3)
+
+    def test_latch_rearms_only_on_meaningful_same_cycle_growth(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "cid-rearm-path-b"
+            app_dir, art = create_mock_env(
+                tmp, cid, 50_000, 250_000, compactions=4, model_name="Gemini Neon (High)"
+            )
+            st_path = art / "scratch" / ".auto_compact_state.json"
+            payload = _stop_payload(cid, art, "继续推进")
+            res1 = ac.evaluate_stop_hook(
+                payload, cfg=dict(self._CFG), app_data_dir=app_dir, now=1000.0
+            )
+            self.assertEqual(res1.get("decision"), "continue")
+            st = ac.load_state(st_path)[cid]
+            self.assertEqual(st["autoHandoffTotalInput"], 300_000)
+            self.assertEqual(st["autoHandoffGenCount"], 1)
+
+            # +15% growth floor: 300k + round(0.15 * 512k) = 376.8k -> 380k qualifies.
+            def rebuild(total_rows: int) -> None:
+                create_mock_env(
+                    tmp,
+                    cid,
+                    60_000,
+                    320_000,
+                    compactions=4,
+                    extra_history=[(60_000, 320_000)] * (total_rows - 1),
+                    model_name="Gemini Neon (High)",
+                )
+
+            # Enough growth but only 5 new generations (< 6) -> stay latched.
+            rebuild(6)
+            res = ac.evaluate_stop_hook(
+                payload, cfg=dict(self._CFG), app_data_dir=app_dir, now=5000.0
+            )
+            self.assertEqual(res, {"decision": "allow"})
+            self.assertTrue(ac.load_state(st_path)[cid]["autoHandoffTriggered"])
+
+            # Enough generations but growth below +15% -> stay latched.
+            create_mock_env(
+                tmp,
+                cid,
+                50_000,
+                270_000,
+                compactions=4,
+                extra_history=[(50_000, 270_000)] * 7,
+                model_name="Gemini Neon (High)",
+            )
+            res = ac.evaluate_stop_hook(
+                payload, cfg=dict(self._CFG), app_data_dir=app_dir, now=5000.0
+            )
+            self.assertEqual(res, {"decision": "allow"})
+            self.assertTrue(ac.load_state(st_path)[cid]["autoHandoffTriggered"])
+
+            # Enough growth + generations but min interval (60s) not elapsed -> stay latched.
+            rebuild(8)
+            res = ac.evaluate_stop_hook(
+                payload, cfg=dict(self._CFG), app_data_dir=app_dir, now=1030.0
+            )
+            self.assertEqual(res, {"decision": "allow"})
+            self.assertTrue(ac.load_state(st_path)[cid]["autoHandoffTriggered"])
+
+            # Path B satisfied -> re-arm and fire again with refreshed watermarks.
+            res = ac.evaluate_stop_hook(
+                payload, cfg=dict(self._CFG), app_data_dir=app_dir, now=5000.0
+            )
+            self.assertEqual(res.get("decision"), "continue")
+            st = ac.load_state(st_path)[cid]
+            self.assertTrue(st["autoHandoffTriggered"])
+            self.assertEqual(st["autoHandoffTriggeredAt"], 5000.0)
+            self.assertEqual(st["autoHandoffTotalInput"], 380_000)
+            self.assertEqual(st["autoHandoffGenCount"], 8)
+            self.assertFalse(st["autoHandoffResetSeen"])
+            self.assertEqual(st["autoHandoffCompactions"], 4)
+
+    def test_should_rearm_helper_gates_and_legacy_state_stays_latched(self) -> None:
+        eff_cfg = dict(self._CFG)
+        base = {
+            "autoHandoffTriggered": True,
+            "autoHandoffTriggeredAt": 1000.0,
+            "autoHandoffCompactions": 4,
+            "autoHandoffGenCount": 2,
+            "autoHandoffTotalInput": 300_000,
+            "autoHandoffResetSeen": False,
+        }
+
+        def should(state: dict, **over) -> bool:
+            kwargs = dict(
+                compactions=4,
+                total_input=300_000,
+                ctx_cap=512_000,
+                gen_count=2,
+                trigger_tok=281_600,
+                eff_cfg=eff_cfg,
+                now_ts=5000.0,
+            )
+            kwargs.update(over)
+            return ac._should_rearm_auto_handoff_latch(state, **kwargs)
+
+        # Not latched -> never re-arm.
+        self.assertFalse(should({}))
+        self.assertFalse(should(dict(base, autoHandoffTriggered=False)))
+        # Latched without change -> never re-arm.
+        self.assertFalse(should(base))
+        # Path A: reset seen + back above trigger.
+        self.assertFalse(should(dict(base, autoHandoffResetSeen=True), total_input=200_000))
+        self.assertTrue(should(dict(base, autoHandoffResetSeen=True)))
+        # Path A: new compaction + above trigger.
+        self.assertFalse(should(base, compactions=5, total_input=200_000))
+        self.assertTrue(should(base, compactions=5))
+        # Path B: growth + generations + min interval must all hold.
+        grown = dict(total_input=380_000, gen_count=8)
+        self.assertTrue(should(base, **grown))
+        self.assertFalse(should(base, **dict(grown, total_input=376_000)))
+        self.assertFalse(should(base, **dict(grown, gen_count=7)))
+        self.assertFalse(should(base, **grown, now_ts=1059.0))
+        self.assertFalse(should(base, **grown, trigger_tok=None))
+        # Path B enforces a 60s floor even when the configured min interval is 0.
+        self.assertFalse(
+            should(base, **grown, eff_cfg={"autoHandoffMinIntervalSeconds": 0}, now_ts=1059.0)
+        )
+        self.assertTrue(
+            should(base, **grown, eff_cfg={"autoHandoffMinIntervalSeconds": 0}, now_ts=1060.0)
+        )
+        # A larger configured min interval is honoured.
+        self.assertFalse(
+            should(
+                base,
+                **grown,
+                eff_cfg=dict(eff_cfg, autoHandoffMinIntervalSeconds=9000),
+                now_ts=5000.0,
+            )
+        )
+        self.assertTrue(
+            should(
+                base,
+                **grown,
+                eff_cfg=dict(eff_cfg, autoHandoffMinIntervalSeconds=9000),
+                now_ts=10_500.0,
+            )
+        )
+        # Legacy state with only the latch flag has no watermarks -> stays latched forever.
+        legacy = {"autoHandoffTriggered": True}
+        self.assertFalse(should(legacy, **grown))
+        self.assertFalse(should(legacy, compactions=9, total_input=500_000))
+        self.assertFalse(should(legacy, compactions=9, total_input=500_000, gen_count=50))
+
+        # End-to-end: a legacy latched conversation never re-fires in the Stop hook.
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "cid-rearm-legacy"
+            app_dir, art = create_mock_env(
+                tmp,
+                cid,
+                60_000,
+                320_000,
+                compactions=4,
+                extra_history=[(60_000, 320_000)] * 7,
+                model_name="Gemini Neon (High)",
+            )
+            ac.save_state(
+                art / "scratch" / ".auto_compact_state.json", {cid: {"autoHandoffTriggered": True}}
+            )
+            res = ac.evaluate_stop_hook(
+                _stop_payload(cid, art, "继续推进"),
+                cfg=dict(self._CFG),
+                app_data_dir=app_dir,
+                now=10_000_000.0,
+            )
+            self.assertEqual(res, {"decision": "allow"})
+            st = ac.load_state(art / "scratch" / ".auto_compact_state.json")[cid]
+            self.assertTrue(st["autoHandoffTriggered"])
+            self.assertNotIn("autoHandoffTotalInput", st)
+
+    def test_pre_hook_armed_notice_reflects_latch_rearm(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "cid-rearm-pre"
+            app_dir, art = create_mock_env(
+                tmp, cid, 50_000, 250_000, compactions=4, model_name="Gemini Neon (High)"
+            )
+            cfg = dict(self._CFG, autoHandoffMode="ask", deduplicateWithCompactGuard=False)
+            st_path = art / "scratch" / ".auto_compact_state.json"
+            latched = {
+                "autoHandoffTriggered": True,
+                "autoHandoffTriggeredAt": 1000.0,
+                "autoHandoffCompactions": 4,
+                "autoHandoffGenCount": 1,
+                "autoHandoffTotalInput": 300_000,
+                "autoHandoffResetSeen": False,
+                "handoffLimitReached": True,
+            }
+
+            def run(now: float) -> dict:
+                return ac.evaluate_pre_hook(
+                    _pre_payload(cid, art, "继续推进"), cfg=cfg, app_data_dir=app_dir, now=now
+                )
+
+            def last_tier() -> str:
+                events = [e for e in ac.load_history(app_dir) if e.get("action") == "handoff_limit"]
+                return str(events[0].get("tier")) if events else ""
+
+            # Latched and not re-armed -> legacy paused notice, not an armed handoff notice.
+            ac.save_state(st_path, {cid: dict(latched)})
+            self.assertNotEqual(run(2000.0), {})
+            self.assertEqual(last_tier(), "handoff")
+
+            # Reset cycle seen -> PreInvocation notice reflects the re-armed latch.
+            ac.save_state(st_path, {cid: dict(latched, autoHandoffResetSeen=True)})
+            self.assertNotEqual(run(3000.0), {})
+            self.assertEqual(last_tier(), "armed")
+
+            # New compaction recorded since the handoff -> armed as well.
+            create_mock_env(
+                tmp, cid, 50_000, 250_000, compactions=5, model_name="Gemini Neon (High)"
+            )
+            ac.save_state(st_path, {cid: dict(latched)})
+            self.assertNotEqual(run(4000.0), {})
+            self.assertEqual(last_tier(), "armed")
+
+    def test_reset_handoff_latch_clears_new_latch_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            app_dir = Path(td) / "antigravity"
+            cid = "handoff-rearm-0001"
+            scratch = app_dir / "brain" / cid / "scratch"
+            scratch.mkdir(parents=True)
+            st_path = scratch / ".auto_compact_state.json"
+            ac.save_state(
+                st_path,
+                {
+                    cid: {
+                        "autoHandoffTriggered": True,
+                        "autoHandoffTriggeredAt": 1234.0,
+                        "autoHandoffCompactions": 4,
+                        "autoHandoffGenCount": 9,
+                        "autoHandoffTotalInput": 300_000,
+                        "autoHandoffResetSeen": True,
+                        "compactionCount": 4,
+                    }
+                },
+            )
+            for key in (
+                "autoHandoffCompactions",
+                "autoHandoffGenCount",
+                "autoHandoffTotalInput",
+                "autoHandoffResetSeen",
+            ):
+                self.assertIn(key, ac._HANDOFF_LATCH_RESET_KEYS)
+            res = ac.reset_handoff_latch(app_dir, cid)
+            self.assertEqual(res.get("status"), "reset")
+            conv = ac.load_state(st_path)[cid]
+            for key in (
+                "autoHandoffTriggered",
+                "autoHandoffTriggeredAt",
+                "autoHandoffCompactions",
+                "autoHandoffGenCount",
+                "autoHandoffTotalInput",
+                "autoHandoffResetSeen",
+            ):
+                self.assertNotIn(key, conv)
+                self.assertIn(key, res["clearedKeys"])
+            self.assertEqual(conv.get("compactionCount"), 4)
+
+
+def _build_savings_db(
+    app_dir: Path,
+    cid: str,
+    rows: list[tuple[int, int, str]],
+    compactions: int,
+    mtime: float | None = None,
+) -> Path:
+    conv_dir = app_dir / "conversations"
+    conv_dir.mkdir(parents=True, exist_ok=True)
+    cdb = conv_dir / f"{cid}.db"
+    con = sqlite3.connect(cdb)
+    con.execute("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)")
+    con.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER)")
+    for i, (uncached, cached, model) in enumerate(rows):
+        con.execute(
+            "INSERT INTO gen_metadata VALUES (?, ?)",
+            (i, build_fake_gen_metadata(uncached, cached, model_name=model)),
+        )
+    for i in range(compactions):
+        con.execute("INSERT INTO steps VALUES (?, ?)", (i, ac.COMPACTION_STEP_TYPE))
+    con.commit()
+    con.close()
+    if mtime is not None:
+        os.utime(cdb, (mtime, mtime))
+    return cdb
+
+
+class TokenSavingsAttributionTests(unittest.TestCase):
+    """v1.9.0: incremental token-savings ROI + 5-category cache-miss attribution."""
+
+    # (uncached, cached, model) -> see assertions for the expected bucket of each row.
+    ROWS_A = [
+        (100_000, 0, "Gemini Neon (High)"),
+        (10_000, 190_000, "Gemini Neon (High)"),
+        (1_000, 199_000, "Gemini Neon (High)"),
+        (80_000, 20_000, "Gemini Neon (High)"),
+        (5_000, 95_000, "Gemini Neon (High)"),
+        (90_000, 10_000, "Claude Sonnet (High)"),
+        (55_000, 45_000, "Claude Sonnet (High)"),
+        (30_000, 50_000, "Claude Sonnet (High)"),
+    ]
+    EVENTS = [
+        {"ts": 1, "action": "switch_blocked", "totalInput": 120_000},
+        {"ts": 2, "action": "switch_advised", "totalInput": 90_000, "cacheHitPct": 30.0},
+        {"ts": 3, "action": "switch_advised", "totalInput": 50_000, "cacheHitPct": 90.0},
+        {"ts": 4, "action": "switch_advised", "totalInput": 50_000},
+        {"ts": 5, "action": "model_switch_blocked", "totalInput": 70_000},
+        {"ts": 6, "action": "model_switch_advised", "totalInput": 10_000},
+        {"ts": 7, "action": "idle_blocked", "totalInput": 40_000},
+        {"ts": 8, "action": "idle_advised", "totalInput": 5_000},
+    ]
+
+    def test_compute_token_savings_dual_metrics_windows_and_attribution(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            app_dir = Path(td) / "antigravity"
+            now = time.time()
+            _build_savings_db(app_dir, "conv-a", self.ROWS_A, compactions=2)
+            _build_savings_db(
+                app_dir, "conv-old", [(20_000, 0, "")], compactions=0, mtime=now - 40 * 86400
+            )
+
+            res = ac.compute_token_savings_and_attribution(
+                app_dir, history_events=self.EVENTS, now=now
+            )
+            self.assertEqual(res["schemaVersion"], ac.TOKEN_SAVINGS_CACHE_SCHEMA_VERSION)
+            self.assertEqual(ac.TOKEN_SAVINGS_CACHE_FILENAME, ".agy_token_savings_cache.json")
+            self.assertEqual(
+                res["cacheStats"], {"scannedDbs": 2, "cachedDbs": 0, "totalDbs": 2}
+            )
+
+            summary = res["tokenSavingsSummary"]
+            self.assertEqual(summary["methodology"], "dual_metric_uncached_equiv")
+            lifetime = summary["lifetime"]
+            self.assertEqual(lifetime["conversations"], 2)
+            self.assertEqual(lifetime["compactedConversations"], 1)
+            self.assertEqual(lifetime["compactions"], 2)
+            self.assertEqual(lifetime["matchedDrops"], 1)
+            self.assertEqual(lifetime["positiveRoiDrops"], 1)
+            self.assertEqual(lifetime["positiveRoiPct"], 100.0)
+            self.assertEqual(lifetime["llmCalls"], 9)
+            self.assertEqual(lifetime["totalInput"], 1_000_000)
+            self.assertEqual(lifetime["cachedInput"], 609_000)
+            self.assertEqual(lifetime["uncachedInput"], 391_000)
+            self.assertEqual(lifetime["cacheHitPct"], round(100.0 * 609_000 / 1_000_000, 1))
+            # Drop 200k -> 100k over a 5-call segment (2 warm, 2 cold):
+            #   gross = 100k * 5 ; net = 100k * (0.1*2 + 2) - 80k - (0.1*200k + 12k)
+            self.assertEqual(lifetime["grossInputAvoided"], 500_000)
+            self.assertEqual(lifetime["netUncachedEquivSaved"], 108_000)
+
+            for window in ("last7d", "last30d"):
+                recent = summary[window]
+                self.assertEqual(recent["conversations"], 1)
+                self.assertEqual(recent["compactedConversations"], 1)
+                self.assertEqual(recent["compactions"], 2)
+                self.assertEqual(recent["llmCalls"], 8)
+                self.assertEqual(recent["positiveRoiPct"], 100.0)
+                self.assertEqual(recent["grossInputAvoided"], 500_000)
+                self.assertEqual(recent["netUncachedEquivSaved"], 108_000)
+
+            attribution = res["cacheMissAttribution"]
+            buckets = attribution["buckets"]
+            self.assertEqual(
+                set(buckets),
+                {"newContent", "compactionRebuild", "modelSwitch", "accountSwitch", "idleTtlOrCold"},
+            )
+            self.assertEqual(attribution["totalUncached"], 481_000)
+            expected = {
+                "newContent": (6, 166_000),  # rows 0,1,2,4,7 + the single-call old DB
+                "compactionRebuild": (1, 80_000),
+                "modelSwitch": (1, 90_000),
+                "accountSwitch": (1, 90_000),  # only cold (cacheHitPct < 50) advised switches
+                "idleTtlOrCold": (1, 55_000),
+            }
+            for name, (calls, uncached) in expected.items():
+                self.assertEqual(
+                    buckets[name],
+                    {
+                        "calls": calls,
+                        "uncached": uncached,
+                        "sharePct": round(100.0 * uncached / 481_000, 1),
+                    },
+                    name,
+                )
+            self.assertAlmostEqual(
+                sum(b["sharePct"] for b in buckets.values()), 100.0, delta=0.2
+            )
+
+            self.assertEqual(
+                attribution["guardedEvents"],
+                {
+                    "accountSwitchBlocked": 1,
+                    "accountSwitchAdvised": 3,
+                    "modelSwitchBlocked": 1,
+                    "modelSwitchAdvised": 1,
+                    "idleBlocked": 1,
+                    "idleAdvised": 1,
+                    "totalColdReadsGuarded": 8,
+                    "estimatedColdReadTokensGuarded": 230_000,
+                },
+            )
+
+    def test_token_savings_cache_incremental_hit_invalidation_and_pruning(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            app_dir = Path(td) / "antigravity"
+            now = time.time()
+            _build_savings_db(app_dir, "conv-a", self.ROWS_A, compactions=2)
+            db_b = _build_savings_db(app_dir, "conv-b", [(20_000, 0, "")], compactions=0)
+            cache_path = app_dir / ac.TOKEN_SAVINGS_CACHE_FILENAME
+
+            first = ac.compute_token_savings_and_attribution(app_dir, now=now)
+            self.assertEqual(first["cacheStats"], {"scannedDbs": 2, "cachedDbs": 0, "totalDbs": 2})
+            self.assertTrue(cache_path.is_file())
+            cache = json.loads(cache_path.read_text(encoding="utf-8"))
+            self.assertEqual(cache["schemaVersion"], 1)
+            self.assertEqual(set(cache["dbs"]), {"conv-a", "conv-b"})
+            self.assertEqual(cache["dbs"]["conv-a"]["compactions"], 2)
+            self.assertEqual(cache["dbs"]["conv-a"]["netUncachedEquivSaved"], 108_000)
+            self.assertEqual(cache["dbs"]["conv-b"]["llmCalls"], 1)
+            self.assertIn("mtimeNs", cache["dbs"]["conv-a"])
+
+            # Unchanged DBs are served entirely from the mtime/size-validated cache.
+            second = ac.compute_token_savings_and_attribution(app_dir, now=now)
+            self.assertEqual(second["cacheStats"], {"scannedDbs": 0, "cachedDbs": 2, "totalDbs": 2})
+            self.assertEqual(second["tokenSavingsSummary"], first["tokenSavingsSummary"])
+            self.assertEqual(second["cacheMissAttribution"], first["cacheMissAttribution"])
+
+            # Modifying a DB invalidates only that entry.
+            con = sqlite3.connect(db_b)
+            con.execute(
+                "INSERT INTO gen_metadata VALUES (?, ?)",
+                (1, build_fake_gen_metadata(5_000, 5_000)),
+            )
+            con.commit()
+            con.close()
+            third = ac.compute_token_savings_and_attribution(app_dir, now=now)
+            self.assertEqual(third["cacheStats"], {"scannedDbs": 1, "cachedDbs": 1, "totalDbs": 2})
+            self.assertEqual(third["tokenSavingsSummary"]["lifetime"]["llmCalls"], 10)
+
+            # Deleted DBs are pruned from the cache and the window aggregates.
+            db_b.unlink()
+            fourth = ac.compute_token_savings_and_attribution(app_dir, now=now)
+            self.assertEqual(fourth["cacheStats"], {"scannedDbs": 0, "cachedDbs": 1, "totalDbs": 1})
+            self.assertEqual(fourth["tokenSavingsSummary"]["lifetime"]["llmCalls"], 8)
+            self.assertEqual(
+                set(json.loads(cache_path.read_text(encoding="utf-8"))["dbs"]), {"conv-a"}
+            )
+
+            # No conversations directory -> honest zeros; a missing cache file is written once.
+            empty_dir = Path(td) / "empty"
+            empty = ac.compute_token_savings_and_attribution(empty_dir, history_events=[], now=now)
+            self.assertEqual(empty["cacheStats"], {"scannedDbs": 0, "cachedDbs": 0, "totalDbs": 0})
+            self.assertEqual(empty["tokenSavingsSummary"]["lifetime"]["compactions"], 0)
+            self.assertEqual(empty["cacheMissAttribution"]["totalUncached"], 0)
+            for bucket in empty["cacheMissAttribution"]["buckets"].values():
+                self.assertEqual(bucket, {"calls": 0, "uncached": 0, "sharePct": 0.0})
+            empty_cache = json.loads(
+                (empty_dir / ac.TOKEN_SAVINGS_CACHE_FILENAME).read_text(encoding="utf-8")
+            )
+            self.assertEqual(empty_cache, {"schemaVersion": 1, "dbs": {}})
+            # Unwritable cache directory still returns computed results (fail-open).
+            with mock.patch.object(ac, "_atomic_write_json", side_effect=OSError("read-only")):
+                resilient = ac.compute_token_savings_and_attribution(
+                    app_dir, history_events=[], now=now
+                )
+            self.assertEqual(resilient["tokenSavingsSummary"]["lifetime"]["llmCalls"], 8)
+
+    def test_run_doctor_exposes_token_savings_fail_open(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            app_dir = tmp / "antigravity"
+            _build_savings_db(app_dir, "conv-a", self.ROWS_A, compactions=2)
+            report = ac.run_doctor(
+                workspace_dir=tmp / "ws",
+                plugin_root=tmp / "plugin",
+                user_cfg_file=tmp / "missing-user.json",
+                app_data_dir=app_dir,
+                live_probe=False,
+            )
+            self.assertEqual(report["version"], "1.9.0")
+            self.assertEqual(report["tokenSavingsCacheStats"]["totalDbs"], 1)
+            self.assertEqual(report["tokenSavingsSummary"]["lifetime"]["compactions"], 2)
+            self.assertEqual(report["tokenSavingsSummary"]["lifetime"]["netUncachedEquivSaved"], 108_000)
+            self.assertIn("accountSwitch", report["cacheMissAttribution"]["buckets"])
+            self.assertTrue((app_dir / ac.TOKEN_SAVINGS_CACHE_FILENAME).is_file())
+
+            with mock.patch.object(
+                ac, "compute_token_savings_and_attribution", side_effect=RuntimeError("boom")
+            ):
+                degraded = ac.run_doctor(
+                    workspace_dir=tmp / "ws",
+                    plugin_root=tmp / "plugin",
+                    user_cfg_file=tmp / "missing-user.json",
+                    app_data_dir=app_dir,
+                    live_probe=False,
+                )
+            self.assertEqual(
+                degraded["tokenSavingsCacheStats"],
+                {"scannedDbs": 0, "cachedDbs": 0, "totalDbs": 0},
+            )
+            self.assertIn("lifetime", degraded["tokenSavingsSummary"])
+            self.assertIn("buckets", degraded["cacheMissAttribution"])
 
 
 if __name__ == "__main__":
