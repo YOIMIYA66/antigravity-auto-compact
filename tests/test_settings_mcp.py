@@ -216,13 +216,15 @@ class SettingsMcpTests(unittest.TestCase):
                     "maxAutoCompactions",
                     "waitForFocusSeconds",
                     "backgroundWaitSeconds",
+                    "modelSwitchGuard",
+                    "modelSwitchThreshold",
                     "idleColdReadMinutes",
                     "idleColdReadMode",
                     "idleColdReadThreshold",
                 ],
             )
             self.assertEqual(snap["modelOverrideKeys"], snap["resolvableModelOverrideKeys"])
-            self.assertEqual(len(snap["modelOverrideKeys"]), 11)
+            self.assertEqual(len(snap["modelOverrideKeys"]), 13)
             doctor = snap["doctor"]
             for key in (
                 "backgroundQueueStatus",
@@ -1367,14 +1369,22 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertIn("WorkspaceRule", snap["lowerLayerModelKeys"])
         self.assertIn("DataRule", snap["lowerLayerModelKeys"])
         self.assertNotIn("UserOnly", snap["lowerLayerModelKeys"])
-        self.assertEqual(len(snap["modelOverrideKeys"]), 11)
-        for key in ("idleColdReadMinutes", "idleColdReadMode", "idleColdReadThreshold"):
+        self.assertEqual(len(snap["modelOverrideKeys"]), 13)
+        for key in (
+            "modelSwitchGuard",
+            "modelSwitchThreshold",
+            "idleColdReadMinutes",
+            "idleColdReadMode",
+            "idleColdReadThreshold",
+        ):
             self.assertIn(key, snap["modelOverrideKeys"])
 
         for preview_key in (
             "handoffPreviews",
             "accountSwitchPreviews",
             "accountSwitchAdvisePreviews",
+            "modelSwitchPreviews",
+            "modelSwitchAdvisePreviews",
             "idleColdReadPreviews",
             "idleColdReadAdvisePreviews",
         ):
@@ -2059,9 +2069,58 @@ console.log(JSON.stringify(result));
             "budgetTitle",
             "resetLatch",
             "resetLayersNote",
+            "msGuardTitle",
+            "previewTierModelSwitch",
+            "probeModelSwitchKey",
+            "msActionGuardBlocked",
+            "eventModelSwitchBlocked",
         ):
             self.assertIn(key, en_keys)
             self.assertIn(key, zh_keys)
+
+    def test_model_switch_settings_validation_and_snapshot(self) -> None:
+        res = _tool(
+            "save_settings",
+            {
+                "updates": {
+                    "modelSwitchGuard": "advise",
+                    "modelSwitchThreshold": "25%",
+                    "thresholdsByModel": {
+                        "claude": {
+                            "modelSwitchGuard": "guard",
+                            "modelSwitchThreshold": "20%",
+                        }
+                    },
+                }
+            },
+        )
+        self.assertFalse(res.get("isError", False))
+        snap = res["structuredContent"]["state"]
+        self.assertEqual(snap["effectiveConfig"]["modelSwitchGuard"], "advise")
+        self.assertEqual(snap["effectiveConfig"]["modelSwitchThreshold"], "25%")
+        self.assertEqual(snap["validModelSwitchModes"], ["guard", "advise", "off"])
+        self.assertEqual(snap["modelSwitchStatus"]["mode"], "advise")
+        self.assertEqual(snap["modelSwitchStatus"]["threshold"], "25%")
+        self.assertEqual(snap["resolvedAt512k"]["modelSwitchThreshold"]["tokens"], 128_000)
+        self.assertEqual(
+            snap["effectiveConfig"]["thresholdsByModel"]["claude"]["modelSwitchGuard"],
+            "guard",
+        )
+        self.assertEqual(
+            snap["effectiveConfig"]["thresholdsByModel"]["claude"]["modelSwitchThreshold"],
+            "20%",
+        )
+        self.assertIn("切模型", snap["modelSwitchPreviews"]["zh"]["card"])
+        self.assertIn("Model-Switch", snap["modelSwitchPreviews"]["en"]["card"])
+
+        # Reject invalid mode both globally and inside thresholdsByModel
+        bad_global = _tool("save_settings", {"updates": {"modelSwitchGuard": "invalid"}})
+        self.assertTrue(bad_global.get("isError", False))
+        bad_model = _tool(
+            "save_settings",
+            {"updates": {"thresholdsByModel": {"claude": {"modelSwitchGuard": "bogus"}}}},
+        )
+        self.assertTrue(bad_model.get("isError", False))
 
     def test_manifest_and_mcp_config(self) -> None:
         mcp_cfg = json.loads((ROOT / "mcp_config.json").read_text(encoding="utf-8"))
