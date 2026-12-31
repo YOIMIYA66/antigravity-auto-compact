@@ -1593,6 +1593,8 @@ console.log(JSON.stringify(result));
             [node_bin, str(harness_path)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
