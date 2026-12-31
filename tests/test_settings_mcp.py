@@ -1,4 +1,4 @@
-"""Unit tests for Auto-Compact v1.8.0 visual settings panel (MCP App)."""
+"""Unit tests for Auto-Compact v1.9.0 visual settings panel (MCP App)."""
 
 from __future__ import annotations
 
@@ -68,7 +68,7 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual(resp["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual(
             resp["result"]["serverInfo"],
-            {"name": "auto-compact-settings", "version": "1.8.0"},
+            {"name": "auto-compact-settings", "version": "1.9.0"},
         )
         self.assertEqual(resp["result"]["capabilities"], {"tools": {}, "resources": {}})
 
@@ -189,7 +189,7 @@ class SettingsMcpTests(unittest.TestCase):
             self.assertEqual(res["content"][0]["type"], "text")
             self.assertTrue(res["content"][0]["text"].strip())
             snap = res["structuredContent"]
-            self.assertEqual(snap["version"], "1.8.0")
+            self.assertEqual(snap["version"], "1.9.0")
             self.assertEqual(snap["effectiveConfig"]["trigger"], "55%")
             self.assertEqual(snap["defaults"]["trigger"], "55%")
             self.assertEqual(snap["defaults"]["noticeStyle"], "card")
@@ -753,7 +753,7 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual(len(lines), 4)
         responses = [json.loads(ln) for ln in lines]
         self.assertEqual([r["id"] for r in responses], [1, 2, 3, 4])
-        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.8.0")
+        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.9.0")
         self.assertEqual(
             [t["name"] for t in responses[1]["result"]["tools"]],
             [
@@ -770,7 +770,7 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual(contents["mimeType"], "text/html;profile=mcp-app")
         self.assertIn("ui/initialize", contents["text"])
         snap = responses[3]["result"]["structuredContent"]
-        self.assertEqual(snap["version"], "1.8.0")
+        self.assertEqual(snap["version"], "1.9.0")
         self.assertEqual(snap["effectiveConfig"]["trigger"], "55%")
 
     def test_node_launcher_stdio_when_node_available(self) -> None:
@@ -798,7 +798,7 @@ class SettingsMcpTests(unittest.TestCase):
         responses = [json.loads(ln) for ln in lines]
         self.assertEqual(len(responses), 2)
         self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "auto-compact-settings")
-        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.8.0")
+        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.9.0")
         self.assertEqual(len(responses[1]["result"]["tools"]), 7)
 
     # ------------------------------------------------------------------
@@ -863,8 +863,8 @@ class SettingsMcpTests(unittest.TestCase):
 
     def test_settings_ui_v150_polish_markers(self) -> None:
         html = (ROOT / "assets" / "settings-ui.html").read_text(encoding="utf-8")
-        self.assertIn('UI_VERSION = "1.8.0"', html)
-        self.assertIn("v1.8.0", html)
+        self.assertIn('UI_VERSION = "1.9.0"', html)
+        self.assertIn("v1.9.0", html)
         self.assertNotIn("1.5.0", html)
         self.assertNotIn("1.4.0", html)
         self.assertRegex(
@@ -1365,7 +1365,7 @@ class SettingsMcpTests(unittest.TestCase):
         finally:
             os.environ.pop("PLUGIN_DATA", None)
 
-        self.assertEqual(snap["version"], "1.8.0")
+        self.assertEqual(snap["version"], "1.9.0")
         self.assertIn("WorkspaceRule", snap["lowerLayerModelKeys"])
         self.assertIn("DataRule", snap["lowerLayerModelKeys"])
         self.assertNotIn("UserOnly", snap["lowerLayerModelKeys"])
@@ -1440,7 +1440,7 @@ class SettingsMcpTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
         responses = [json.loads(ln) for ln in proc.stdout.decode("utf-8").splitlines() if ln.strip()]
         self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "auto-compact-settings")
-        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.8.0")
+        self.assertEqual(responses[0]["result"]["serverInfo"]["version"], "1.9.0")
 
         src = launcher.read_text(encoding="utf-8")
         start = src.index('if (process.platform === "win32") {')
@@ -1555,7 +1555,7 @@ ac.setDraft({ trigger: "55%", accountSwitchThreshold: "40%", idleColdReadThresho
 const previewTenEn = ac.applyDraftToPreview(rawIdleEn, "idle_cold_read", "en");
 const handoffLocal = ac.localHandoffPreview("en", "card");
 ac.setState({
-  version: "1.8.0",
+  version: "1.9.0",
   effectiveConfig: { enabled: true, trigger: "55%", resetBelow: "25%", accountSwitchGuard: "guard", accountSwitchThreshold: "40%", idleColdReadMode: "advise", idleColdReadMinutes: 0, idleColdReadThreshold: "35%", backgroundQueue: true, dryRun: false },
   doctor: {
     recentConversations: [{ cidPrefix: "abc123def456", title: "Secret Project Title", pct: 50, ctxCap: 512000, cacheHitPct: 40, compactionCount: 2, lastOutcome: "compacted", handoffLimitReached: false }],
@@ -1609,9 +1609,9 @@ console.log(JSON.stringify(result));
         )
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
         data = json.loads(proc.stdout.strip().splitlines()[-1])
-        self.assertEqual(data["uiVersion"], "1.8.0")
+        self.assertEqual(data["uiVersion"], "1.9.0")
         self.assertEqual(data["enKeys"], data["zhKeys"])
-        self.assertEqual(data["diagVersion"], "1.8.0")
+        self.assertEqual(data["diagVersion"], "1.9.0")
         self.assertNotIn("title", data["diagRecent"])
         self.assertEqual(data["diagRecent"]["cidPrefix"], "abc123def456")
         self.assertIn("idle 25m", data["previewZeroEn"])
@@ -1805,7 +1805,7 @@ console.log(JSON.stringify(result));
 
     def test_settings_ui_v170_markers_ac_b7_and_afk(self) -> None:
         html = (ROOT / "assets" / "settings-ui.html").read_text(encoding="utf-8")
-        self.assertIn('UI_VERSION = "1.8.0"', html)
+        self.assertIn('UI_VERSION = "1.9.0"', html)
         self.assertIn('data-badge="headlessHandoffThreshold"', html)
         refresh_fn = re.search(r"function refreshLiveWidgets\(\) \{.*?\n  \}", html, re.S)
         self.assertIsNotNone(refresh_fn)
@@ -1871,7 +1871,7 @@ console.log(JSON.stringify(result));
             probe_mock.assert_not_called()
         self.assertFalse(fast.get("isError", False))
         snap = fast["structuredContent"]
-        self.assertEqual(snap["version"], "1.8.0")
+        self.assertEqual(snap["version"], "1.9.0")
         self.assertEqual(snap["doctor"]["liveProbe"], {"skipped": True})
         self.assertEqual(snap["effectiveConfig"]["trigger"], "55%")
 
@@ -1973,8 +1973,8 @@ console.log(JSON.stringify(result));
 
     def test_settings_ui_v172_markers_presets_and_i18n(self) -> None:
         html = (ROOT / "assets" / "settings-ui.html").read_text(encoding="utf-8")
-        self.assertIn('UI_VERSION = "1.8.0"', html)
-        self.assertIn("v1.8.0", html)
+        self.assertIn('UI_VERSION = "1.9.0"', html)
+        self.assertIn("v1.9.0", html)
         for marker in (
             "includeDoctor: false",
             "includeDoctor: true",
@@ -2138,7 +2138,7 @@ console.log(JSON.stringify(result));
             },
         )
         plugin = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(plugin["version"], "1.8.0")
+        self.assertEqual(plugin["version"], "1.9.0")
         self.assertEqual(plugin["version"], ac.VERSION)
         self.assertEqual(plugin["version"], sm.VERSION)
         prompts = plugin.get("suggestedPrompts", [])
@@ -2147,6 +2147,240 @@ console.log(JSON.stringify(result));
         launcher_src = (ROOT / "scripts" / "mcp_launcher.mjs").read_text(encoding="utf-8")
         self.assertIn("windowsHide: true", launcher_src)
         self.assertNotIn("windowsHide: false", launcher_src)
+
+    # ------------------------------------------------------------------
+    # v1.9.0 token-savings ROI & cache-miss attribution
+    # ------------------------------------------------------------------
+
+    def test_token_savings_snapshot_respects_include_doctor(self) -> None:
+        app_home = self.tmp / "home"
+        app_dir = app_home / ".gemini" / "antigravity"
+        (app_dir / "conversations").mkdir(parents=True)
+        cdb = app_dir / "conversations" / "conv-mcp-savings.db"
+
+        def enc(n: int) -> bytes:
+            out = bytearray()
+            while True:
+                out.append((n & 0x7F) | (0x80 if n >> 7 else 0))
+                n >>= 7
+                if not n:
+                    return bytes(out)
+
+        def varint(field: int, val: int) -> bytes:
+            return enc((field << 3) | 0) + enc(val)
+
+        def blob(field: int, payload: bytes) -> bytes:
+            return enc((field << 3) | 2) + enc(len(payload)) + payload
+
+        import sqlite3
+
+        usage = varint(2, 50_000) + varint(5, 50_000)  # uncached=50k cached=50k
+        row = blob(1, blob(4, usage))
+        con = sqlite3.connect(cdb)
+        con.execute("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)")
+        con.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER)")
+        con.execute("INSERT INTO gen_metadata VALUES (?, ?)", (0, row))
+        con.execute("INSERT INTO steps VALUES (?, ?)", (0, ac.COMPACTION_STEP_TYPE))
+        con.commit()
+        con.close()
+
+        with mock.patch.object(Path, "home", return_value=app_home):
+            with mock.patch.object(
+                ac,
+                "compute_token_savings_and_attribution",
+                side_effect=AssertionError("fast saves must not scan conversation DBs"),
+            ) as scan_mock:
+                fast = _tool("get_settings", {"includeDoctor": False})["structuredContent"]
+            scan_mock.assert_not_called()
+            self.assertIsNone(fast["tokenSavingsSummary"])
+            self.assertIsNone(fast["cacheMissAttribution"])
+            self.assertNotIn("token savings", sm._snapshot_summary(fast))
+
+            full = _tool("get_settings", {})["structuredContent"]
+            full_text = _tool("get_settings", {})["content"][0]["text"]
+
+        self.assertIsInstance(full["tokenSavingsSummary"], dict)
+        self.assertEqual(full["tokenSavingsSummary"]["methodology"], "dual_metric_uncached_equiv")
+        self.assertEqual(full["tokenSavingsSummary"]["lifetime"]["compactions"], 1)
+        self.assertEqual(full["tokenSavingsSummary"]["lifetime"]["llmCalls"], 1)
+        buckets = full["cacheMissAttribution"]["buckets"]
+        self.assertEqual(
+            set(buckets),
+            {"newContent", "compactionRebuild", "modelSwitch", "accountSwitch", "idleTtlOrCold"},
+        )
+        self.assertIn("tokenSavingsSummary", full["doctor"])
+        self.assertIn("Lifetime token savings: 1 compactions", sm._snapshot_summary(full))
+        self.assertIn("Lifetime token savings: 1 compactions", full_text)
+
+    def test_settings_ui_v190_savings_markers_and_i18n_parity(self) -> None:
+        html = (ROOT / "assets" / "settings-ui.html").read_text(encoding="utf-8")
+        self.assertIn('UI_VERSION = "1.9.0"', html)
+        for marker in (
+            'data-action="savings-window"',
+            "data-window=\"' + opt.id + '\"",
+            '{ id: "last7d", labelKey: "savingsWindow7d" }',
+            '{ id: "last30d", labelKey: "savingsWindow30d" }',
+            '{ id: "lifetime", labelKey: "savingsWindowLifetime" }',
+            'id="savingsRoiCard"',
+            'id="attributionCard"',
+            'if (action === "savings-window")',
+            "function formatTokenCount(value)",
+            "function buildFallbackTokenSavingsSummary()",
+            "function buildFallbackCacheMissAttribution()",
+            "tokenSavingsSummary: {",
+            "cacheMissAttribution: attribution,",
+            "savingsHtml +",
+        ):
+            self.assertTrue(marker in html, marker)
+        copy_diag = re.search(r"function buildDiagnosticsSummary\(\) \{.*?\n  \}", html, re.S)
+        self.assertIsNotNone(copy_diag)
+        self.assertIn("tokenSavingsSummary", copy_diag.group(0))
+        self.assertIn("cacheMissAttribution", copy_diag.group(0))
+        new_keys = (
+            "savingsTitle",
+            "savingsSub",
+            "savingsWindowAria",
+            "savingsWindow7d",
+            "savingsWindow30d",
+            "savingsWindowLifetime",
+            "savingsCompactionsLabel",
+            "savingsPositiveRoiLabel",
+            "savingsNetSavedLabel",
+            "savingsNetSavedHint",
+            "savingsGrossAvoidedLabel",
+            "savingsGrossAvoidedHint",
+            "savingsColdGuardedLabel",
+            "savingsColdGuardedTokens",
+            "savingsMethodHint",
+            "attributionTitle",
+            "attributionSub",
+            "attrNewContent",
+            "attrCompactionRebuild",
+            "attrModelSwitch",
+            "attrAccountSwitch",
+            "attrIdleTtlOrCold",
+            "attrCalls",
+            "attrUncachedTokens",
+        )
+        for key in new_keys:
+            self.assertEqual(len(re.findall(r"^\s+" + key + r": ", html, re.M)), 2, key)
+
+    def test_settings_ui_v190_token_savings_node_harness(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        html = (ROOT / "assets" / "settings-ui.html").read_text(encoding="utf-8")
+        scripts = re.findall(
+            r"<script(?![^>]*\bsrc\s*=)[^>]*>(.*?)</script>",
+            html,
+            re.S | re.I,
+        )
+        self.assertTrue(scripts)
+        script = scripts[0]
+        boot_marker = (
+            'if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);\n'
+            "  else boot();"
+        )
+        self.assertIn(boot_marker, script)
+        inject = (
+            "  globalThis.__ac = {\n"
+            "    I18N: I18N,\n"
+            "    UI_VERSION: UI_VERSION,\n"
+            "    formatTokenCount: formatTokenCount,\n"
+            "    buildFallbackTokenSavingsSummary: buildFallbackTokenSavingsSummary,\n"
+            "    buildFallbackCacheMissAttribution: buildFallbackCacheMissAttribution,\n"
+            "    buildDiagnosticsSummary: buildDiagnosticsSummary,\n"
+            "    setState: function (s) { state = s; },\n"
+            "    setDraft: function (d) { draft = d; }\n"
+            "  };"
+        )
+        patched = script.replace(boot_marker, inject)
+        preamble = """
+const noop = () => {};
+function makeEl() {
+  return {
+    addEventListener: noop, removeEventListener: noop, setAttribute: noop, removeAttribute: noop,
+    getAttribute: () => null, hasAttribute: () => false,
+    classList: { add: noop, remove: noop, toggle: noop, contains: () => false },
+    style: {}, focus: noop, select: noop, appendChild: noop, insertBefore: noop,
+    querySelector: () => null, querySelectorAll: () => [], closest: () => null,
+    innerHTML: "", textContent: ""
+  };
+}
+const winStub = { addEventListener: noop, parent: null, scrollY: 0, scrollTo: noop, innerWidth: 420, innerHeight: 800 };
+winStub.parent = winStub;
+const docStub = {
+  readyState: "complete", documentElement: makeEl(), body: makeEl(), title: "",
+  getElementById: () => makeEl(), querySelector: () => null, querySelectorAll: () => [],
+  createElement: () => makeEl(), createTextNode: () => makeEl(),
+  addEventListener: noop, execCommand: () => false
+};
+Object.defineProperty(globalThis, "window", { value: winStub, configurable: true, writable: true });
+Object.defineProperty(globalThis, "document", { value: docStub, configurable: true, writable: true });
+Object.defineProperty(globalThis, "navigator", {
+  value: { platform: "Win32", userAgent: "node-test", language: "en-US", clipboard: null },
+  configurable: true, writable: true
+});
+"""
+        epilogue = """
+const ac = globalThis.__ac;
+const fallback = ac.buildFallbackTokenSavingsSummary();
+const fallbackAttr = ac.buildFallbackCacheMissAttribution();
+ac.setState({
+  version: "1.9.0",
+  tokenSavingsSummary: {
+    last7d: {}, last30d: {},
+    lifetime: { compactions: 18, matchedDrops: 9, positiveRoiDrops: 7, positiveRoiPct: 77.8, grossInputAvoided: 74000000, netUncachedEquivSaved: 639600000, cacheHitPct: 82.3 },
+    methodology: "dual_metric_uncached_equiv"
+  },
+  cacheMissAttribution: fallbackAttr,
+  doctor: { recentConversations: [], liveProbe: {}, healthWarnings: [], historySummary: {} }
+});
+const diag = JSON.parse(ac.buildDiagnosticsSummary());
+console.log(JSON.stringify({
+  fmt: [
+    ac.formatTokenCount(639600000), ac.formatTokenCount(12400000), ac.formatTokenCount(450000),
+    ac.formatTokenCount(512), ac.formatTokenCount(-2000000), ac.formatTokenCount("x")
+  ],
+  windows: Object.keys(fallback).sort(),
+  fallbackBuckets: Object.keys(fallbackAttr.buckets).sort(),
+  guarded: fallbackAttr.guardedEvents.totalColdReadsGuarded,
+  diagLifetime: diag.tokenSavingsSummary.lifetime,
+  diagMethod: diag.tokenSavingsSummary.methodology,
+  diagBuckets: Object.keys(diag.cacheMissAttribution.buckets).sort(),
+  diagGuarded: diag.cacheMissAttribution.guardedEvents.estimatedColdReadTokensGuarded,
+  zhSavings: ac.I18N.zh.savingsTitle,
+  zhAttr: ac.I18N.zh.attrAccountSwitch,
+  enSavings: ac.I18N.en.savingsTitle
+}));
+"""
+        harness_path = self.tmp / "settings-ui-v190-harness.js"
+        harness_path.write_text(preamble + "\n" + patched + "\n" + epilogue, encoding="utf-8")
+        proc = subprocess.run(
+            [node_bin, str(harness_path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(data["fmt"], ["639.6M", "12.4M", "450K", "512", "-2.0M", "0"])
+        self.assertEqual(data["windows"], ["last30d", "last7d", "lifetime", "methodology"])
+        self.assertEqual(
+            data["fallbackBuckets"],
+            ["accountSwitch", "compactionRebuild", "idleTtlOrCold", "modelSwitch", "newContent"],
+        )
+        self.assertEqual(data["guarded"], 11)
+        self.assertEqual(data["diagLifetime"]["compactions"], 18)
+        self.assertEqual(data["diagLifetime"]["netUncachedEquivSaved"], 639600000)
+        self.assertEqual(data["diagMethod"], "dual_metric_uncached_equiv")
+        self.assertEqual(len(data["diagBuckets"]), 5)
+        self.assertEqual(data["diagGuarded"], 940000)
+        self.assertIn("压缩收益", data["zhSavings"])
+        self.assertIn("切号", data["zhAttr"])
+        self.assertIn("Compaction ROI", data["enSavings"])
 
 
 if __name__ == "__main__":

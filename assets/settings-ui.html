@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Auto-Compact Settings</title>
-<!-- Auto-Compact Settings UI v1.8.0 -->
+<!-- Auto-Compact Settings UI v1.9.0 -->
 <style>
 :root {
   color-scheme: light dark;
@@ -824,6 +824,14 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
 .warn-bullet { flex: 0 0 auto; font-weight: 700; }
 .history-strip { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .history-summary { white-space: normal; overflow-wrap: anywhere; }
+.attrib-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.attrib-row { display: flex; flex-direction: column; gap: 5px; }
+.attrib-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.attrib-name { font-size: 12.5px; font-weight: 620; }
+.attrib-meta { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.attrib-bar { height: 8px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.attrib-fill { height: 100%; border-radius: 999px; background: var(--brand); }
+.group-head .seg { flex: 0 0 auto; }
 
 .session-list { display: flex; flex-direction: column; gap: 8px; }
 .session-item {
@@ -984,7 +992,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   "use strict";
 
   var APP_URI = "ui://auto-compact/settings.html";
-  var UI_VERSION = "1.8.0";
+  var UI_VERSION = "1.9.0";
   var SAMPLE_CAP = 512000;
   var SMALL_CAP = 200000;
   var LARGE_CAP = 1000000;
@@ -1402,6 +1410,30 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       historyTitle: "Event history ROI",
       historySummaryLine: "Recent: {a} auto-compacts · {c} cold reads guarded · {h} handoffs",
       historyQueuedLabel: "{q} queued",
+      savingsTitle: "Compaction ROI & Estimated Token Savings",
+      savingsSub: "Read-only SQLite analytics across local conversations. Hook latency is unchanged (never called in hooks).",
+      savingsWindowAria: "Token savings window",
+      savingsWindow7d: "7D",
+      savingsWindow30d: "30D",
+      savingsWindowLifetime: "All",
+      savingsCompactionsLabel: "Compactions",
+      savingsPositiveRoiLabel: "Positive ROI",
+      savingsNetSavedLabel: "Est. Net Saved",
+      savingsNetSavedHint: "Uncached-equivalent estimate (warm hits 10%, cold 100%, minus rebuild & compaction call).",
+      savingsGrossAvoidedLabel: "Context Payload Avoided",
+      savingsGrossAvoidedHint: "Secondary gross metric before KV-cache discount and compaction cost.",
+      savingsColdGuardedLabel: "Cold Reads Guarded",
+      savingsColdGuardedTokens: "Est. tokens guarded: {t}",
+      savingsMethodHint: "Methodology: dual_metric_uncached_equiv — compaction ROI counts sharp context drops (≥40k → <72%), and cold reads are grouped into 5 root causes.",
+      attributionTitle: "Cache-Miss Attribution (5 Root Causes)",
+      attributionSub: "Share of lifetime uncached (non-KV-cached) input tokens by root cause.",
+      attrNewContent: "New Content",
+      attrCompactionRebuild: "Compaction Rebuild",
+      attrModelSwitch: "Model Switch",
+      attrAccountSwitch: "Account Switch",
+      attrIdleTtlOrCold: "Idle TTL / Cold Read",
+      attrCalls: "{n} calls",
+      attrUncachedTokens: "{t} uncached",
       historyEvents: "Recent sanitized events ({n})",
       eventAutoCompact: "auto-compact",
       eventQueued: "queued",
@@ -1784,6 +1816,30 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       historyTitle: "事件历史概览",
       historySummaryLine: "近期：{a} 次自动压缩 · {c} 次冷读防护 · {h} 次交接提醒",
       historyQueuedLabel: "{q} 次排队",
+      savingsTitle: "压缩收益与预估节省 Token",
+      savingsSub: "基于本地会话 SQLite 的只读统计；Hook 路径绝不调用，触发延迟保持不变。",
+      savingsWindowAria: "节省统计时间窗口",
+      savingsWindow7d: "近 7 天",
+      savingsWindow30d: "近 30 天",
+      savingsWindowLifetime: "全部",
+      savingsCompactionsLabel: "压缩次数",
+      savingsPositiveRoiLabel: "正收益占比",
+      savingsNetSavedLabel: "预估净节省",
+      savingsNetSavedHint: "未缓存等价口径估算（热命中按 10%，冷读按 100%，已扣除重建与压缩调用成本）。",
+      savingsGrossAvoidedLabel: "规避上下文载荷",
+      savingsGrossAvoidedHint: "未计 KV 缓存折扣与压缩成本的毛收益参考值。",
+      savingsColdGuardedLabel: "拦下冷读次数",
+      savingsColdGuardedTokens: "已保护 Token 估算：{t}",
+      savingsMethodHint: "口径：dual_metric_uncached_equiv —— 压缩收益识别显著上下文下降（≥40k → <72%），冷读按 5 类根因归类。",
+      attributionTitle: "缓存未命中归因（5 大根因）",
+      attributionSub: "全生命周期未缓存（非 KV 缓存命中）输入 Token 按根因占比。",
+      attrNewContent: "新增内容",
+      attrCompactionRebuild: "压缩重建",
+      attrModelSwitch: "切模型",
+      attrAccountSwitch: "切号",
+      attrIdleTtlOrCold: "久置 TTL / 冷读",
+      attrCalls: "{n} 次调用",
+      attrUncachedTokens: "{t} 未缓存",
       historyEvents: "近期脱敏事件（{n}）",
       eventAutoCompact: "自动压缩",
       eventQueued: "已入队",
@@ -1907,6 +1963,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   var advOpen = false;
   var breakersOpen = false;
   var previewTier = "skip";
+  var savingsWindow = "lifetime";
   var rulerCap = SAMPLE_CAP;
   var hostCapabilities = null;
   var containerDimensions = null;
@@ -2066,6 +2123,106 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var h = Math.floor(m / 60);
     var rem = m % 60;
     return rem ? h + "h " + rem + "m" : h + "h";
+  }
+
+  function formatTokenCount(value) {
+    var n = Number(value);
+    if (!isFinite(n)) n = 0;
+    var neg = n < 0;
+    n = Math.abs(n);
+    var out;
+    if (n >= 1000000000) out = (n / 1000000000).toFixed(1) + "B";
+    else if (n >= 1000000) out = (n / 1000000).toFixed(1) + "M";
+    else if (n >= 1000) out = Math.round(n / 1000) + "K";
+    else out = String(Math.round(n));
+    return (neg ? "-" : "") + out;
+  }
+
+  function emptyTokenSavingsWindow() {
+    return {
+      conversations: 0,
+      compactedConversations: 0,
+      compactions: 0,
+      matchedDrops: 0,
+      positiveRoiDrops: 0,
+      positiveRoiPct: 0,
+      llmCalls: 0,
+      totalInput: 0,
+      cachedInput: 0,
+      uncachedInput: 0,
+      cacheHitPct: 0,
+      grossInputAvoided: 0,
+      netUncachedEquivSaved: 0
+    };
+  }
+
+  function buildFallbackTokenSavingsSummary() {
+    var last7 = emptyTokenSavingsWindow();
+    last7.conversations = 2;
+    last7.compactedConversations = 1;
+    last7.compactions = 3;
+    last7.matchedDrops = 2;
+    last7.positiveRoiDrops = 2;
+    last7.positiveRoiPct = 100;
+    last7.llmCalls = 88;
+    last7.totalInput = 24000000;
+    last7.cachedInput = 20000000;
+    last7.uncachedInput = 4000000;
+    last7.cacheHitPct = 83.3;
+    last7.grossInputAvoided = 9000000;
+    last7.netUncachedEquivSaved = 1500000;
+    var last30 = emptyTokenSavingsWindow();
+    last30.conversations = 4;
+    last30.compactedConversations = 3;
+    last30.compactions = 9;
+    last30.matchedDrops = 5;
+    last30.positiveRoiDrops = 4;
+    last30.positiveRoiPct = 80;
+    last30.llmCalls = 240;
+    last30.totalInput = 68000000;
+    last30.cachedInput = 56000000;
+    last30.uncachedInput = 12000000;
+    last30.cacheHitPct = 82.4;
+    last30.grossInputAvoided = 34000000;
+    last30.netUncachedEquivSaved = 6200000;
+    var lifetime = emptyTokenSavingsWindow();
+    lifetime.conversations = 6;
+    lifetime.compactedConversations = 4;
+    lifetime.compactions = 18;
+    lifetime.matchedDrops = 9;
+    lifetime.positiveRoiDrops = 7;
+    lifetime.positiveRoiPct = 77.8;
+    lifetime.llmCalls = 412;
+    lifetime.totalInput = 124000000;
+    lifetime.cachedInput = 102000000;
+    lifetime.uncachedInput = 22000000;
+    lifetime.cacheHitPct = 82.3;
+    lifetime.grossInputAvoided = 74000000;
+    lifetime.netUncachedEquivSaved = 12400000;
+    return { last7d: last7, last30d: last30, lifetime: lifetime, methodology: "dual_metric_uncached_equiv" };
+  }
+
+  function buildFallbackCacheMissAttribution() {
+    return {
+      totalUncached: 22000000,
+      buckets: {
+        newContent: { calls: 120, uncached: 9000000, sharePct: 40.9 },
+        compactionRebuild: { calls: 18, uncached: 4000000, sharePct: 18.2 },
+        modelSwitch: { calls: 9, uncached: 3000000, sharePct: 13.6 },
+        accountSwitch: { calls: 4, uncached: 2000000, sharePct: 9.1 },
+        idleTtlOrCold: { calls: 6, uncached: 4000000, sharePct: 18.2 }
+      },
+      guardedEvents: {
+        accountSwitchBlocked: 2,
+        accountSwitchAdvised: 3,
+        modelSwitchBlocked: 1,
+        modelSwitchAdvised: 2,
+        idleBlocked: 1,
+        idleAdvised: 2,
+        totalColdReadsGuarded: 11,
+        estimatedColdReadTokensGuarded: 940000
+      }
+    };
   }
 
   function rowsFromMap(map) {
@@ -2345,6 +2502,9 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       };
     });
     var bg = doc.backgroundQueueStatus || {};
+    var savingsSummary = doc.tokenSavingsSummary || (state && state.tokenSavingsSummary) || {};
+    var attribution = doc.cacheMissAttribution || (state && state.cacheMissAttribution) || {};
+    var lifetimeSavings = savingsSummary.lifetime || {};
     var payload = {
       app: "Auto-Compact",
       version: appVersion(),
@@ -2373,6 +2533,19 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       autoHandoffStatus: doc.autoHandoffStatus || (state && state.autoHandoffStatus) || {},
       healthWarnings: warnings,
       historySummary: doc.historySummary || (state && state.historySummary) || {},
+      tokenSavingsSummary: {
+        methodology: savingsSummary.methodology || "",
+        lifetime: {
+          compactions: lifetimeSavings.compactions || 0,
+          matchedDrops: lifetimeSavings.matchedDrops || 0,
+          positiveRoiDrops: lifetimeSavings.positiveRoiDrops || 0,
+          positiveRoiPct: lifetimeSavings.positiveRoiPct || 0,
+          grossInputAvoided: lifetimeSavings.grossInputAvoided || 0,
+          netUncachedEquivSaved: lifetimeSavings.netUncachedEquivSaved || 0,
+          cacheHitPct: lifetimeSavings.cacheHitPct || 0
+        }
+      },
+      cacheMissAttribution: attribution,
       backgroundQueue: {
         watcherActive: !!bg.watcherActive,
         queuedCount: bg.queuedCount != null ? bg.queuedCount : (bg.queuedConversations || []).length
@@ -2799,6 +2972,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       afkIdleSeconds: 45,
       recentHistory: [],
       historySummary: { totalEvents: 0, autoCompacts: 0, queued: 0, coldReadsGuarded: 0, handoffs: 0 },
+      tokenSavingsSummary: buildFallbackTokenSavingsSummary(),
+      cacheMissAttribution: buildFallbackCacheMissAttribution(),
       healthWarnings: [],
       doctor: {
         liveProbe: { supported: true, processName: "antigravity.exe", windowTitle: "Antigravity Preview", isAntigravityForeground: true, idleSeconds: 1.2 },
@@ -2824,6 +2999,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         backgroundQueueStatus: { watcherActive: false, queuedCount: 0, queuedConversations: [] },
         recentHistory: [],
         historySummary: { totalEvents: 0, autoCompacts: 0, queued: 0, coldReadsGuarded: 0, handoffs: 0 },
+        tokenSavingsSummary: buildFallbackTokenSavingsSummary(),
+        cacheMissAttribution: buildFallbackCacheMissAttribution(),
         healthWarnings: [],
         recentConversations: []
       },
@@ -3898,6 +4075,14 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var warnings = doc.healthWarnings || state.healthWarnings || [];
     var historyEvents = doc.recentHistory || state.recentHistory || [];
     var hs = doc.historySummary || state.historySummary || {};
+    var savingsSummary = doc.tokenSavingsSummary || (state && state.tokenSavingsSummary) || {};
+    var attribution = doc.cacheMissAttribution || (state && state.cacheMissAttribution) || {};
+    var savingsWin = (savingsWindow === "last7d" || savingsWindow === "last30d" || savingsWindow === "lifetime")
+      ? savingsWindow
+      : "lifetime";
+    var savingsData = savingsSummary[savingsWin] || {};
+    var attrBuckets = attribution.buckets || {};
+    var guardedEvents = attribution.guardedEvents || {};
     var bgStatus = doc.backgroundQueueStatus || {};
     var queuedPrefixes = {};
     (bgStatus.queuedConversations || []).forEach(function (q) {
@@ -3949,6 +4134,83 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
             (Number(hs.totalEvents || 0) > 0 ? '<span class="pill pill-muted">' + esc(Number(hs.totalEvents || 0) + ' ' + t("eventOther")) + '</span>' : '') +
           '</div>' +
           historyListHtml +
+        '</div>' +
+      '</section>';
+
+    var savingsRanges = [
+      { id: "last7d", labelKey: "savingsWindow7d" },
+      { id: "last30d", labelKey: "savingsWindow30d" },
+      { id: "lifetime", labelKey: "savingsWindowLifetime" }
+    ];
+    var savingsRangeBtns = savingsRanges.map(function (opt) {
+      var active = savingsWin === opt.id;
+      return '<button type="button" class="chip' + (active ? " active" : "") + '" data-action="savings-window" data-window="' + opt.id + '" aria-pressed="' + (active ? "true" : "false") + '">' + esc(t(opt.labelKey)) + '</button>';
+    }).join("");
+    var savingsCompactions = Number(savingsData.compactions || 0);
+    var savingsPositivePct = Number(savingsData.positiveRoiPct || 0);
+    if (!isFinite(savingsPositivePct)) savingsPositivePct = 0;
+    var savingsNetSaved = Number(savingsData.netUncachedEquivSaved || 0);
+    var savingsGrossAvoided = Number(savingsData.grossInputAvoided || 0);
+    var coldGuardedCalls = Number(guardedEvents.totalColdReadsGuarded || 0);
+    var coldGuardedTokens = Number(guardedEvents.estimatedColdReadTokensGuarded || 0);
+
+    var attrDefs = [
+      { id: "newContent", labelKey: "attrNewContent" },
+      { id: "compactionRebuild", labelKey: "attrCompactionRebuild" },
+      { id: "modelSwitch", labelKey: "attrModelSwitch" },
+      { id: "accountSwitch", labelKey: "attrAccountSwitch" },
+      { id: "idleTtlOrCold", labelKey: "attrIdleTtlOrCold" }
+    ];
+    var attrRowsHtml = attrDefs.map(function (b) {
+      var bucketData = attrBuckets[b.id] || {};
+      var share = Number(bucketData.sharePct || 0);
+      if (!isFinite(share)) share = 0;
+      var clamped = Math.max(0, Math.min(100, share));
+      var calls = Number(bucketData.calls || 0);
+      var uncached = Number(bucketData.uncached || 0);
+      return '<div class="attrib-row" data-bucket="' + esc(b.id) + '">' +
+        '<div class="attrib-head">' +
+          '<span class="attrib-name">' + esc(t(b.labelKey)) + '</span>' +
+          '<span class="attrib-meta mono">' + esc(t("attrCalls", { n: calls })) + ' · ' + esc(t("attrUncachedTokens", { t: formatTokenCount(uncached) })) + ' · ' + esc(share.toFixed(1) + "%") + '</span>' +
+        '</div>' +
+        '<div class="attrib-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + clamped.toFixed(1) + '">' +
+          '<div class="attrib-fill" style="width:' + clamped.toFixed(1) + '%"></div>' +
+        '</div>' +
+      '</div>';
+    }).join("");
+
+    var savingsHtml =
+      '<section class="panel-group" id="savingsRoiCard">' +
+        '<div class="group-head">' +
+          '<h2 class="group-title">' + esc(t("savingsTitle")) + '</h2>' +
+          '<div class="seg" role="group" aria-label="' + esc(t("savingsWindowAria")) + '">' + savingsRangeBtns + '</div>' +
+        '</div>' +
+        '<div class="group-body">' +
+          '<div class="field-hint" style="margin-bottom:8px;">' + esc(t("savingsSub")) + '</div>' +
+          '<div class="probe-grid">' +
+            '<div class="probe-cell"><div class="probe-key">' + esc(t("savingsCompactionsLabel")) + '</div>' +
+              '<div class="probe-val mono">' + esc(String(savingsCompactions)) + '</div></div>' +
+            '<div class="probe-cell"><div class="probe-key">' + esc(t("savingsPositiveRoiLabel")) + '</div>' +
+              '<div class="probe-val mono">' + esc(savingsPositivePct.toFixed(1) + "%") + '</div></div>' +
+            '<div class="probe-cell"><div class="probe-key">' + esc(t("savingsNetSavedLabel")) + '</div>' +
+              '<div class="probe-val mono">' + esc(formatTokenCount(savingsNetSaved)) + '</div>' +
+              '<div class="field-hint">' + esc(t("savingsNetSavedHint")) + '</div></div>' +
+            '<div class="probe-cell"><div class="probe-key">' + esc(t("savingsGrossAvoidedLabel")) + '</div>' +
+              '<div class="probe-val mono">' + esc(formatTokenCount(savingsGrossAvoided)) + '</div>' +
+              '<div class="field-hint">' + esc(t("savingsGrossAvoidedHint")) + '</div></div>' +
+            '<div class="probe-cell"><div class="probe-key">' + esc(t("savingsColdGuardedLabel")) + '</div>' +
+              '<div class="probe-val mono">' + esc(String(coldGuardedCalls)) + '</div>' +
+              (coldGuardedTokens > 0 ? '<div class="field-hint">' + esc(t("savingsColdGuardedTokens", { t: formatTokenCount(coldGuardedTokens) })) + '</div>' : '') +
+            '</div>' +
+          '</div>' +
+          '<div class="field-hint" style="margin-top:8px;">' + esc(t("savingsMethodHint")) + '</div>' +
+        '</div>' +
+      '</section>' +
+      '<section class="panel-group" id="attributionCard">' +
+        '<div class="group-head"><h2 class="group-title">' + esc(t("attributionTitle")) + '</h2></div>' +
+        '<div class="group-body">' +
+          '<div class="field-hint" style="margin-bottom:8px;">' + esc(t("attributionSub")) + '</div>' +
+          '<div class="attrib-list">' + attrRowsHtml + '</div>' +
         '</div>' +
       '</section>';
 
@@ -4180,6 +4442,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       diagToolbar +
       warnHtml +
       historyHtml +
+      savingsHtml +
       '<section class="panel-group">' +
         '<div class="group-head">' +
           '<h2 class="group-title">' + esc(t("probeTitle")) + '</h2>' +
@@ -4834,6 +5097,15 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         rulerCap = capVal;
         renderAll();
         focusSelector('[data-action="set-ruler-cap"][data-cap="' + capVal + '"]');
+      }
+      return;
+    }
+    if (action === "savings-window") {
+      var win = target.getAttribute("data-window");
+      if (win === "last7d" || win === "last30d" || win === "lifetime") {
+        savingsWindow = win;
+        renderAll();
+        focusSelector('[data-action="savings-window"][data-window="' + win + '"]');
       }
       return;
     }

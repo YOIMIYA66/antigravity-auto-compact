@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Auto-Compact v1.8.0 visual settings panel MCP App server (stdlib only).
+"""Auto-Compact v1.9.0 visual settings panel MCP App server (stdlib only).
 
 Implements:
 - MCP 2025-03-26 stdio JSON-RPC (newline-delimited UTF-8)
@@ -27,7 +27,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import auto_compact as ac  # noqa: E402
 
 SERVER_NAME = "auto-compact-settings"
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 PROTOCOL_VERSION = "2025-03-26"
 _SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26")
 UI_PROTOCOL_VERSION = "2026-01-26"
@@ -541,6 +541,7 @@ def build_state_snapshot(
         user_cfg_file=ufile,
         live_probe=bool(include_doctor),
         _preloaded=(cfg, sources),
+        include_token_savings=bool(include_doctor),
     )
     if "liveProbe" not in doctor:
         doctor["liveProbe"] = doctor.get("liveDesktopProbe")
@@ -615,6 +616,16 @@ def build_state_snapshot(
     afk_idle_seconds = doctor.get("afkIdleSeconds")
     if not isinstance(afk_idle_seconds, int) or isinstance(afk_idle_seconds, bool):
         afk_idle_seconds = cfg.get("afkIdleSeconds", ac.DEFAULT_CONFIG["afkIdleSeconds"])
+    if include_doctor:
+        token_savings_summary = doctor.get("tokenSavingsSummary")
+        if not isinstance(token_savings_summary, dict):
+            token_savings_summary = None
+        cache_miss_attribution = doctor.get("cacheMissAttribution")
+        if not isinstance(cache_miss_attribution, dict):
+            cache_miss_attribution = None
+    else:
+        token_savings_summary = None
+        cache_miss_attribution = None
     doctor["recentHistory"] = recent_history
     doctor["historySummary"] = history_summary
     doctor["healthWarnings"] = health_warnings
@@ -699,6 +710,8 @@ def build_state_snapshot(
         "afkIdleSeconds": afk_idle_seconds,
         "recentHistory": recent_history,
         "historySummary": history_summary,
+        "tokenSavingsSummary": token_savings_summary,
+        "cacheMissAttribution": cache_miss_attribution,
         "healthWarnings": health_warnings,
         "noticePreviews": notice_previews,
         "idleColdReadPreviews": idle_cold_read_previews,
@@ -716,6 +729,24 @@ def _snapshot_summary(snap: Dict[str, Any]) -> str:
     resolved = snap.get("resolvedAt512k", {})
     trigger_label = resolved.get("trigger", {}).get("label", cfg.get("trigger"))
     reset_label = resolved.get("resetBelow", {}).get("label", cfg.get("resetBelow"))
+    savings_line = ""
+    savings_summary = snap.get("tokenSavingsSummary")
+    if isinstance(savings_summary, dict):
+        lifetime = savings_summary.get("lifetime")
+        if isinstance(lifetime, dict):
+            lifetime_compactions = ac._coerce_int_value(
+                lifetime.get("compactions", 0), 0, min_value=0
+            )
+            lifetime_net_saved = ac._coerce_int_value(
+                lifetime.get("netUncachedEquivSaved", 0),
+                0,
+                min_value=-(1 << 60),
+                max_value=1 << 60,
+            )
+            savings_line = (
+                f" Lifetime token savings: {lifetime_compactions} compactions, "
+                f"est. net saved {lifetime_net_saved} uncached-equiv tokens."
+            )
     return (
         f"Auto-Compact v{snap.get('version', VERSION)} settings: "
         f"enabled={cfg.get('enabled')}, dryRun={cfg.get('dryRun')}, "
@@ -731,6 +762,7 @@ def _snapshot_summary(snap: Dict[str, Any]) -> str:
         f"afkAutoFocus={cfg.get('afkAutoFocus')} ({cfg.get('afkIdleSeconds')}s), "
         f"backgroundQueue={cfg.get('backgroundQueue')} "
         f"(wait={cfg.get('backgroundWaitSeconds')}s)."
+        f"{savings_line}"
     )
 
 
