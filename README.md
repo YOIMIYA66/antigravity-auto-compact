@@ -8,7 +8,7 @@
     <a href="#architecture">Architecture</a> ·
     <a href="#visual-settings-panel-mcp-app--v170">Visual Settings</a> ·
     <a href="#account-switch-cold-read-guard">Switch Guard</a> ·
-    <a href="#whats-new-in-v170">v1.7.0 Auto-Handoff</a> ·
+    <a href="#whats-new-in-v180">v1.8.0 Model-Switch Guard</a> ·
     <a href="#empirical-defaults-512k-replay">Empirical Defaults</a> ·
     <a href="#the-5-safety-gates">5 Safety Gates</a> ·
     <a href="#auto-compact-vs-compact-guard">Plugin Matrix</a> ·
@@ -87,6 +87,15 @@ In `PreInvocation`, the guard applies a **3-tier strategy**:
 `/compact` input is always exempt and marks the pending switch as handled. Any model rule in `thresholdsByModel` can override `accountSwitchThreshold` (e.g. `{"claude":{"accountSwitchThreshold":"30%"}}`). After a language-server restart or log rotation, the last switch timestamp survives via a **72h cache** (`~/.gemini/antigravity/.agy_last_account_switch.json`). Coordination with Compact Guard is **race-free** via an atomic `O_EXCL` claim file per conversation/switch timestamp, so only one plugin emits the card.
 
 Live `cacheHitPct` and switch telemetry (`guard_blocked`, `advised`, `deduped_by_sibling`, `manual_compact`) are surfaced per conversation in `--doctor` and the Visual Settings Panel.
+
+---
+
+## What's New in v1.8.0
+
+- **Pre-Call 0-Token Model-Switch Cold-Read Guard (`modelSwitchGuard`, default `"guard"`; `modelSwitchThreshold`, default `"35%"`)**: Compares the last executed model in read-only SQLite `gen_metadata` against the incoming target model slug in `PreInvocation` `payload["modelName"]` via `canonical_model_key()` (normalizing display names like `Gemini Neon (High)` and slugs like `gemini-4-neon-high` with zero false positives). When switching models mid-thread (e.g. from Gemini to Claude after quota exhaustion) at or above `modelSwitchThreshold`, `"guard"` performs a one-shot 0-token pre-call soft-block (`terminationBehavior: "terminate"`) advising `/handoff` or `/compact` (resend once to proceed; `/compact` and subagents are always exempt).
+- **Target-Model `thresholdsByModel` Overrides**: `modelSwitchGuard` and `modelSwitchThreshold` resolve against the **incoming target model**, so rules like `{"claude": {"modelSwitchGuard": "guard", "modelSwitchThreshold": "20%", "idleColdReadMinutes": 5}}` enforce tighter protection whenever switching into costlier models.
+- **Smart `resume: continue | standby` Auto-Handoff Instructions**: Built-in `Stop`-hook handoff instructions now explicitly tag `resume: continue` (auto-open fresh conversation via `CreateConversation` when approved unfinished work remains) vs `resume: standby` (stop at Save + top-level ```` ```text ```` opener without wasting cold-start tokens on idle sessions) and forbid fabricating first-person user stop-orders in openers.
+- **Hands-Free Closed Loop Preset Upgrade & UI Parity**: Settings MCP + Visual Settings Panel add the Model-Switch Guard card, per-model switch controls, a 5th live preview tier (`Model-Switch Guard`), Diagnostics probe/badges, and upgrade the one-click **Hands-Free Closed Loop** preset to `idleColdReadMinutes: 30`, `modelSwitchGuard: "guard"`, and default `claude` rule (`20%` switch threshold + `5m` idle TTL).
 
 ---
 

@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 
-VERSION = "1.7.3"
+VERSION = "1.8.0"
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "enabled": True,
@@ -4214,39 +4214,40 @@ def _build_auto_handoff_reason(mode: str, info: Dict[str, Any], lang: str) -> st
         if lang == "zh":
             return (
                 f"{header}用户已开启 `autoHandoffMode=auto`，请按以下 3 步一次性完成交接并结束当前会话：\n"
-                f"1. 如已安装 `handoff` 技能，遵循其规范；在 `~/.agents/handoffs/<project-key>/` 下写入一份精炼且脱敏的交接文档（包含目标与完成标准、权威来源、已定决策、已排除路径、已验证进度与未验证项、下一步可验证动作及开场提示词；严禁写入密钥或 PII）。\n"
-                f"2. **仅当仍有已获批且未完成的任务需要继续推进时**，才调用 Antigravity 本地接口 `POST http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation`"
+                f"1. 如已安装 `handoff` 技能，遵循其规范；在 `~/.agents/handoffs/<project-key>/` 下写入一份精炼且脱敏的交接文档（Meta 行显式标明 `resume: continue` 或 `resume: standby`，并包含目标与完成标准、权威来源、已定决策、已排除路径、已验证进度与未验证项、下一步可验证动作及开场提示词；严禁写入密钥或 PII）。开场提示词必须使用客观中性表述，严禁替用户伪造第一人称停机命令（如“汇报后等我指令”）。\n"
+                f"2. **按 `resume` 显式分流：**仅当标记为 `resume: continue`（确实存在用户已获批且未完成的任务需要继续推进）时，才调用 Antigravity 本地接口 `POST http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation`"
                 f"（请求头：`Content-Type: application/json`、`Connect-Protocol-Version: 1`、`x-antigravity-csrf-token: $ANTIGRAVITY_CSRF_TOKEN`），"
                 f"传入 `projectId`（如 `$ANTIGRAVITY_PROJECT_ID` 已设置）、简洁 `title`、`model: \"{model_slug}\"`、`tags: [\"handoff\", \"{depth_tag}\"]` 以及 `prompt: [{{\"text\": \"{depth_marker} <交接开场提示词>\"}}]`"
                 f"（提示新对话先核对最新代码与 git 状态，再继续推进未完成任务）。"
-                f"**如果当前任务/里程碑已经完成，或正在等待用户审批/决策，请跳过此步，绝对不要调用 `CreateConversation` 新开会话。**"
+                f"**若标记为 `resume: standby`（当前任务/里程碑已经完成，或正在等待用户审批/决策），请跳过此步，绝对不要调用 `CreateConversation` 空开会话消耗冷启动额度。**"
                 f"若本地 ConversationService 不可用，同样跳过自动建会话并如实说明。\n"
-                f"3. 在当前会话中简明回复：交接文档路径、新会话的 `title` 与 `id`（若已创建；若因里程碑已完成/等待用户决策而未创建请明确说明），并在正文代码块中完整打印可直接复制的开场提示词作为兜底，随后停止，不再开展额外任务。"
+                f"3. 在当前会话中简明回复：交接文档路径、新会话的 `title` 与 `id`（若已创建；若因 `resume: standby` 而未创建请明确说明），并在正文顶层 ```text 代码块中完整打印可直接复制的开场提示词作为兜底，随后停止，不再开展额外任务。"
             )
         return (
             f"{header}The user enabled `autoHandoffMode=auto`. Complete this one-shot handoff in 3 steps, then stop:\n"
             f"1. Follow the `handoff` skill (if installed) and write a concise, sanitized continuation handoff file under `~/.agents/handoffs/<project-key>/` "
-            f"(Goal & Done-When, Authoritative Sources, Settled Decisions, Rejected Paths, Verified Progress & Unverified Items, Next Action, and a copyable opener prompt; zero secrets or PII).\n"
-            f"2. **ONLY if genuinely approved, unfinished work remains to execute**, open a fresh conversation via Antigravity's local `POST http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation` "
+            f"(explicitly tag `resume: continue` or `resume: standby` in Meta, with Goal & Done-When, Authoritative Sources, Settled Decisions, Rejected Paths, Verified Progress & Unverified Items, Next Action, and a copyable opener prompt; zero secrets or PII). "
+            f"Use neutral, state-driven wording in the opener — never invent fake first-person user stop-orders.\n"
+            f"2. **Branch strictly on `resume`:** ONLY when `resume: continue` (genuinely approved, unfinished work remains to execute), open a fresh conversation via Antigravity's local `POST http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation` "
             f"(headers: `Content-Type: application/json`, `Connect-Protocol-Version: 1`, `x-antigravity-csrf-token: $ANTIGRAVITY_CSRF_TOKEN`) "
             f"with `projectId` (`$ANTIGRAVITY_PROJECT_ID` when set), concise `title`, `model: \"{model_slug}\"`, `tags: [\"handoff\", \"{depth_tag}\"]`, and `prompt: [{{\"text\": \"{depth_marker} <copyable opener prompt>\"}}]` "
             f"(instructing the fresh session to rehydrate, verify live repo/git state, and continue the approved unfinished work). "
-            f"**If the current task/milestone is already complete, or blocked waiting for user approval or decisions, write the handoff file and print the copyable opener ONLY — do NOT call `CreateConversation`.** "
+            f"**When `resume: standby` (current task/milestone is complete or waiting for user approval/decisions), write the handoff file and print the copyable opener ONLY — do NOT call `CreateConversation`.** "
             f"If local ConversationService is unavailable, skip automatic creation cleanly and note why.\n"
-            f"3. Reply concisely in this conversation with the handoff file path, the new conversation `title` and `id` (if created, or explain why creation was skipped), and the full copyable opener prompt inside a fenced code block as a fallback, then stop cleanly."
+            f"3. Reply concisely in this conversation with the handoff file path, the new conversation `title` and `id` (if created, or explain why `resume: standby` skipped creation), and the full copyable opener prompt inside a top-level ```text fenced code block as a fallback, then stop cleanly."
         )
 
     if lang == "zh":
         return (
             f"{header}用户已开启 `autoHandoffMode=ask`，请一次性完成以下 2 步后停止：\n"
-            f"1. 遵循 `handoff` 技能规范，在 `~/.agents/handoffs/<project-key>/` 下写入一份精炼且脱敏的交接文档（包含目标、已定决策、已排除路径、已验证进度与未验证项、下一步动作及开场提示词；严禁包含密钥或 PII）。\n"
-            f"2. 在当前会话中回复交接文档路径，并在正文代码块中完整打印可直接复制的开场提示词；随后询问用户是否需要通过 `ConversationService/CreateConversation`（推荐模型 `{model_slug}`）自动开启新会话（在用户明确确认前**不要**自动创建新会话）。"
+            f"1. 遵循 `handoff` 技能规范，在 `~/.agents/handoffs/<project-key>/` 下写入一份精炼且脱敏的交接文档（Meta 行标明 `resume: continue` 或 `resume: standby`，包含目标、已定决策、已排除路径、已验证进度与未验证项、下一步动作及客观中性的开场提示词；严禁包含密钥或 PII，不要替用户伪造第一人称停机指令）。\n"
+            f"2. 在当前会话中回复交接文档路径，并在正文顶层 ```text 代码块中完整打印可直接复制的开场提示词；随后询问用户是否需要通过 `ConversationService/CreateConversation`（推荐模型 `{model_slug}`）自动开启新会话（在用户明确确认前**不要**自动创建新会话）。"
         )
     return (
         f"{header}The user enabled `autoHandoffMode=ask`. Complete these 2 steps, then stop:\n"
         f"1. Follow the `handoff` skill (if installed) and write a concise, sanitized handoff file under `~/.agents/handoffs/<project-key>/` "
-        f"(Goal & Done-When, Settled Decisions, Rejected Paths, Verified Progress & Unverified Items, Next Action, and a copyable opener prompt; zero secrets or PII).\n"
-        f"2. Reply with the handoff file path, print the full copyable opener prompt inside a fenced code block, and ask the user whether to open a fresh conversation via `ConversationService/CreateConversation` (suggested `model: \"{model_slug}\"`). "
+        f"(tag `resume: continue` or `resume: standby` in Meta, with Goal & Done-When, Settled Decisions, Rejected Paths, Verified Progress & Unverified Items, Next Action, and a neutral copyable opener prompt without fake first-person stop-orders; zero secrets or PII).\n"
+        f"2. Reply with the handoff file path, print the full copyable opener prompt inside a top-level ```text fenced code block, and ask the user whether to open a fresh conversation via `ConversationService/CreateConversation` (suggested `model: \"{model_slug}\"`). "
         f"Do NOT create the new conversation until the user confirms."
     )
 

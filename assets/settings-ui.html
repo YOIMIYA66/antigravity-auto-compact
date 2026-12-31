@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Auto-Compact Settings</title>
-<!-- Auto-Compact Settings UI v1.7.3 -->
+<!-- Auto-Compact Settings UI v1.8.0 -->
 <style>
 :root {
   color-scheme: light dark;
@@ -984,7 +984,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   "use strict";
 
   var APP_URI = "ui://auto-compact/settings.html";
-  var UI_VERSION = "1.7.3";
+  var UI_VERSION = "1.8.0";
   var SAMPLE_CAP = 512000;
   var SMALL_CAP = 200000;
   var LARGE_CAP = 1000000;
@@ -1078,8 +1078,16 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         afkAutoFocus: true,
         accountSwitchGuard: "guard",
         modelSwitchGuard: "guard",
-        idleColdReadMinutes: 15,
+        modelSwitchThreshold: "35%",
+        idleColdReadMinutes: 30,
         idleColdReadMode: "guard"
+      },
+      defaultModelRules: {
+        claude: {
+          modelSwitchGuard: "guard",
+          modelSwitchThreshold: "20%",
+          idleColdReadMinutes: 5
+        }
       }
     },
     {
@@ -4928,6 +4936,29 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var wfound = WORKFLOW_PRESETS.filter(function (p) { return p.id === wpid; })[0];
       if (wfound && draft) {
         Object.keys(wfound.values).forEach(function (k) { draft[k] = wfound.values[k]; });
+        if (wfound.defaultModelRules && typeof wfound.defaultModelRules === "object") {
+          draft._modelRows = draft._modelRows || [];
+          Object.keys(wfound.defaultModelRules).forEach(function (pat) {
+            var rule = wfound.defaultModelRules[pat];
+            var existing = null;
+            for (var ri = 0; ri < draft._modelRows.length; ri++) {
+              if (String(draft._modelRows[ri].pattern || "").trim().toLowerCase() === pat.toLowerCase()) {
+                existing = draft._modelRows[ri];
+                break;
+              }
+            }
+            if (!existing) {
+              existing = { pattern: pat };
+              MODEL_KEYS.forEach(function (mk) { existing[mk] = ""; });
+              draft._modelRows.push(existing);
+            }
+            Object.keys(rule).forEach(function (rk) {
+              if (String(existing[rk] == null ? "" : existing[rk]).trim() === "") {
+                existing[rk] = String(rule[rk]);
+              }
+            });
+          });
+        }
         renderAll();
         focusSelector('[data-action="apply-workflow-preset"][data-preset="' + wpid + '"]');
       }

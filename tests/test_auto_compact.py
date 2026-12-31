@@ -1054,7 +1054,7 @@ class AutoCompactTests(unittest.TestCase):
                 "recentConversations",
             ):
                 self.assertIn(key, cli_report)
-            self.assertEqual(cli_report["version"], "1.7.3")
+            self.assertEqual(cli_report["version"], "1.8.0")
 
     def test_multi_conversation_background_queue_end_to_end(self) -> None:
         """Conversations A & B share one singleton watcher; switching B -> A compacts both and exits."""
@@ -8803,6 +8803,26 @@ class ModelSwitchGuardTests(unittest.TestCase):
                 ctx_cap=512_000,
             )
             self.assertTrue(any(w["code"] == "model_switch_above_trigger" for w in warns))
+
+    def test_auto_handoff_reason_includes_resume_branching_and_neutral_opener_rule(self) -> None:
+        info = {
+            "totalInput": 266_700,
+            "ctxCap": 512_000,
+            "pct": 52.1,
+            "compactionCount": 4,
+            "effectiveMinCompactions": 4,
+            "modelSlug": "gemini-4-neon-high",
+            "triggerKind": "compaction_limit",
+            "nextDepth": 1,
+        }
+        zh_auto = ac._build_auto_handoff_reason("auto", info, "zh")
+        en_auto = ac._build_auto_handoff_reason("auto", info, "en")
+        self.assertIn("resume: continue", zh_auto)
+        self.assertIn("resume: standby", zh_auto)
+        self.assertIn("```text", zh_auto)
+        self.assertIn("resume: continue", en_auto)
+        self.assertIn("resume: standby", en_auto)
+        self.assertIn("```text", en_auto)
 
 
 if __name__ == "__main__":
