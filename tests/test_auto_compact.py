@@ -1054,7 +1054,7 @@ class AutoCompactTests(unittest.TestCase):
                 "recentConversations",
             ):
                 self.assertIn(key, cli_report)
-            self.assertEqual(cli_report["version"], "1.7.3")
+            self.assertEqual(cli_report["version"], "1.8.0")
 
     def test_multi_conversation_background_queue_end_to_end(self) -> None:
         """Conversations A & B share one singleton watcher; switching B -> A compacts both and exits."""
@@ -7032,8 +7032,8 @@ class V170AutoHandoffAndAfkTests(unittest.TestCase):
             self.assertEqual(bad_cfg["afkIdleSeconds"], 15)
 
             # headlessHandoffThreshold is global-only: a per-model override is ignored and
-            # the resolvable key set stays in parity with settings_mcp's pinned 11 keys
-            self.assertEqual(len(ac._RESOLVABLE_MODEL_OVERRIDE_KEYS), 11)
+            # the resolvable key set stays in parity with settings_mcp's pinned 13 keys
+            self.assertEqual(len(ac._RESOLVABLE_MODEL_OVERRIDE_KEYS), 13)
             self.assertNotIn("headlessHandoffThreshold", ac._RESOLVABLE_MODEL_OVERRIDE_KEYS)
             eff_m = ac.resolve_effective_config_for_model(
                 dict(ac.DEFAULT_CONFIG, thresholdsByModel={"claude": {"headlessHandoffThreshold": "65%"}}),
@@ -8540,6 +8540,289 @@ class HandoffLimitArmedNoticeTests(unittest.TestCase):
                 ).get("tier"),
                 "handoff",
             )
+
+
+class ModelSwitchGuardTests(unittest.TestCase):
+    """Pre-call 0-token model-switch cold-read guard (e.g. Gemini -> Claude)."""
+
+    def test_canonical_model_key_matches_display_names_and_slugs(self) -> None:
+        self.assertEqual(
+            ac.canonical_model_key("Gemini Neon (High)"),
+            ac.canonical_model_key("gemini-4-neon-high"),
+        )
+        self.assertEqual(
+            ac.canonical_model_key("Gemini Neon (High)"),
+            ac.canonical_model_key("gemini-5-neon-high"),
+        )
+        self.assertEqual(
+            ac.canonical_model_key("Claude Sonnet 5.5 (Medium)"),
+            ac.canonical_model_key("claude-sonnet-5-5-medium"),
+        )
+        self.assertEqual(
+            ac.canonical_model_key("Claude Opus 5.5 (High)"),
+            ac.canonical_model_key("claude-opus-5-5-high"),
+        )
+        self.assertEqual(
+            ac.canonical_model_key("Orchestrator (Neon)"),
+            ac.canonical_model_key("orchestrator-neon"),
+        )
+        self.assertNotEqual(
+            ac.canonical_model_key("Gemini Neon (High)"),
+            ac.canonical_model_key("claude-sonnet-5-5-medium"),
+        )
+        self.assertNotEqual(
+            ac.canonical_model_key("Gemini Neon (High)"),
+            ac.canonical_model_key("gemini-4-neon-medium"),
+        )
+        for sentinel in ("", "auto", "AUTO", "default", "unknown", None):
+            self.assertEqual(ac.canonical_model_key(sentinel), "")
+
+    def test_same_model_display_vs_slug_never_false_triggers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "cid-ms-same"
+            app_dir, art_dir = create_mock_env(
+                tmp, cid, 200_000, 50_000, model_name="Gemini Neon (High)", gen_idx=12
+            )
+            cfg = dict(
+                ac.DEFAULT_CONFIG,
+                accountSwitchGuard="off",
+                modelSwitchGuard="guard",
+                modelSwitchThreshold="35%",
+                language="zh",
+            )
+            payload = _pre_payload(cid, art_dir, "继续分析")
+            payload["modelName"] = "gemini-4-neon-high"
+            self.assertEqual(
+                ac.evaluate_pre_hook(payload, cfg=cfg, app_data_dir=app_dir, now=2000.0),
+                {},
+            )
+
+            # Generic "auto" sentinel also never triggers
+            payload["modelName"] = "auto"
+            self.assertEqual(
+                ac.evaluate_pre_hook(payload, cfg=cfg, app_data_dir=app_dir, now=2001.0),
+                {},
+            )
+
+    def test_gemini_to_claude_blocks_once_then_resend_passes_and_new_target_rearms(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "cid-ms-block-once"
+            app_dir, art_dir = create_mock_env(
+                tmp, cid, 100_000, 100_000, model_name="Gemini Neon (High)", gen_idx=42
+            )
+            cfg = dict(
+                ac.DEFAULT_CONFIG,
+                accountSwitchGuard="off",
+                modelSwitchGuard="guard",
+                modelSwitchThreshold="35%",
+                language="zh",
+            )
+            payload = _pre_payload(cid, art_dir, "帮我继续改代码")
+            payload["modelName"] = "claude-sonnet-5-5-medium"
+
+            # First attempt: 200k / 512k (39.1%) >= 35% -> 0-token pre-call soft-block
+            res1 = ac.evaluate_pre_hook(payload, cfg=cfg, app_data_dir=app_dir, now=2000.0)
+            self.assertEqual(res1.get("terminationBehavior"), "terminate")
+            step = res1["injectSteps"][0]["systemMessage"]
+            self.assertEqual(step["systemMessage"], "")
+            md = step["metadata"]["user_markdown"]
+            self.assertIn("Gemini Neon (High)", md)
+            self.assertIn("Claude Sonnet 5.5 (Medium)", md)
+            self.assertIn("再发一次", md)
+
+            st = ac.load_state(art_dir / "scratch" / ".auto_compact_state.json")[cid]
+            self.assertEqual(st["modelSwitchLastAction"], "guard_blocked")
+            self.assertEqual(st["modelSwitchHandledKey"], "42:gemini-neon-high->claude-sonnet-5-5-medium")
+            hist = ac.load_history(app_dir)
+            self.assertTrue(any(e.get("action") == "model_switch_blocked" for e in hist))
+            self.assertEqual(ac.summarize_history(hist)["coldReadsGuarded"], 1)
+
+            # Second attempt (resend once with same target model): proceeds immediately
+            res2 = ac.evaluate_pre_hook(payload, cfg=cfg, app_data_dir=app_dir, now=2005.0)
+            self.assertEqual(res2, {})
+
+            # Switching to a different target model (Opus) before LLM ran still guards
+            payload_opus = _pre_payload(cid, art_dir, "帮我继续改代码")
+            payload_opus["modelName"] = "claude-opus-5-5-high"
+            res3 = ac.evaluate_pre_hook(payload_opus, cfg=cfg, app_data_dir=app_dir, now=2010.0)
+            self.assertEqual(res3.get("terminationBehavior"), "terminate")
+
+    def test_target_model_override_lowers_claude_threshold_without_affecting_other_models(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid = "cid-ms-target-override"
+            # 115k / 512k = 22.5% (below global 35%, above claude override 20%)
+            app_dir, art_dir = create_mock_env(
+                tmp, cid, 15_000, 100_000, model_name="Gemini Neon (High)", gen_idx=15
+            )
+            cfg = dict(
+                ac.DEFAULT_CONFIG,
+                accountSwitchGuard="off",
+                modelSwitchGuard="guard",
+                modelSwitchThreshold="35%",
+                thresholdsByModel={"claude": {"modelSwitchThreshold": "20%"}},
+                language="zh",
+            )
+
+            # Switching to Gemini Hydrogen at 22.5% (< global 35%) -> allowed
+            p_hydro = _pre_payload(cid, art_dir, "继续")
+            p_hydro["modelName"] = "gemini-4-hydrogen-high"
+            self.assertEqual(
+                ac.evaluate_pre_hook(p_hydro, cfg=cfg, app_data_dir=app_dir, now=2000.0),
+                {},
+            )
+
+            # Switching to Claude at 22.5% (>= target override 20%) -> blocked!
+            p_claude = _pre_payload(cid, art_dir, "继续")
+            p_claude["modelName"] = "claude-sonnet-5-5-medium"
+            res = ac.evaluate_pre_hook(p_claude, cfg=cfg, app_data_dir=app_dir, now=2005.0)
+            self.assertEqual(res.get("terminationBehavior"), "terminate")
+            md = res["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertIn("Claude Sonnet 5.5 (Medium)", md)
+
+    def test_advise_off_handoff_tier_compact_exemption_and_subagent_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+
+            # 1) Advise mode returns non-blocking card; handoff tier at compactions >= maxAutoCompactions
+            cid_adv = "cid-ms-advise"
+            app_adv, art_adv = create_mock_env(
+                tmp / "adv", cid_adv, 50_000, 150_000, compactions=4, model_name="Gemini Neon (High)", gen_idx=9
+            )
+            cfg_adv = dict(
+                ac.DEFAULT_CONFIG,
+                accountSwitchGuard="off",
+                modelSwitchGuard="advise",
+                modelSwitchThreshold="35%",
+                language="en",
+            )
+            p_adv = _pre_payload(cid_adv, art_adv, "continue")
+            p_adv["modelName"] = "claude-sonnet-5-5-medium"
+            res_adv = ac.evaluate_pre_hook(p_adv, cfg=cfg_adv, app_data_dir=app_adv, now=2000.0)
+            self.assertNotIn("terminationBehavior", res_adv)
+            md_adv = res_adv["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertTrue(md_adv.startswith("> [!WARNING]\n"))
+            self.assertIn("Non-Blocking", md_adv)
+
+            # 2) /compact is always exempt and marks pending model switch as manual_compact
+            cid_cmp = "cid-ms-compact"
+            app_cmp, art_cmp = create_mock_env(
+                tmp / "cmp", cid_cmp, 50_000, 150_000, model_name="Gemini Neon (High)", gen_idx=10
+            )
+            cfg_guard = dict(
+                ac.DEFAULT_CONFIG,
+                accountSwitchGuard="off",
+                modelSwitchGuard="guard",
+                modelSwitchThreshold="35%",
+            )
+            p_cmp = _pre_payload(cid_cmp, art_cmp, "/compact focus on next step")
+            p_cmp["modelName"] = "claude-sonnet-5-5-medium"
+            self.assertEqual(
+                ac.evaluate_pre_hook(p_cmp, cfg=cfg_guard, app_data_dir=app_cmp, now=2000.0),
+                {},
+            )
+            st_cmp = ac.load_state(art_cmp / "scratch" / ".auto_compact_state.json")[cid_cmp]
+            self.assertEqual(st_cmp["modelSwitchLastAction"], "manual_compact")
+
+            # 3) Subagents are skipped when skipSubagents=True
+            cid_sub = "cid-ms-subagent"
+            app_sub, art_sub = create_mock_env(
+                tmp / "sub", cid_sub, 50_000, 150_000, nesting_depth=1, model_name="Gemini Neon (High)", gen_idx=3
+            )
+            p_sub = _pre_payload(cid_sub, art_sub, "subagent prompt")
+            p_sub["modelName"] = "claude-sonnet-5-5-medium"
+            self.assertEqual(
+                ac.evaluate_pre_hook(p_sub, cfg=cfg_guard, app_data_dir=app_sub, now=2000.0),
+                {},
+            )
+
+            # 4) Off mode (per-model override) suppresses guard
+            cid_off = "cid-ms-off"
+            app_off, art_off = create_mock_env(
+                tmp / "off", cid_off, 50_000, 150_000, model_name="Gemini Neon (High)", gen_idx=5
+            )
+            cfg_off = dict(
+                cfg_guard,
+                thresholdsByModel={"claude": {"modelSwitchGuard": "off"}},
+            )
+            p_off = _pre_payload(cid_off, art_off, "continue")
+            p_off["modelName"] = "claude-sonnet-5-5-medium"
+            self.assertEqual(
+                ac.evaluate_pre_hook(p_off, cfg=cfg_off, app_data_dir=app_off, now=2000.0),
+                {},
+            )
+
+    def test_cli_env_doctor_and_health_warnings_for_model_switch_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            ucfg = tmp / "user-ms.json"
+            rc = ac.run_cli_config(
+                [
+                    "--set",
+                    "modelSwitchGuard=advise",
+                    "--set",
+                    "modelSwitchThreshold=25%",
+                    "--set",
+                    'thresholdsByModel={"claude":{"modelSwitchGuard":"guard","modelSwitchThreshold":"20%"}}',
+                ],
+                user_cfg_file=ucfg,
+            )
+            self.assertEqual(rc, 0)
+            cfg = ac.load_config(user_cfg_file=ucfg)
+            self.assertEqual(cfg["modelSwitchGuard"], "advise")
+            self.assertEqual(cfg["modelSwitchThreshold"], "25%")
+            self.assertEqual(cfg["thresholdsByModel"]["claude"]["modelSwitchGuard"], "guard")
+            self.assertEqual(cfg["thresholdsByModel"]["claude"]["modelSwitchThreshold"], "20%")
+
+            # Env vars override user config
+            env_backup = {
+                k: os.environ.get(k)
+                for k in ("AUTO_COMPACT_MODEL_SWITCH_GUARD", "AUTO_COMPACT_MODEL_SWITCH_THRESHOLD")
+            }
+            try:
+                os.environ["AUTO_COMPACT_MODEL_SWITCH_GUARD"] = "guard"
+                os.environ["AUTO_COMPACT_MODEL_SWITCH_THRESHOLD"] = "18%"
+                cfg_env = ac.load_config(user_cfg_file=ucfg)
+                self.assertEqual(cfg_env["modelSwitchGuard"], "guard")
+                self.assertEqual(cfg_env["modelSwitchThreshold"], "18%")
+            finally:
+                for k, v in env_backup.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+
+            # Doctor exposes modelSwitchStatus and health warning when threshold > trigger
+            doc = ac.run_doctor(user_cfg_file=ucfg, app_data_dir=tmp / "app", live_probe=False)
+            self.assertEqual(doc["modelSwitchGuard"], "advise")
+            self.assertEqual(doc["modelSwitchStatus"]["threshold"], "25%")
+            warns = ac.compute_health_warnings(
+                dict(ac.DEFAULT_CONFIG, trigger="50%", modelSwitchGuard="guard", modelSwitchThreshold="60%"),
+                ctx_cap=512_000,
+            )
+            self.assertTrue(any(w["code"] == "model_switch_above_trigger" for w in warns))
+
+    def test_auto_handoff_reason_includes_resume_branching_and_neutral_opener_rule(self) -> None:
+        info = {
+            "totalInput": 266_700,
+            "ctxCap": 512_000,
+            "pct": 52.1,
+            "compactionCount": 4,
+            "effectiveMinCompactions": 4,
+            "modelSlug": "gemini-4-neon-high",
+            "triggerKind": "compaction_limit",
+            "nextDepth": 1,
+        }
+        zh_auto = ac._build_auto_handoff_reason("auto", info, "zh")
+        en_auto = ac._build_auto_handoff_reason("auto", info, "en")
+        self.assertIn("resume: continue", zh_auto)
+        self.assertIn("resume: standby", zh_auto)
+        self.assertIn("```text", zh_auto)
+        self.assertIn("resume: continue", en_auto)
+        self.assertIn("resume: standby", en_auto)
+        self.assertIn("```text", en_auto)
 
 
 if __name__ == "__main__":

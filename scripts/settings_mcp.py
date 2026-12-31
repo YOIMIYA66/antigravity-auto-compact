@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Auto-Compact v1.7.3 visual settings panel MCP App server (stdlib only).
+"""Auto-Compact v1.8.0 visual settings panel MCP App server (stdlib only).
 
 Implements:
 - MCP 2025-03-26 stdio JSON-RPC (newline-delimited UTF-8)
@@ -27,7 +27,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import auto_compact as ac  # noqa: E402
 
 SERVER_NAME = "auto-compact-settings"
-VERSION = "1.7.3"
+VERSION = "1.8.0"
 PROTOCOL_VERSION = "2025-03-26"
 _SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26")
 UI_PROTOCOL_VERSION = "2026-01-26"
@@ -91,6 +91,7 @@ _THRESHOLD_KEYS = frozenset({
     "trigger",
     "resetBelow",
     "accountSwitchThreshold",
+    "modelSwitchThreshold",
     "idleColdReadThreshold",
     "headlessHandoffThreshold",
 })
@@ -99,8 +100,17 @@ _RESOLVABLE_OVERRIDE_KEYS = tuple(
     getattr(
         ac,
         "_RESOLVABLE_MODEL_OVERRIDE_KEYS",
-        ac._MODEL_OVERRIDE_KEYS + ("idleColdReadMinutes", "idleColdReadMode", "idleColdReadThreshold"),
+        ac._MODEL_OVERRIDE_KEYS + (
+            "modelSwitchGuard",
+            "modelSwitchThreshold",
+            "idleColdReadMinutes",
+            "idleColdReadMode",
+            "idleColdReadThreshold",
+        ),
     )
+)
+_VALID_MODEL_SWITCH_MODES = tuple(
+    getattr(ac, "VALID_MODEL_SWITCH_MODES", ("guard", "advise", "off"))
 )
 _VALID_IDLE_COLD_READ_MODES = tuple(
     getattr(ac, "VALID_IDLE_COLD_READ_MODES", ("advise", "guard", "off"))
@@ -112,6 +122,7 @@ _THRESHOLD_RESOLVE_KEYS = (
     "trigger",
     "resetBelow",
     "accountSwitchThreshold",
+    "modelSwitchThreshold",
     "idleColdReadThreshold",
     "headlessHandoffThreshold",
 )
@@ -229,6 +240,12 @@ def _validate_model_overrides(value: Any) -> Dict[str, Optional[Dict[str, Any]]]
             field_name = f"thresholdsByModel.{norm}.{key}"
             if key in _THRESHOLD_KEYS:
                 clean_override[key] = _validate_threshold(field_name, raw_val)
+            elif key == "modelSwitchGuard":
+                if not isinstance(raw_val, str) or raw_val.strip().lower() not in _VALID_MODEL_SWITCH_MODES:
+                    raise ValueError(
+                        f"{field_name} must be one of: {', '.join(_VALID_MODEL_SWITCH_MODES)}"
+                    )
+                clean_override[key] = raw_val.strip().lower()
             elif key == "idleColdReadMinutes":
                 clean_override[key] = _validate_idle_minutes(field_name, raw_val)
             elif key == "idleColdReadMode":
@@ -264,6 +281,10 @@ def _validate_config_value(key: str, value: Any) -> Any:
     if key == "accountSwitchGuard":
         if not isinstance(value, str) or value.strip().lower() not in ac._VALID_ACCOUNT_SWITCH_MODES:
             raise ValueError(f"accountSwitchGuard must be one of: {', '.join(ac._VALID_ACCOUNT_SWITCH_MODES)}")
+        return value.strip().lower()
+    if key == "modelSwitchGuard":
+        if not isinstance(value, str) or value.strip().lower() not in _VALID_MODEL_SWITCH_MODES:
+            raise ValueError(f"modelSwitchGuard must be one of: {', '.join(_VALID_MODEL_SWITCH_MODES)}")
         return value.strip().lower()
     if key == "idleColdReadMinutes":
         return _validate_idle_minutes(key, value)
@@ -415,6 +436,29 @@ def build_account_switch_previews(
     return previews
 
 
+def build_model_switch_previews(
+    sample_info: Optional[Dict[str, Any]] = None,
+    blocked: bool = True,
+) -> Dict[str, Dict[str, str]]:
+    preview_info = {
+        "totalInput": 180_000,
+        "ctxCap": 512_000,
+        "pct": 35.2,
+        "compactionCount": 1,
+        "fromModel": "Gemini Neon (High)",
+        "toModel": "Claude Sonnet 5.5 (Medium)",
+    }
+    if isinstance(sample_info, dict):
+        preview_info.update(sample_info)
+    previews: Dict[str, Dict[str, str]] = {"zh": {}, "en": {}}
+    for lang in ("zh", "en"):
+        for style in ac._VALID_NOTICE_STYLES:
+            previews[lang][style] = ac.build_model_switch_notice(
+                "high", preview_info, lang, style=style, blocked=blocked
+            )
+    return previews
+
+
 def build_handoff_previews(
     max_auto_compactions: Any = None,
     sample_info: Optional[Dict[str, Any]] = None,
@@ -501,6 +545,12 @@ def build_state_snapshot(
     if "liveProbe" not in doctor:
         doctor["liveProbe"] = doctor.get("liveDesktopProbe")
 
+    default_model_switch_status = {
+        "mode": cfg.get("modelSwitchGuard", ac.DEFAULT_CONFIG["modelSwitchGuard"]),
+        "threshold": cfg.get("modelSwitchThreshold", ac.DEFAULT_CONFIG["modelSwitchThreshold"]),
+        "resolvedOn512k": resolved_512k["modelSwitchThreshold"]["label"],
+        "resolvedOn200k": resolved_200k["modelSwitchThreshold"]["label"],
+    }
     default_idle_status = {
         "mode": cfg.get("idleColdReadMode", ac.DEFAULT_CONFIG["idleColdReadMode"]),
         "minutes": cfg.get("idleColdReadMinutes", ac.DEFAULT_CONFIG["idleColdReadMinutes"]),
@@ -517,6 +567,9 @@ def build_state_snapshot(
     health_warnings = doctor.get("healthWarnings")
     if not isinstance(health_warnings, list):
         health_warnings = ac.compute_health_warnings(cfg, ctx_cap=512_000)
+    model_switch_status = doctor.get("modelSwitchStatus")
+    if not isinstance(model_switch_status, dict):
+        model_switch_status = default_model_switch_status
     idle_cold_read_status = doctor.get("idleColdReadStatus")
     if not isinstance(idle_cold_read_status, dict):
         idle_cold_read_status = default_idle_status
@@ -565,6 +618,7 @@ def build_state_snapshot(
     doctor["recentHistory"] = recent_history
     doctor["historySummary"] = history_summary
     doctor["healthWarnings"] = health_warnings
+    doctor["modelSwitchStatus"] = model_switch_status
     doctor["idleColdReadStatus"] = idle_cold_read_status
     doctor["autoHandoffStatus"] = auto_handoff_status
     doctor["afkAutoFocus"] = afk_auto_focus
@@ -611,6 +665,8 @@ def build_state_snapshot(
     idle_cold_read_advise_previews = build_idle_cold_read_previews(blocked=False)
     account_switch_previews = build_account_switch_previews(blocked=True)
     account_switch_advise_previews = build_account_switch_previews(blocked=False)
+    model_switch_previews = build_model_switch_previews(blocked=True)
+    model_switch_advise_previews = build_model_switch_previews(blocked=False)
     handoff_previews = build_handoff_previews(
         cfg.get("maxAutoCompactions", ac.DEFAULT_CONFIG.get("maxAutoCompactions", 4))
     )
@@ -629,12 +685,14 @@ def build_state_snapshot(
         "resolvedAt1M": resolved_1m,
         "validNoticeStyles": list(ac._VALID_NOTICE_STYLES),
         "validAccountSwitchModes": list(ac._VALID_ACCOUNT_SWITCH_MODES),
+        "validModelSwitchModes": list(_VALID_MODEL_SWITCH_MODES),
         "validIdleColdReadModes": list(_VALID_IDLE_COLD_READ_MODES),
         "validAutoHandoffModes": list(_VALID_AUTO_HANDOFF_MODES),
         "modelOverrideKeys": list(_RESOLVABLE_OVERRIDE_KEYS),
         "resolvableModelOverrideKeys": list(_RESOLVABLE_OVERRIDE_KEYS),
         "lowerLayerModelKeys": lower_layer_model_keys,
         "doctor": doctor,
+        "modelSwitchStatus": model_switch_status,
         "idleColdReadStatus": idle_cold_read_status,
         "autoHandoffStatus": auto_handoff_status,
         "afkAutoFocus": afk_auto_focus,
@@ -647,6 +705,8 @@ def build_state_snapshot(
         "idleColdReadAdvisePreviews": idle_cold_read_advise_previews,
         "accountSwitchPreviews": account_switch_previews,
         "accountSwitchAdvisePreviews": account_switch_advise_previews,
+        "modelSwitchPreviews": model_switch_previews,
+        "modelSwitchAdvisePreviews": model_switch_advise_previews,
         "handoffPreviews": handoff_previews,
     }
 
@@ -662,6 +722,7 @@ def _snapshot_summary(snap: Dict[str, Any]) -> str:
         f"trigger={trigger_label}, resetBelow={reset_label}, "
         f"noticeStyle={cfg.get('noticeStyle')}, desktopToast={cfg.get('desktopToast')}, "
         f"accountSwitchGuard={cfg.get('accountSwitchGuard')} ({cfg.get('accountSwitchThreshold')}), "
+        f"modelSwitchGuard={cfg.get('modelSwitchGuard')} ({cfg.get('modelSwitchThreshold')}), "
         f"idleColdRead={cfg.get('idleColdReadMode')} ({cfg.get('idleColdReadMinutes')}m, {cfg.get('idleColdReadThreshold')}), "
         f"autoHandoff={cfg.get('autoHandoffMode')} "
         f"(headless={cfg.get('headlessHandoffFallback')}@{cfg.get('headlessHandoffThreshold')}, "

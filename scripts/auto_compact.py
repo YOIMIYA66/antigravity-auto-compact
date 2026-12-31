@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 
-VERSION = "1.7.3"
+VERSION = "1.8.0"
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "enabled": True,
@@ -57,6 +57,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "deduplicateWithCompactGuard": True,
     "accountSwitchGuard": "guard",
     "accountSwitchThreshold": "40%",
+    "modelSwitchGuard": "guard",
+    "modelSwitchThreshold": "35%",
     "idleColdReadMinutes": 0,
     "idleColdReadMode": "advise",
     "idleColdReadThreshold": "35%",
@@ -92,6 +94,8 @@ _MODEL_OVERRIDE_KEYS = (
     "backgroundWaitSeconds",
 )
 _RESOLVABLE_MODEL_OVERRIDE_KEYS = _MODEL_OVERRIDE_KEYS + (
+    "modelSwitchGuard",
+    "modelSwitchThreshold",
     "idleColdReadMinutes",
     "idleColdReadMode",
     "idleColdReadThreshold",
@@ -99,6 +103,8 @@ _RESOLVABLE_MODEL_OVERRIDE_KEYS = _MODEL_OVERRIDE_KEYS + (
 
 _VALID_NOTICE_STYLES = ("card", "compact", "detailed", "off")
 _VALID_ACCOUNT_SWITCH_MODES = ("guard", "advise", "off")
+VALID_MODEL_SWITCH_MODES = ("guard", "advise", "off")
+_VALID_MODEL_SWITCH_MODES = VALID_MODEL_SWITCH_MODES
 VALID_IDLE_COLD_READ_MODES = ("advise", "guard", "off")
 _VALID_IDLE_COLD_READ_MODES = VALID_IDLE_COLD_READ_MODES
 VALID_AUTO_HANDOFF_MODES = ("off", "ask", "auto")
@@ -122,7 +128,9 @@ _HANDOFF_DEPTH_TAG_RE = re.compile(
 )
 _MODEL_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,79}$")
 _EFFORT_RE = re.compile(r"\b(xhigh|high|medium|low)\b", re.IGNORECASE)
+_CLAUDE_VER_RE = re.compile(r"\b(\d+)[._-](\d+)\b")
 _KNOWN_TIER_SLUGS = frozenset({"pro", "flash", "flash_lite"})
+_UNKNOWN_MODEL_SENTINELS = frozenset({"", "auto", "default", "unknown"})
 BG_WATCHER_LOCK_MAX_AGE = 90.0
 
 _AUTH_LOGIN_DONE_RE = re.compile(
@@ -574,6 +582,85 @@ def resolve_conversation_model_slug(model_name: Optional[str], override: str = "
     return "pro"
 
 
+def canonical_model_key(model_name: Optional[str]) -> str:
+    """Normalize both display names ('Gemini Neon (High)') and slugs ('gemini-4-neon-high')
+    into one stable comparison key so same-model turns never false-trigger."""
+    raw = str(model_name or "").strip()
+    if not raw:
+        return ""
+    low = raw.lower()
+    if low in _UNKNOWN_MODEL_SENTINELS:
+        return ""
+
+    tokens = [tok for tok in re.split(r"[^a-z0-9]+", low) if tok]
+    if not tokens:
+        return ""
+    joined = "-".join(tokens)
+    if joined in _UNKNOWN_MODEL_SENTINELS:
+        return ""
+
+    m_eff = _EFFORT_RE.search(low)
+    effort = m_eff.group(1).lower() if m_eff else ""
+    tiered = "tiered" in tokens
+
+    if "orchestrator" in tokens:
+        for variant in ("neon", "carbon", "hydrogen", "helium", "opus", "sonnet"):
+            if variant in tokens:
+                return f"orchestrator-{variant}"
+        return "orchestrator"
+
+    if "opus" in tokens or "sonnet" in tokens or "haiku" in tokens:
+        family = "opus" if "opus" in tokens else ("sonnet" if "sonnet" in tokens else "haiku")
+        ver_m = _CLAUDE_VER_RE.search(low)
+        ver = f"-{ver_m.group(1)}-{ver_m.group(2)}" if ver_m else ""
+        eff_part = f"-{effort}" if effort else ""
+        return f"claude-{family}{ver}{eff_part}"
+
+    for g_model in ("neon", "carbon", "hydrogen", "helium"):
+        if g_model in tokens:
+            tier_part = "-tiered" if tiered else ""
+            eff_part = f"-{effort}" if effort else ""
+            return f"gemini-{g_model}{tier_part}{eff_part}"
+
+    if "flash" in tokens:
+        if "lite" in tokens:
+            return "gemini-flash-lite"
+        return "gemini-flash"
+
+    return joined
+
+
+def format_model_display(model_name: Optional[str]) -> str:
+    """Format a model slug or display name cleanly for user-facing cards."""
+    raw = str(model_name or "").strip()
+    if not raw:
+        return "unknown"
+    if " " in raw or any(ch.isupper() for ch in raw):
+        return raw
+    low = raw.lower()
+    m_eff = _EFFORT_RE.search(low)
+    effort_label = ""
+    if m_eff:
+        eff_raw = m_eff.group(1).lower()
+        effort_label = "XHigh" if eff_raw == "xhigh" else eff_raw.capitalize()
+    if "orchestrator" in low:
+        for variant in ("neon", "carbon"):
+            if variant in low:
+                return f"Orchestrator ({variant.capitalize()})"
+        return "Orchestrator"
+    for family in ("opus", "sonnet", "haiku"):
+        if family in low:
+            ver_m = _CLAUDE_VER_RE.search(low)
+            ver = f" {ver_m.group(1)}.{ver_m.group(2)}" if ver_m else ""
+            eff = f" ({effort_label})" if effort_label else ""
+            return f"Claude {family.capitalize()}{ver}{eff}"
+    for g_model in ("neon", "carbon", "hydrogen", "helium"):
+        if g_model in low:
+            eff = f" ({effort_label})" if effort_label else ""
+            return f"Gemini {g_model.capitalize()}{eff}"
+    return raw
+
+
 def user_config_path() -> Path:
     custom = os.environ.get("AUTO_COMPACT_CONFIG")
     if custom and custom.strip():
@@ -707,6 +794,7 @@ def _load_config_with_sources(
         ("AUTO_COMPACT_TRIGGER", "trigger"),
         ("AUTO_COMPACT_RESET_BELOW", "resetBelow"),
         ("AUTO_COMPACT_ACCOUNT_SWITCH_THRESHOLD", "accountSwitchThreshold"),
+        ("AUTO_COMPACT_MODEL_SWITCH_THRESHOLD", "modelSwitchThreshold"),
         ("AUTO_COMPACT_IDLE_COLD_READ_THRESHOLD", "idleColdReadThreshold"),
         ("AUTO_COMPACT_HEADLESS_HANDOFF_THRESHOLD", "headlessHandoffThreshold"),
     )
@@ -810,6 +898,10 @@ def _load_config_with_sources(
     if raw_sw_guard is not None and raw_sw_guard.strip() != "":
         cfg["accountSwitchGuard"] = raw_sw_guard.strip().lower()
         active_env_keys.append("AUTO_COMPACT_ACCOUNT_SWITCH_GUARD")
+    raw_ms_guard = os.environ.get("AUTO_COMPACT_MODEL_SWITCH_GUARD")
+    if raw_ms_guard is not None and raw_ms_guard.strip() != "":
+        cfg["modelSwitchGuard"] = raw_ms_guard.strip().lower()
+        active_env_keys.append("AUTO_COMPACT_MODEL_SWITCH_GUARD")
     raw_idle_min = os.environ.get("AUTO_COMPACT_IDLE_COLD_READ_MINUTES")
     if raw_idle_min is not None and raw_idle_min.strip() != "":
         idle_low = raw_idle_min.strip().lower()
@@ -851,6 +943,7 @@ def _load_config_with_sources(
         "trigger",
         "resetBelow",
         "accountSwitchThreshold",
+        "modelSwitchThreshold",
         "idleColdReadThreshold",
         "headlessHandoffThreshold",
     ):
@@ -929,6 +1022,8 @@ def _load_config_with_sources(
     cfg["noticeStyle"] = style_raw if style_raw in _VALID_NOTICE_STYLES else "card"
     sw_mode_raw = str(cfg.get("accountSwitchGuard", "guard")).strip().lower()
     cfg["accountSwitchGuard"] = sw_mode_raw if sw_mode_raw in _VALID_ACCOUNT_SWITCH_MODES else "guard"
+    ms_mode_raw = str(cfg.get("modelSwitchGuard", "guard")).strip().lower()
+    cfg["modelSwitchGuard"] = ms_mode_raw if ms_mode_raw in _VALID_MODEL_SWITCH_MODES else "guard"
     cfg["idleColdReadMinutes"] = _coerce_idle_cold_minutes(cfg.get("idleColdReadMinutes", 0), 0)
     idle_mode_raw = str(cfg.get("idleColdReadMode", "advise")).strip().lower()
     cfg["idleColdReadMode"] = idle_mode_raw if idle_mode_raw in _VALID_IDLE_COLD_READ_MODES else "advise"
@@ -1105,6 +1200,10 @@ def resolve_effective_config_for_model(
                 resolved[k] = max(0, min(86400, int(float(val))))
             except (TypeError, ValueError):
                 pass
+        elif k == "modelSwitchGuard":
+            ms_val = str(val).strip().lower()
+            if ms_val in _VALID_MODEL_SWITCH_MODES:
+                resolved[k] = ms_val
         elif k == "idleColdReadMinutes":
             resolved[k] = _coerce_idle_cold_minutes(val, int(resolved.get(k, 0) or 0))
         elif k == "idleColdReadMode":
@@ -2213,7 +2312,14 @@ def summarize_history(events: List[Dict[str, Any]]) -> Dict[str, int]:
             summary["autoCompacts"] += 1
         elif action == "queued":
             summary["queued"] += 1
-        elif action in ("switch_blocked", "switch_advised", "idle_blocked", "idle_advised"):
+        elif action in (
+            "switch_blocked",
+            "switch_advised",
+            "model_switch_blocked",
+            "model_switch_advised",
+            "idle_blocked",
+            "idle_advised",
+        ):
             summary["coldReadsGuarded"] += 1
         elif action in ("handoff_limit", "auto_handoff"):
             summary["handoffs"] += 1
@@ -3574,6 +3680,167 @@ def _build_idle_cold_plain_block(tier: str, info: Dict[str, Any], lang: str) -> 
     return f"[Auto-Compact] Blocked costly cold read after long idle ({pct_i}%, {used_k}/{cap_k}, idle {minutes}m): {hint}."
 
 
+def build_model_switch_notice(
+    tier: str,
+    info: Dict[str, Any],
+    lang: str,
+    style: str = "card",
+    blocked: bool = False,
+) -> str:
+    norm_style = str(style or "card").strip().lower()
+    if norm_style == "off":
+        return ""
+    if norm_style not in _VALID_NOTICE_STYLES:
+        norm_style = "card"
+
+    used_k = f"{info.get('totalInput', 0) / 1000.0:.1f}k"
+    cap_k = f"{info.get('ctxCap', DEFAULT_CTX_CAP) // 1000}k"
+    pct_val = float(info.get("pct", 0.0))
+    pct_i = int(round(pct_val))
+    compactions = int(info.get("compactionCount", 0))
+    from_lbl = format_model_display(info.get("fromModel"))
+    to_lbl = format_model_display(info.get("toModel"))
+    route = f"{from_lbl} → {to_lbl}"
+    bar = render_progress_bar(pct_val, width=10)
+
+    if norm_style == "card":
+        if blocked:
+            if tier == "handoff":
+                if lang == "zh":
+                    return (
+                        f"> [!WARNING]\n"
+                        f"> **Auto-Compact · 已拦下切模型高成本冷读** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · `{route}` · 已压 `{compactions}` 次  \n"
+                        f"> 切换模型首轮为 `0%` 冷读；强烈建议直接 `/handoff` 开新短对话（或先 `/compact`）避免高成本冷读（**再发一次将直接放行**）"
+                    )
+                return (
+                    f"> [!WARNING]\n"
+                    f"> **Auto-Compact · Blocked High-Cost Model-Switch Cold Read** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · `{route}` · `{compactions}` compactions  \n"
+                    f"> Switching models triggers a `0%` cold read; prefer `/handoff` into a fresh chat (or `/compact` first) to avoid burning quota (**resend once to proceed**)"
+                )
+            if lang == "zh":
+                return (
+                    f"> [!IMPORTANT]\n"
+                    f"> **Auto-Compact · 已拦下切模型冷读确认** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · `{route}`  \n"
+                    f"> 切换模型首轮为 `0%` 冷读；建议先 `/handoff` 开新短对话或 `/compact <下一步>`（确认继续请**再发一次直接放行**）"
+                )
+            return (
+                f"> [!IMPORTANT]\n"
+                f"> **Auto-Compact · Model-Switch Cold-Read Confirmation** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · `{route}`  \n"
+                f"> Switching models triggers a `0%` cold read; start a `/handoff` chat or run `/compact <next-step>` first (**resend once to proceed**)"
+            )
+
+        if tier == "handoff":
+            if lang == "zh":
+                return (
+                    f"> [!WARNING]\n"
+                    f"> **Auto-Compact · 切模型冷读提醒（不拦截）** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · `{route}` · 已压 `{compactions}` 次  \n"
+                    f"> 切换模型将触发 `0%` 冷读，建议尽快 `/handoff` 开新短对话或 `/compact`（仅提醒，不拦截本轮）"
+                )
+            return (
+                f"> [!WARNING]\n"
+                f"> **Auto-Compact · Model-Switch Cold-Read Advisory (Non-Blocking)** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · `{route}` · `{compactions}` compactions  \n"
+                f"> Switching models triggers a `0%` cold read — consider `/handoff` into a fresh chat or `/compact` (advisory only; not blocking)"
+            )
+        if lang == "zh":
+            return (
+                f"> [!IMPORTANT]\n"
+                f"> **Auto-Compact · 切模型冷读提醒（不拦截）** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · `{route}`  \n"
+                f"> 切换模型将触发 `0%` 冷读，长任务建议先 `/handoff` 或 `/compact <下一步>`（仅提示，不拦截本轮）"
+            )
+        return (
+            f"> [!IMPORTANT]\n"
+            f"> **Auto-Compact · Model-Switch Cold-Read Advisory (Non-Blocking)** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · `{route}`  \n"
+            f"> Switching models triggers a `0%` cold read — consider `/handoff` or `/compact <next-step>` for longer work (advisory only; not blocking)"
+        )
+
+    if norm_style == "compact":
+        if blocked:
+            if tier == "handoff":
+                if lang == "zh":
+                    return f"> **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · `{route}` · 已拦切模型高成本冷读 · 建议 `/handoff` 或 `/compact`（再发一次放行）"
+                return f"> **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · `{route}` · blocked model-switch cold read · `/handoff` or `/compact` advised (resend once to proceed)"
+            if lang == "zh":
+                return f"> **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · `{route}` · 已拦切模型冷读 · `/handoff` 或 `/compact` / 再发一次放行"
+            return f"> **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · `{route}` · blocked model-switch cold read · `/handoff` or `/compact` / resend once to proceed"
+        if tier == "handoff":
+            if lang == "zh":
+                return f"> **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · `{route}` · 切模型冷读提醒（不拦截）· 建议 `/handoff`"
+            return f"> **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · `{route}` · model-switch cold read advisory (non-blocking) · `/handoff` advised"
+        if lang == "zh":
+            return f"> **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · `{route}` · 切模型冷读提醒（不拦截）· 建议 `/compact` 或 `/handoff`"
+        return f"> **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · `{route}` · model-switch cold read advisory (non-blocking) · `/compact` or `/handoff` advised"
+
+    # style == "detailed"
+    if blocked:
+        if tier == "handoff":
+            if lang == "zh":
+                return (
+                    f"**[Auto-Compact] 已拦下切模型后的高成本 0% 冷读**\n"
+                    f"- 模型切换：`{route}` · 当前上下文：`{used_k} / {cap_k}`（**{pct_i}%**，已压缩 `{compactions}` 次）\n"
+                    f"- 跨模型切换首轮为 `0%` 冷读；强烈建议直接 `/handoff` 开新短对话（或先 `/compact`）避免高成本重读；如确认继续，**再次发送即可直接放行**。"
+                )
+            return (
+                f"**[Auto-Compact] Blocked high-cost 0% cold read on model switch**\n"
+                f"- Model switch: `{route}` · Current context: `{used_k} / {cap_k}` (**{pct_i}%**, `{compactions}` compactions)\n"
+                f"- Switching models causes a `0%` cold read; start a clean `/handoff` chat (or run `/compact` first), or **resend once to proceed**."
+            )
+        if lang == "zh":
+            return (
+                f"**[Auto-Compact] 已拦下切模型后的冷读确认**\n"
+                f"- 模型切换：`{route}` · 当前上下文：`{used_k} / {cap_k}`（**{pct_i}%**）\n"
+                f"- 切换模型首轮为 `0%` 冷读；建议先 `/handoff` 开新短对话或 `/compact <下一步>`，如确认继续请**再发一次直接放行**。"
+            )
+        return (
+            f"**[Auto-Compact] Model-switch cold-read confirmation**\n"
+            f"- Model switch: `{route}` · Current context: `{used_k} / {cap_k}` (**{pct_i}%**)\n"
+            f"- Switching models triggers a `0%` cold read; start a `/handoff` chat or run `/compact <next-step>`, or **resend once to proceed**."
+        )
+
+    if tier == "handoff":
+        if lang == "zh":
+            return (
+                f"**[Auto-Compact] 切模型后的高成本冷读提醒（不拦截）**\n"
+                f"- 模型切换：`{route}` · 当前上下文：`{used_k} / {cap_k}`（**{pct_i}%**，已压缩 `{compactions}` 次）\n"
+                f"- 跨模型首轮为 `0%` 冷读，建议尽快 `/handoff` 开新短对话或 `/compact`。（仅提醒，不拦截本轮）"
+            )
+        return (
+            f"**[Auto-Compact] Model-switch cold-read advisory at handoff tier (non-blocking)**\n"
+            f"- Model switch: `{route}` · Current context: `{used_k} / {cap_k}` (**{pct_i}%**, `{compactions}` compactions)\n"
+            f"- Switching models triggers a `0%` cold read; consider a clean `/handoff` chat or `/compact`. *(Advisory only; not blocking.)*"
+        )
+    if lang == "zh":
+        return (
+            f"**[Auto-Compact] 切模型后的冷读提醒（不拦截）**\n"
+            f"- 模型切换：`{route}` · 当前上下文：`{used_k} / {cap_k}`（**{pct_i}%**）\n"
+            f"- 跨模型首轮为 `0%` 冷读，继续长任务前建议先 `/handoff` 或 `/compact <下一步>`。（仅提示，不拦截本轮）"
+        )
+    return (
+        f"**[Auto-Compact] Model-switch cold-read advisory (non-blocking)**\n"
+        f"- Model switch: `{route}` · Current context: `{used_k} / {cap_k}` (**{pct_i}%**)\n"
+        f"- Switching models triggers a `0%` cold read; consider `/handoff` or `/compact <next-step>` before longer work. *(Advisory only; not blocking.)*"
+    )
+
+
+def _build_model_switch_plain_block(tier: str, info: Dict[str, Any], lang: str) -> str:
+    used_k = f"{info.get('totalInput', 0) / 1000.0:.1f}k"
+    cap_k = f"{info.get('ctxCap', DEFAULT_CTX_CAP) // 1000}k"
+    pct_i = int(round(float(info.get("pct", 0.0))))
+    route = f"{format_model_display(info.get('fromModel'))} -> {format_model_display(info.get('toModel'))}"
+    if lang == "zh":
+        hint = (
+            "建议 /handoff 开新短对话或先 /compact，再发一次将直接放行"
+            if tier == "handoff"
+            else "建议先 /handoff 或 /compact 避免冷读，再发一次将直接放行"
+        )
+        return f"[Auto-Compact] 已拦下切模型高成本 0% 冷读 ({route}, {pct_i}%, {used_k}/{cap_k})：{hint}。"
+    hint = (
+        "/handoff or /compact recommended; resend once to proceed"
+        if tier == "handoff"
+        else "run /handoff or /compact to avoid the cold read, or resend once to proceed"
+    )
+    return f"[Auto-Compact] Blocked costly 0% cold read on model switch ({route}, {pct_i}%, {used_k}/{cap_k}): {hint}."
+
+
 def _build_toast_message(notice_type: str, info: Dict[str, Any], lang: str) -> Tuple[str, str]:
     used_k = f"{info.get('totalInput', 0) / 1000.0:.1f}k"
     cap_k = f"{info.get('ctxCap', DEFAULT_CTX_CAP) // 1000}k"
@@ -3947,39 +4214,40 @@ def _build_auto_handoff_reason(mode: str, info: Dict[str, Any], lang: str) -> st
         if lang == "zh":
             return (
                 f"{header}用户已开启 `autoHandoffMode=auto`，请按以下 3 步一次性完成交接并结束当前会话：\n"
-                f"1. 如已安装 `handoff` 技能，遵循其规范；在 `~/.agents/handoffs/<project-key>/` 下写入一份精炼且脱敏的交接文档（包含目标与完成标准、权威来源、已定决策、已排除路径、已验证进度与未验证项、下一步可验证动作及开场提示词；严禁写入密钥或 PII）。\n"
-                f"2. **仅当仍有已获批且未完成的任务需要继续推进时**，才调用 Antigravity 本地接口 `POST http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation`"
+                f"1. 如已安装 `handoff` 技能，遵循其规范；在 `~/.agents/handoffs/<project-key>/` 下写入一份精炼且脱敏的交接文档（Meta 行显式标明 `resume: continue` 或 `resume: standby`，并包含目标与完成标准、权威来源、已定决策、已排除路径、已验证进度与未验证项、下一步可验证动作及开场提示词；严禁写入密钥或 PII）。开场提示词必须使用客观中性表述，严禁替用户伪造第一人称停机命令（如“汇报后等我指令”）。\n"
+                f"2. **按 `resume` 显式分流：**仅当标记为 `resume: continue`（确实存在用户已获批且未完成的任务需要继续推进）时，才调用 Antigravity 本地接口 `POST http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation`"
                 f"（请求头：`Content-Type: application/json`、`Connect-Protocol-Version: 1`、`x-antigravity-csrf-token: $ANTIGRAVITY_CSRF_TOKEN`），"
                 f"传入 `projectId`（如 `$ANTIGRAVITY_PROJECT_ID` 已设置）、简洁 `title`、`model: \"{model_slug}\"`、`tags: [\"handoff\", \"{depth_tag}\"]` 以及 `prompt: [{{\"text\": \"{depth_marker} <交接开场提示词>\"}}]`"
                 f"（提示新对话先核对最新代码与 git 状态，再继续推进未完成任务）。"
-                f"**如果当前任务/里程碑已经完成，或正在等待用户审批/决策，请跳过此步，绝对不要调用 `CreateConversation` 新开会话。**"
+                f"**若标记为 `resume: standby`（当前任务/里程碑已经完成，或正在等待用户审批/决策），请跳过此步，绝对不要调用 `CreateConversation` 空开会话消耗冷启动额度。**"
                 f"若本地 ConversationService 不可用，同样跳过自动建会话并如实说明。\n"
-                f"3. 在当前会话中简明回复：交接文档路径、新会话的 `title` 与 `id`（若已创建；若因里程碑已完成/等待用户决策而未创建请明确说明），并在正文代码块中完整打印可直接复制的开场提示词作为兜底，随后停止，不再开展额外任务。"
+                f"3. 在当前会话中简明回复：交接文档路径、新会话的 `title` 与 `id`（若已创建；若因 `resume: standby` 而未创建请明确说明），并在正文顶层 ```text 代码块中完整打印可直接复制的开场提示词作为兜底，随后停止，不再开展额外任务。"
             )
         return (
             f"{header}The user enabled `autoHandoffMode=auto`. Complete this one-shot handoff in 3 steps, then stop:\n"
             f"1. Follow the `handoff` skill (if installed) and write a concise, sanitized continuation handoff file under `~/.agents/handoffs/<project-key>/` "
-            f"(Goal & Done-When, Authoritative Sources, Settled Decisions, Rejected Paths, Verified Progress & Unverified Items, Next Action, and a copyable opener prompt; zero secrets or PII).\n"
-            f"2. **ONLY if genuinely approved, unfinished work remains to execute**, open a fresh conversation via Antigravity's local `POST http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation` "
+            f"(explicitly tag `resume: continue` or `resume: standby` in Meta, with Goal & Done-When, Authoritative Sources, Settled Decisions, Rejected Paths, Verified Progress & Unverified Items, Next Action, and a copyable opener prompt; zero secrets or PII). "
+            f"Use neutral, state-driven wording in the opener — never invent fake first-person user stop-orders.\n"
+            f"2. **Branch strictly on `resume`:** ONLY when `resume: continue` (genuinely approved, unfinished work remains to execute), open a fresh conversation via Antigravity's local `POST http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation` "
             f"(headers: `Content-Type: application/json`, `Connect-Protocol-Version: 1`, `x-antigravity-csrf-token: $ANTIGRAVITY_CSRF_TOKEN`) "
             f"with `projectId` (`$ANTIGRAVITY_PROJECT_ID` when set), concise `title`, `model: \"{model_slug}\"`, `tags: [\"handoff\", \"{depth_tag}\"]`, and `prompt: [{{\"text\": \"{depth_marker} <copyable opener prompt>\"}}]` "
             f"(instructing the fresh session to rehydrate, verify live repo/git state, and continue the approved unfinished work). "
-            f"**If the current task/milestone is already complete, or blocked waiting for user approval or decisions, write the handoff file and print the copyable opener ONLY — do NOT call `CreateConversation`.** "
+            f"**When `resume: standby` (current task/milestone is complete or waiting for user approval/decisions), write the handoff file and print the copyable opener ONLY — do NOT call `CreateConversation`.** "
             f"If local ConversationService is unavailable, skip automatic creation cleanly and note why.\n"
-            f"3. Reply concisely in this conversation with the handoff file path, the new conversation `title` and `id` (if created, or explain why creation was skipped), and the full copyable opener prompt inside a fenced code block as a fallback, then stop cleanly."
+            f"3. Reply concisely in this conversation with the handoff file path, the new conversation `title` and `id` (if created, or explain why `resume: standby` skipped creation), and the full copyable opener prompt inside a top-level ```text fenced code block as a fallback, then stop cleanly."
         )
 
     if lang == "zh":
         return (
             f"{header}用户已开启 `autoHandoffMode=ask`，请一次性完成以下 2 步后停止：\n"
-            f"1. 遵循 `handoff` 技能规范，在 `~/.agents/handoffs/<project-key>/` 下写入一份精炼且脱敏的交接文档（包含目标、已定决策、已排除路径、已验证进度与未验证项、下一步动作及开场提示词；严禁包含密钥或 PII）。\n"
-            f"2. 在当前会话中回复交接文档路径，并在正文代码块中完整打印可直接复制的开场提示词；随后询问用户是否需要通过 `ConversationService/CreateConversation`（推荐模型 `{model_slug}`）自动开启新会话（在用户明确确认前**不要**自动创建新会话）。"
+            f"1. 遵循 `handoff` 技能规范，在 `~/.agents/handoffs/<project-key>/` 下写入一份精炼且脱敏的交接文档（Meta 行标明 `resume: continue` 或 `resume: standby`，包含目标、已定决策、已排除路径、已验证进度与未验证项、下一步动作及客观中性的开场提示词；严禁包含密钥或 PII，不要替用户伪造第一人称停机指令）。\n"
+            f"2. 在当前会话中回复交接文档路径，并在正文顶层 ```text 代码块中完整打印可直接复制的开场提示词；随后询问用户是否需要通过 `ConversationService/CreateConversation`（推荐模型 `{model_slug}`）自动开启新会话（在用户明确确认前**不要**自动创建新会话）。"
         )
     return (
         f"{header}The user enabled `autoHandoffMode=ask`. Complete these 2 steps, then stop:\n"
         f"1. Follow the `handoff` skill (if installed) and write a concise, sanitized handoff file under `~/.agents/handoffs/<project-key>/` "
-        f"(Goal & Done-When, Settled Decisions, Rejected Paths, Verified Progress & Unverified Items, Next Action, and a copyable opener prompt; zero secrets or PII).\n"
-        f"2. Reply with the handoff file path, print the full copyable opener prompt inside a fenced code block, and ask the user whether to open a fresh conversation via `ConversationService/CreateConversation` (suggested `model: \"{model_slug}\"`). "
+        f"(tag `resume: continue` or `resume: standby` in Meta, with Goal & Done-When, Settled Decisions, Rejected Paths, Verified Progress & Unverified Items, Next Action, and a neutral copyable opener prompt without fake first-person stop-orders; zero secrets or PII).\n"
+        f"2. Reply with the handoff file path, print the full copyable opener prompt inside a top-level ```text fenced code block, and ask the user whether to open a fresh conversation via `ConversationService/CreateConversation` (suggested `model: \"{model_slug}\"`). "
         f"Do NOT create the new conversation until the user confirms."
     )
 
@@ -4607,10 +4875,13 @@ def evaluate_stop_hook(
 _SIBLING_REAL_ACTIONS = frozenset({
     "guard_blocked",
     "advised",
+    "model_switch_blocked",
+    "model_switch_advised",
     "idle_blocked",
     "idle_advised",
     "manual_compact",
     "suppressed_by_switch",
+    "suppressed_by_model_switch",
 })
 
 
@@ -4796,6 +5067,27 @@ def evaluate_pre_hook(
                     )
                 dirty = True
         if cfg.get("enabled", True):
+            ms_mc_metrics = read_conversation_metrics(
+                app_dir,
+                conversation_id,
+                include_calls_since_compact=False,
+                include_last_call_ts=False,
+            )
+            if ms_mc_metrics is not None:
+                prev_mc_model = str(ms_mc_metrics.get("modelName") or "").strip()
+                next_mc_model = str(payload.get("modelName") or "").strip()
+                prev_mc_key = canonical_model_key(prev_mc_model)
+                next_mc_key = canonical_model_key(next_mc_model)
+                if prev_mc_key and next_mc_key and prev_mc_key != next_mc_key:
+                    mc_gen_idx = int(ms_mc_metrics.get("lastGenIdx", 0))
+                    mc_ms_key = f"{mc_gen_idx}:{prev_mc_key}->{next_mc_key}"
+                    if conv_state.get("modelSwitchHandledKey") != mc_ms_key:
+                        conv_state["modelSwitchHandledKey"] = mc_ms_key
+                        conv_state["modelSwitchLastAction"] = "manual_compact"
+                        conv_state["modelSwitchLastTier"] = ""
+                        conv_state["modelSwitchLastFrom"] = prev_mc_model
+                        conv_state["modelSwitchLastTo"] = next_mc_model
+                        dirty = True
             idle_mc_any = any(
                 _coerce_idle_cold_minutes(ov.get("idleColdReadMinutes", 0), 0) > 0
                 for ov in (cfg.get("thresholdsByModel") or {}).values()
@@ -5147,9 +5439,217 @@ def evaluate_pre_hook(
                         ]
                     }
 
-    # Long-idle KV-cache TTL cold-read guard (only if account-switch guard did not fire this turn)
+    # Model-switch cold-read guard (runs before first LLM call after switching models on a non-trivial thread)
+    model_switch_fired = False
+    if (
+        not account_switch_fired
+        and cfg.get("enabled", True)
+        and live_metrics is not None
+        and int(live_metrics.get("totalInput", 0)) > 0
+    ):
+        prev_model_raw = str(live_metrics.get("modelName") or "").strip()
+        next_model_raw = str(payload.get("modelName") or "").strip()
+        prev_model_key = canonical_model_key(prev_model_raw)
+        next_model_key = canonical_model_key(next_model_raw)
+        if prev_model_key and next_model_key and prev_model_key != next_model_key:
+            is_subagent_ms = False
+            if cfg.get("skipSubagents", True):
+                is_subagent_ms = _summary_info().get("nestingDepth", 0) > 0
+            if not is_subagent_ms:
+                eff_ms_cfg = resolve_effective_config_for_model(cfg, next_model_raw)
+                ms_mode = str(
+                    eff_ms_cfg.get("modelSwitchGuard", cfg.get("modelSwitchGuard", "guard"))
+                ).strip().lower()
+                if ms_mode not in _VALID_MODEL_SWITCH_MODES:
+                    ms_mode = "guard"
+                ctx_cap_ms = max(1, int(live_metrics.get("ctxCap", DEFAULT_CTX_CAP)))
+                total_in_ms = int(live_metrics["totalInput"])
+                ms_tok = parse_threshold(
+                    eff_ms_cfg.get("modelSwitchThreshold", cfg.get("modelSwitchThreshold", "35%")),
+                    ctx_cap_ms,
+                )
+                last_gen_ms = int(live_metrics.get("lastGenIdx", 0))
+                ms_key = f"{last_gen_ms}:{prev_model_key}->{next_model_key}"
+                if (
+                    ms_mode != "off"
+                    and ms_tok is not None
+                    and total_in_ms >= ms_tok
+                    and conv_state.get("modelSwitchHandledKey") != ms_key
+                ):
+                    model_switch_fired = True
+                    pct_ms = (total_in_ms / ctx_cap_ms) * 100.0
+                    comp_ms = int(live_metrics.get("compactionCount", 0))
+                    trig_ms = parse_threshold(eff_ms_cfg.get("trigger", "55%"), ctx_cap_ms)
+                    max_auto_ms = int(eff_ms_cfg.get("maxAutoCompactions", 4))
+                    at_handoff_ms = max_auto_ms > 0 and comp_ms >= max_auto_ms
+                    is_very_high_ms = at_handoff_ms or (
+                        trig_ms is not None and total_in_ms >= max(ms_tok, trig_ms)
+                    )
+                    tier_ms = "handoff" if is_very_high_ms else "high"
+                    should_block_ms = ms_mode == "guard"
+                    will_emit_ms = should_block_ms or notice_style != "off"
+
+                    if not will_emit_ms:
+                        conv_state["compactionCount"] = comp_ms
+                        conv_state["modelSwitchHandledKey"] = ms_key
+                        conv_state["modelSwitchLastTier"] = tier_ms
+                        conv_state["modelSwitchLastAction"] = "silent_skipped"
+                        conv_state["modelSwitchLastFrom"] = prev_model_raw
+                        conv_state["modelSwitchLastTo"] = next_model_raw
+                        conv_state["modelSwitchLastPct"] = round(pct_ms, 1)
+                        all_state[conversation_id] = conv_state
+                        try:
+                            _commit_state(conv_state, raise_on_error=True)
+                        except Exception:
+                            return {}
+                        return {}
+
+                    ms_info = {
+                        "totalInput": total_in_ms,
+                        "ctxCap": ctx_cap_ms,
+                        "pct": round(pct_ms, 1),
+                        "compactionCount": comp_ms,
+                        "tier": tier_ms,
+                        "fromModel": prev_model_raw,
+                        "toModel": next_model_raw,
+                        "mode": ms_mode,
+                    }
+                    conv_state["compactionCount"] = comp_ms
+                    conv_state["modelSwitchHandledKey"] = ms_key
+                    conv_state["modelSwitchLastTier"] = tier_ms
+                    conv_state["modelSwitchLastAction"] = (
+                        "guard_blocked" if should_block_ms else "advised"
+                    )
+                    conv_state["modelSwitchLastFrom"] = prev_model_raw
+                    conv_state["modelSwitchLastTo"] = next_model_raw
+                    conv_state["modelSwitchLastPct"] = round(pct_ms, 1)
+                    conv_state["lastNotifiedAt"] = int(now_ts)
+
+                    ms_created_claims: List[Path] = []
+                    last_llm_call_ms = live_metrics.get("lastLlmCallTs")
+                    if last_llm_call_ms is not None:
+                        lct_ms = float(last_llm_call_ms)
+                        conv_state["idleColdReadHandledLastCallTs"] = lct_ms
+                        conv_state["idleColdReadLastTier"] = tier_ms
+                        conv_state["idleColdReadLastAction"] = "suppressed_by_model_switch"
+                        conv_state["idleColdReadLastMinutes"] = round(
+                            max(0.0, now_ts - lct_ms) / 60.0, 1
+                        )
+                        if dedup_cg and will_emit_ms:
+                            idle_claim_ms = _idle_cold_claim_path(
+                                st_path, conversation_id, lct_ms, claim_dir=claim_dir
+                            )
+                            if _try_claim_idle_cold(
+                                st_path,
+                                conversation_id,
+                                lct_ms,
+                                "auto-compact",
+                                {
+                                    "action": "model_switch",
+                                    "tier": tier_ms,
+                                    "blocked": should_block_ms,
+                                    "fromModel": prev_model_key,
+                                    "toModel": next_model_key,
+                                },
+                                now_ts,
+                                claim_dir=claim_dir,
+                            ):
+                                ms_created_claims.append(idle_claim_ms)
+
+                    all_state[conversation_id] = conv_state
+                    try:
+                        _commit_state(conv_state, raise_on_error=True)
+                    except Exception:
+                        # Fail open rather than risk an infinite termination loop on unwritable state
+                        for cpath in ms_created_claims:
+                            try:
+                                cpath.unlink(missing_ok=True)
+                            except OSError:
+                                pass
+                        return {}
+
+                    if not bool(cfg.get("dryRun", False)):
+                        raw_hit_ms = live_metrics.get("cacheHitPct")
+                        _record_history_event(
+                            app_dir,
+                            {
+                                "ts": now_ts,
+                                "cidPrefix": conversation_id[:12],
+                                "action": (
+                                    "model_switch_blocked"
+                                    if should_block_ms
+                                    else "model_switch_advised"
+                                ),
+                                "tier": tier_ms,
+                                "pct": round(pct_ms, 1),
+                                "totalInput": total_in_ms,
+                                "ctxCap": ctx_cap_ms,
+                                "cacheHitPct": (
+                                    round(float(raw_hit_ms), 1)
+                                    if raw_hit_ms is not None
+                                    else None
+                                ),
+                            },
+                        )
+
+                    if should_block_ms:
+                        if notice_style == "off":
+                            return {
+                                "injectSteps": [
+                                    {
+                                        "errorMessage": {
+                                            "userMessage": _build_model_switch_plain_block(
+                                                tier_ms, ms_info, lang
+                                            )
+                                        }
+                                    }
+                                ],
+                                "terminationBehavior": "terminate",
+                            }
+                        return {
+                            "injectSteps": [
+                                {
+                                    "systemMessage": {
+                                        "systemMessage": "",
+                                        "metadata": {
+                                            "user_markdown": build_model_switch_notice(
+                                                tier_ms,
+                                                ms_info,
+                                                lang,
+                                                style=notice_style,
+                                                blocked=True,
+                                            )
+                                        },
+                                    }
+                                }
+                            ],
+                            "terminationBehavior": "terminate",
+                        }
+
+                    if notice_style != "off":
+                        return {
+                            "injectSteps": [
+                                {
+                                    "systemMessage": {
+                                        "systemMessage": "",
+                                        "metadata": {
+                                            "user_markdown": build_model_switch_notice(
+                                                tier_ms,
+                                                ms_info,
+                                                lang,
+                                                style=notice_style,
+                                                blocked=False,
+                                            )
+                                        },
+                                    }
+                                }
+                            ]
+                        }
+
+    # Long-idle KV-cache TTL cold-read guard (only if account-switch and model-switch guards did not fire this turn)
     idle_guard_active = (
         not account_switch_fired
+        and not model_switch_fired
         and cfg.get("enabled", True)
         and ((idle_mode_cfg != "off" and idle_minutes_cfg > 0) or has_model_idle_active)
         and live_metrics is not None
@@ -5868,6 +6368,10 @@ def _collect_recent_conversations(
                 "autoHandoffModeUsed": str(conv.get("autoHandoffModeUsed", "")),
                 "accountSwitchLastAction": str(conv.get("accountSwitchLastAction", "")),
                 "accountSwitchLastTier": str(conv.get("accountSwitchLastTier", "")),
+                "modelSwitchLastAction": str(conv.get("modelSwitchLastAction", "")),
+                "modelSwitchLastTier": str(conv.get("modelSwitchLastTier", "")),
+                "modelSwitchLastFrom": str(conv.get("modelSwitchLastFrom", "")),
+                "modelSwitchLastTo": str(conv.get("modelSwitchLastTo", "")),
                 "idleColdReadLastAction": str(conv.get("idleColdReadLastAction", "")),
                 "idleColdReadLastTier": str(conv.get("idleColdReadLastTier", "")),
                 "idleColdReadLastMinutes": conv.get("idleColdReadLastMinutes"),
@@ -5933,6 +6437,26 @@ def compute_health_warnings(
                 "severity": "warn",
                 "en": "accountSwitchGuard is enabled but language_server.log was not found; account-switch detection may rely on cached data only.",
                 "zh": "已启用 accountSwitchGuard，但未找到 language_server.log；切号检测可能只能依赖缓存。",
+            }
+        )
+
+    ms_guard = str(cfg.get("modelSwitchGuard", "guard")).strip().lower()
+    if ms_guard not in _VALID_MODEL_SWITCH_MODES:
+        ms_guard = "guard"
+    ms_above = False
+    for check_cap in check_caps:
+        c_ms = parse_threshold(cfg.get("modelSwitchThreshold"), check_cap)
+        c_tr = parse_threshold(cfg.get("trigger"), check_cap)
+        if ms_guard != "off" and c_ms is not None and c_tr is not None and c_ms > c_tr:
+            ms_above = True
+            break
+    if ms_above:
+        warnings.append(
+            {
+                "code": "model_switch_above_trigger",
+                "severity": "warn",
+                "en": "modelSwitchThreshold is above trigger; cross-model cold reads will often fall below the guard threshold.",
+                "zh": "modelSwitchThreshold 高于 trigger，切换模型时的冷读常会低于保护阈值而无法触发防护。",
             }
         )
 
@@ -6136,6 +6660,7 @@ def run_doctor(
             "trigger",
             "resetBelow",
             "accountSwitchThreshold",
+            "modelSwitchThreshold",
             "idleColdReadThreshold",
             "headlessHandoffThreshold",
         )
@@ -6150,6 +6675,7 @@ def run_doctor(
             "trigger",
             "resetBelow",
             "accountSwitchThreshold",
+            "modelSwitchThreshold",
             "idleColdReadThreshold",
             "headlessHandoffThreshold",
         )
@@ -6214,6 +6740,13 @@ def run_doctor(
             "logFound": ls_log.is_file(),
             "lastSwitchTimestamp": latest_sw["timestamp"] if latest_sw else None,
             "lastSwitchAttempt": latest_sw["attempt"] if latest_sw else None,
+        },
+        "modelSwitchGuard": cfg.get("modelSwitchGuard", DEFAULT_CONFIG["modelSwitchGuard"]),
+        "modelSwitchStatus": {
+            "mode": cfg.get("modelSwitchGuard", DEFAULT_CONFIG["modelSwitchGuard"]),
+            "threshold": cfg.get("modelSwitchThreshold", DEFAULT_CONFIG["modelSwitchThreshold"]),
+            "resolvedOn512k": resolved_512k["modelSwitchThreshold"],
+            "resolvedOn200k": resolved_200k["modelSwitchThreshold"],
         },
         "idleColdReadStatus": {
             "mode": cfg.get("idleColdReadMode", DEFAULT_CONFIG["idleColdReadMode"]),
@@ -6340,6 +6873,7 @@ def _coerce_cli_model_overrides(value: Any) -> Dict[str, Any]:
         "trigger",
         "resetBelow",
         "accountSwitchThreshold",
+        "modelSwitchThreshold",
         "idleColdReadThreshold",
         "headlessHandoffThreshold",
     )
@@ -6369,6 +6903,12 @@ def _coerce_cli_model_overrides(value: Any) -> Dict[str, Any]:
             field_name = f"thresholdsByModel.{norm}.{key}"
             if key in threshold_keys:
                 clean_override[key] = _validate_nested_threshold_value(field_name, raw_val)
+            elif key == "modelSwitchGuard":
+                if not isinstance(raw_val, str) or raw_val.strip().lower() not in _VALID_MODEL_SWITCH_MODES:
+                    raise ValueError(
+                        f"{field_name} must be one of: {', '.join(_VALID_MODEL_SWITCH_MODES)}"
+                    )
+                clean_override[key] = raw_val.strip().lower()
             elif key == "idleColdReadMinutes":
                 clean_override[key] = _validate_nested_idle_minutes(field_name, raw_val)
             elif key == "idleColdReadMode":
@@ -6391,6 +6931,7 @@ def _coerce_cli_value(key: str, raw: str) -> Any:
         "trigger",
         "resetBelow",
         "accountSwitchThreshold",
+        "modelSwitchThreshold",
         "idleColdReadThreshold",
         "headlessHandoffThreshold",
     ):
@@ -6494,6 +7035,10 @@ def _coerce_cli_value(key: str, raw: str) -> Any:
     if key == "accountSwitchGuard":
         if low not in _VALID_ACCOUNT_SWITCH_MODES:
             raise ValueError(f"accountSwitchGuard must be one of: {', '.join(_VALID_ACCOUNT_SWITCH_MODES)}")
+        return low
+    if key == "modelSwitchGuard":
+        if low not in _VALID_MODEL_SWITCH_MODES:
+            raise ValueError(f"modelSwitchGuard must be one of: {', '.join(_VALID_MODEL_SWITCH_MODES)}")
         return low
     if key == "thresholdsByModel":
         try:
@@ -6649,6 +7194,7 @@ def run_cli_config(
                 "trigger",
                 "resetBelow",
                 "accountSwitchThreshold",
+                "modelSwitchThreshold",
                 "idleColdReadThreshold",
                 "headlessHandoffThreshold",
             )
@@ -6659,6 +7205,7 @@ def run_cli_config(
                 "trigger",
                 "resetBelow",
                 "accountSwitchThreshold",
+                "modelSwitchThreshold",
                 "idleColdReadThreshold",
                 "headlessHandoffThreshold",
             )

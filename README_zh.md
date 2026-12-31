@@ -8,7 +8,7 @@
     <a href="#工作原理架构图">架构图</a> ·
     <a href="#可视化设置面板mcp-app--v170">可视化设置</a> ·
     <a href="#切号冷读智能保护">切号保护</a> ·
-    <a href="#v170-自动交接与新开会话可选开启">v1.7.0 自动交接</a> ·
+    <a href="#v180-切模型发前-0-token-软拦截与智能交接分流">v1.8.0 切模型守卫</a> ·
     <a href="#实测拐点与默认阈值">实测默认阈值</a> ·
     <a href="#五重安全闸门windows--macos-完整对齐">五重安全闸门</a> ·
     <a href="#双插件协同对比">双插件对比</a> ·
@@ -86,6 +86,15 @@ Auto-Compact v1.7.0 内置零外部依赖的 **Antigravity MCP App** 可视化�
 `/compact` 输入永远豁免，并会将该次切号标记为已处理。`thresholdsByModel` 中任意模型规则均可覆盖 `accountSwitchThreshold`（例如 `{"claude":{"accountSwitchThreshold":"30%"}}`）。语言服务重启或日志轮转后，最近切号时间可通过 **72 小时缓存**（`~/.gemini/antigravity/.agy_last_account_switch.json`）恢复。与 Compact Guard 的协同通过按「会话 + 切号时间戳」的原子 `O_EXCL` claim 文件实现**无竞态去重**，保证同一轮只会有一个插件出卡片。
 
 `--doctor` 与可视化设置面板会展示每个会话的实时 `cacheHitPct`，以及 `accountSwitchStatus`（切号保护模式 + 512K 解析阈值）和 `accountSwitchLastAction` 遥测（`guard_blocked` / `advised` / `deduped_by_sibling` / `manual_compact`）。
+
+---
+
+## v1.8.0 切模型发前 0-Token 软拦截与智能交接分流
+
+- **切模型发前 0-Token 冷读守卫（`modelSwitchGuard` 默认 `"guard"`；`modelSwitchThreshold` 默认 `"35%"`）**：在 `PreInvocation` 阶段对比只读 SQLite `gen_metadata` 中上一轮实际执行的模型与 `payload["modelName"]` 传入的本轮目标模型 slug，通过 `canonical_model_key()` 统一归一化展示名（如 `Gemini Neon (High)`）与 slug（如 `gemini-4-neon-high`），确保同模型绝不误报；在长对话中途切换模型（例如 Gemini 没额度后切到 Claude）且上下文达到阈值时，在发往新模型前执行一次性 0-Token 软拦截（`terminationBehavior: "terminate"`），提示先 `/handoff` 开新短对话或 `/compact`（原话重发一次直接放行，`/compact` 与子代理永远豁免）。
+- **按目标模型精准覆盖（`thresholdsByModel`）**：`modelSwitchGuard` 与 `modelSwitchThreshold` 按**即将切入的目标模型**匹配规则，可针对高单价模型单独压低阈值（例如 `{"claude": {"modelSwitchGuard": "guard", "modelSwitchThreshold": "20%", "idleColdReadMinutes": 5}}`）。
+- **智能 `resume: continue | standby` 自动交接分流**：内置 `Stop` Hook 自动交接指令新增显式 `resume: continue`（有已获批未完成任务时自动调 `CreateConversation` 无缝续跑）与 `resume: standby`（任务收尾或等待拍板时只保存交接并打印顶层 ```` ```text ```` 开场词，绝不空开窗口浪费冷启动额度），并禁止开场词替用户伪造第一人称停机指令。
+- **「全自动闭环」预设升级与面板对齐**：设置面板新增切模型冷读防护卡片、按模型切模型控制、第 5 档实时预览（`切模型冷读`）与诊断徽章，并将一键**全自动闭环**预设升级为 `idleColdReadMinutes: 30`、`modelSwitchGuard: "guard"` 及默认 `claude` 规则（`20%` 切模型阈值 + `5` 分钟久置 TTL）。
 
 ---
 

@@ -91,14 +91,17 @@ class CheckReleaseTitleTests(unittest.TestCase):
             )
 
     def test_cli_valid_and_invalid(self):
+        plugin_version = json.loads(
+            (ROOT / "plugin.json").read_text(encoding="utf-8")
+        )["version"]
         valid = subprocess.run(
             [
                 sys.executable,
                 str(SCRIPT_PATH),
                 "--title",
-                f"Auto-Compact v1.7.3 {EM_DASH} Example Theme & Hardening",
+                f"Auto-Compact v{plugin_version} {EM_DASH} Example Theme & Hardening",
                 "--tag",
-                "v1.7.3",
+                f"v{plugin_version}",
                 "--plugin-json",
                 str(ROOT / "plugin.json"),
             ],
