@@ -3829,6 +3829,18 @@ def _build_account_switch_notice(
 
     if norm_style == "card":
         if blocked:
+            if tier == "handoff" and bool(info.get("autoCompactScheduled", False)):
+                if lang == "zh":
+                    return (
+                        f"> [!WARNING]\n"
+                        f"> **Auto-Compact · 已拦下切号高成本冷读（已自动调度桌面 `/compact`）** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · 已压 `{compactions}` 次  \n"
+                        f"> 切号后首轮为 `0%` 缓存命中；已拦下本轮高成本冷读并已自动调度桌面 `/compact`；若桌面注入失败或被安全闸门拦住，请手动输入 `/compact` 或 `handoff` 开新会话（**再发一次将直接放行**并取消自动压缩）"
+                    )
+                return (
+                    f"> [!WARNING]\n"
+                    f"> **Auto-Compact · Blocked High-Cost Cold Read After Account Switch — Desktop `/compact` Auto-Scheduled** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · `{compactions}` compactions  \n"
+                    f"> First call on a switched account has `0%` KV cache hit; high-cost cold read blocked and desktop `/compact` has been automatically scheduled; if desktop injection fails or is held by a safety gate, run `/compact` or `handoff` manually (**resend once to cancel and proceed directly**)"
+                )
             if tier == "handoff":
                 if lang == "zh":
                     return (
@@ -3904,6 +3916,10 @@ def _build_account_switch_notice(
 
     if norm_style == "compact":
         if blocked:
+            if tier == "handoff" and bool(info.get("autoCompactScheduled", False)):
+                if lang == "zh":
+                    return f"> 🛡️ **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · 已拦切号高成本冷读 · 已自动调度桌面 /compact（失败时手动 /compact 或 `handoff`；再发一次放行）"
+                return f"> 🛡️ **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · blocked high-cost post-switch cold read · desktop /compact automatically scheduled (run /compact or `handoff` manually if held; resend once to proceed)"
             if tier == "handoff":
                 if lang == "zh":
                     return f"> 🛡️ **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · 已拦切号高成本冷读 · 建议 `handoff` 或再发一次放行"
@@ -3929,6 +3945,18 @@ def _build_account_switch_notice(
 
     # style == "detailed"
     if blocked:
+        if tier == "handoff" and bool(info.get("autoCompactScheduled", False)):
+            if lang == "zh":
+                return (
+                    f"**[Auto-Compact] 已拦下切号后的高成本 0% 冷读（已自动调度桌面 `/compact`）**\n"
+                    f"- 当前上下文：`{used_k} / {cap_k}`（**{pct_i}%**，已压缩 `{compactions}` 次）\n"
+                    f"- 已拦下本轮高成本冷读并已自动调度桌面 `/compact`；若桌面注入失败或被安全闸门拦住，请手动输入 `/compact` 或 `handoff` 开新会话；如确认要继续旧会话，**再发一次即可直接放行**并取消自动压缩。"
+                )
+            return (
+                f"**[Auto-Compact] Blocked high-cost 0% cold read after account switch — desktop `/compact` auto-scheduled**\n"
+                f"- Current context: `{used_k} / {cap_k}` (**{pct_i}%**, `{compactions}` compactions)\n"
+                f"- High-cost cold read blocked and desktop `/compact` has been automatically scheduled; if desktop injection fails or is held by a safety gate, run `/compact` or `handoff` manually, or **resend once to cancel and proceed directly**."
+            )
         if tier == "handoff":
             if lang == "zh":
                 return (
@@ -4006,17 +4034,22 @@ def _build_account_switch_plain_block(tier: str, info: Dict[str, Any], lang: str
     used_k = f"{info.get('totalInput', 0) / 1000.0:.1f}k"
     cap_k = f"{info.get('ctxCap', DEFAULT_CTX_CAP) // 1000}k"
     pct_i = int(round(float(info.get("pct", 0.0))))
+    auto_scheduled = bool(info.get("autoCompactScheduled", False))
     if lang == "zh":
-        if tier == "handoff":
+        if tier == "handoff" and auto_scheduled:
+            hint = "已自动调度桌面 /compact；若桌面注入失败或被安全闸门拦截，请手动输入 /compact 或 handoff 开新会话，再发一次将直接放行并取消自动压缩"
+        elif tier == "handoff":
             hint = "建议 handoff 开新会话或输入 /compact，再发一次将直接放行"
-        elif tier == "high" and bool(info.get("autoCompactScheduled", False)):
+        elif tier == "high" and auto_scheduled:
             hint = "已自动调度桌面 /compact；若桌面注入失败或被安全闸门拦截，请手动输入 /compact，再发一次将直接放行并取消自动压缩"
         else:
             hint = "短任务再发一次直接放行，长任务可先输入 /compact"
         return f"[Auto-Compact] 已拦下切号后高上下文 0% 冷读 ({pct_i}%, {used_k}/{cap_k})：{hint}。"
-    if tier == "handoff":
+    if tier == "handoff" and auto_scheduled:
+        hint = "desktop /compact automatically scheduled (run /compact or handoff manually if held by a safety gate); resend once to cancel and proceed"
+    elif tier == "handoff":
         hint = "handoff or /compact recommended; resend once to proceed"
-    elif tier == "high" and bool(info.get("autoCompactScheduled", False)):
+    elif tier == "high" and auto_scheduled:
         hint = "desktop /compact automatically scheduled (run /compact manually if held by a safety gate); resend once to cancel and proceed"
     else:
         hint = "resend once to proceed or run /compact"
@@ -4059,6 +4092,18 @@ def build_idle_cold_read_notice(
 
     if norm_style == "card":
         if blocked:
+            if tier == "handoff" and bool(info.get("autoCompactScheduled", False)):
+                if lang == "zh":
+                    return (
+                        f"> [!WARNING]\n"
+                        f"> **Auto-Compact · 已拦下长时间闲置后的高成本冷读（已自动调度桌面 `/compact`）** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · 已闲置 {minutes} 分钟 · 已压 `{compactions}` 次  \n"
+                        f"> 闲置后服务端 KV 缓存已过期，本轮为 `0%` 冷读；已拦下本轮高成本冷读并已自动调度桌面 `/compact`；若桌面注入失败或被安全闸门拦住，请手动输入 `/compact` 或 `handoff` 开新会话（**再发一次将直接放行**并取消自动压缩）"
+                    )
+                return (
+                    f"> [!WARNING]\n"
+                    f"> **Auto-Compact · Blocked High-Cost Cold Read After Idle — Desktop `/compact` Auto-Scheduled** · `{bar}` **{pct_i}%** (`{used_k} / {cap_k}`) · idle {minutes}m · `{compactions}` compactions  \n"
+                    f"> Server-side KV cache expired while idle; this turn is a `0%` cold read. High-cost cold read blocked and desktop `/compact` has been automatically scheduled; if desktop injection fails or is held by a safety gate, run `/compact` or `handoff` manually (**resend once to cancel and proceed directly**)"
+                )
             if tier == "handoff":
                 if lang == "zh":
                     return (
@@ -4121,6 +4166,10 @@ def build_idle_cold_read_notice(
 
     if norm_style == "compact":
         if blocked:
+            if tier == "handoff" and bool(info.get("autoCompactScheduled", False)):
+                if lang == "zh":
+                    return f"> **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · 已闲置 {minutes} 分钟 · 已拦久置高成本冷读 · 已自动调度桌面 /compact（失败时手动 /compact 或 `handoff`；再发一次放行）"
+                return f"> **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · idle {minutes}m · blocked idle cold read · desktop /compact automatically scheduled (run /compact or `handoff` manually if held; resend once to proceed)"
             if tier == "handoff":
                 if lang == "zh":
                     return f"> **Auto-Compact** · `{bar}` **{pct_i}%** (`{used_k}/{cap_k}`) · 已闲置 {minutes} 分钟 · 已拦久置高成本冷读 · `handoff` 或 `/compact` 避免冷读（再发一次放行）"
@@ -4142,6 +4191,18 @@ def build_idle_cold_read_notice(
 
     # style == "detailed"
     if blocked:
+        if tier == "handoff" and bool(info.get("autoCompactScheduled", False)):
+            if lang == "zh":
+                return (
+                    f"**[Auto-Compact] 已拦下长时间闲置后的高成本 0% 冷读（已自动调度桌面 `/compact`）**\n"
+                    f"- 当前上下文：`{used_k} / {cap_k}`（**{pct_i}%**，已压缩 `{compactions}` 次）· 已闲置 {minutes} 分钟\n"
+                    f"- 已拦下本轮高成本冷读并已自动调度桌面 `/compact`；若桌面注入失败或被安全闸门拦住，请手动输入 `/compact` 或 `handoff` 开新会话；如确认要继续旧会话，**再发一次即可直接放行**并取消自动压缩。"
+                )
+            return (
+                f"**[Auto-Compact] Blocked high-cost 0% cold read after long idle — desktop `/compact` auto-scheduled**\n"
+                f"- Current context: `{used_k} / {cap_k}` (**{pct_i}%**, `{compactions}` compactions) · idle {minutes}m\n"
+                f"- High-cost cold read blocked and desktop `/compact` has been automatically scheduled; if desktop injection fails or is held by a safety gate, run `/compact` or `handoff` manually, or **resend once to cancel and proceed directly**."
+            )
         if tier == "handoff":
             if lang == "zh":
                 return (
@@ -4208,17 +4269,22 @@ def _build_idle_cold_plain_block(tier: str, info: Dict[str, Any], lang: str) -> 
     cap_k = f"{info.get('ctxCap', DEFAULT_CTX_CAP) // 1000}k"
     pct_i = int(round(float(info.get("pct", 0.0))))
     minutes = _idle_minutes_label(info)
+    auto_scheduled = bool(info.get("autoCompactScheduled", False))
     if lang == "zh":
-        if tier == "handoff":
+        if tier == "handoff" and auto_scheduled:
+            hint = "已自动调度桌面 /compact；若桌面注入失败或被安全闸门拦截，请手动输入 /compact 或 handoff 开新会话，再发一次将直接放行并取消自动压缩"
+        elif tier == "handoff":
             hint = "建议 handoff 开新会话或输入 /compact，再发一次将直接放行"
-        elif tier == "high" and bool(info.get("autoCompactScheduled", False)):
+        elif tier == "high" and auto_scheduled:
             hint = "已自动调度桌面 /compact；若桌面注入失败或被安全闸门拦截，请手动输入 /compact，再发一次将直接放行并取消自动压缩"
         else:
             hint = "建议先输入 /compact 避免冷读，再发一次将直接放行"
         return f"[Auto-Compact] 已拦下长时间闲置后的高成本冷读 ({pct_i}%, {used_k}/{cap_k}, 已闲置 {minutes} 分钟)：{hint}。"
-    if tier == "handoff":
+    if tier == "handoff" and auto_scheduled:
+        hint = "desktop /compact automatically scheduled (run /compact or handoff manually if held by a safety gate); resend once to cancel and proceed"
+    elif tier == "handoff":
         hint = "handoff or /compact recommended; resend once to proceed"
-    elif tier == "high" and bool(info.get("autoCompactScheduled", False)):
+    elif tier == "high" and auto_scheduled:
         hint = "desktop /compact automatically scheduled (run /compact manually if held by a safety gate); resend once to cancel and proceed"
     else:
         hint = "run /compact to avoid the cold read, or resend once to proceed"
@@ -6181,7 +6247,7 @@ def evaluate_pre_hook(
                     )
 
                 auto_compact_scheduled = False
-                if should_block and tier == "high" and not at_handoff:
+                if should_block and not at_handoff:
                     auto_compact_scheduled = _auto_schedule_desktop_compact(
                         eff_cfg,
                         total_in=total_in,
@@ -6593,7 +6659,7 @@ def evaluate_pre_hook(
                     )
 
                 auto_compact_scheduled = False
-                if should_block and tier == "high" and not at_handoff:
+                if should_block and not at_handoff:
                     auto_compact_scheduled = _auto_schedule_desktop_compact(
                         eff_cfg,
                         total_in=total_in,
