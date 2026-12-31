@@ -1055,7 +1055,7 @@ class AutoCompactTests(unittest.TestCase):
                 "recentConversations",
             ):
                 self.assertIn(key, cli_report)
-            self.assertEqual(cli_report["version"], "1.9.0")
+            self.assertEqual(cli_report["version"], "1.10.0")
 
     def test_multi_conversation_background_queue_end_to_end(self) -> None:
         """Conversations A & B share one singleton watcher; switching B -> A compacts both and exits."""
@@ -9455,7 +9455,7 @@ class TokenSavingsAttributionTests(unittest.TestCase):
                 app_data_dir=app_dir,
                 live_probe=False,
             )
-            self.assertEqual(report["version"], "1.9.0")
+            self.assertEqual(report["version"], "1.10.0")
             self.assertEqual(report["tokenSavingsCacheStats"]["totalDbs"], 1)
             self.assertEqual(report["tokenSavingsSummary"]["lifetime"]["compactions"], 2)
             self.assertEqual(report["tokenSavingsSummary"]["lifetime"]["netUncachedEquivSaved"], 108_000)
@@ -10426,7 +10426,7 @@ class PreHookAutoScheduleCompactTests(unittest.TestCase):
             "thresholdsByModel",
         }
         self.assertEqual(set(ac.DEFAULT_CONFIG.keys()), expected_keys)
-        self.assertEqual(ac.VERSION, "1.9.0")
+        self.assertEqual(ac.VERSION, "1.10.0")
 
     def test_auto_scheduled_notice_wording_all_styles_bilingual(self) -> None:
         info_sw = {

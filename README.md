@@ -8,6 +8,7 @@
     <a href="#architecture">Architecture</a> ·
     <a href="#visual-settings-panel-mcp-app--v170">Visual Settings</a> ·
     <a href="#account-switch-cold-read-guard">Switch Guard</a> ·
+    <a href="#whats-new-in-v1100">v1.10.0 Guard Auto-Compact</a> ·
     <a href="#whats-new-in-v190">v1.9.0 Standby Re-Arm &amp; Token-Savings ROI</a> ·
     <a href="#whats-new-in-v180">v1.8.0 Model-Switch Guard</a> ·
     <a href="#empirical-defaults-512k-replay">Empirical Defaults</a> ·
@@ -88,6 +89,14 @@ In `PreInvocation`, the guard applies a **3-tier strategy**:
 `/compact` input is always exempt and marks the pending switch as handled. Any model rule in `thresholdsByModel` can override `accountSwitchThreshold` (e.g. `{"claude":{"accountSwitchThreshold":"30%"}}`). After a language-server restart or log rotation, the last switch timestamp survives via a **72h cache** (`~/.gemini/antigravity/.agy_last_account_switch.json`). Coordination with Compact Guard is **race-free** via an atomic `O_EXCL` claim file per conversation/switch timestamp, so only one plugin emits the card.
 
 Live `cacheHitPct` and switch telemetry (`guard_blocked`, `advised`, `deduped_by_sibling`, `manual_compact`) are surfaced per conversation in `--doctor` and the Visual Settings Panel.
+
+---
+
+## What's New in v1.10.0
+
+- **Automatic Desktop `/compact` Scheduling After Cold-Read Blocks (Zero New Config Keys)**: When `PreInvocation` performs a 0-token soft-block for long idle (`idle_blocked`) or account switch (`switch_blocked`) and the conversation still has compaction budget remaining (`compactions < maxAutoCompactions`, or `maxAutoCompactions == 0`) — including when context is already at or above `trigger` — Auto-Compact now automatically schedules the existing 5-gate desktop `/compact` injector (`strictDraftCheck`, `requireTitleMatch`, `requireForeground`, `idleSeconds`, `settleDelaySeconds`, `afkAutoFocus`) instead of requiring manual `/compact` typing.
+- **Safe Rollback, Cancellation & Preserved Human-Decision Boundaries**: If worker/watcher launch fails (or a safety gate later holds), queued jobs roll back cleanly and the notice falls back to manual `/compact` instructions; resending your message once immediately cancels any queued job and proceeds. Reaching `maxAutoCompactions` (`at_handoff`), cross-model switches (`model_switch_blocked`), and non-blocking advisories never auto-schedule desktop `/compact` so human decision boundaries stay intact.
+- **Bilingual Notice Parity Across All Styles**: Updated `card`, `compact`, `detailed`, and `noticeStyle: "off"` plain-block notices in English and Chinese to clearly report when desktop `/compact` has been auto-scheduled vs when manual `/compact` is needed.
 
 ---
 
