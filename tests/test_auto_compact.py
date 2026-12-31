@@ -463,6 +463,7 @@ class AutoCompactTests(unittest.TestCase):
             }
             env = dict(os.environ)
             env["PYTHONIOENCODING"] = "cp936"
+            env["AUTO_COMPACT_CONFIG"] = str(tmp / "missing-user-config.json")
 
             # 1) Default "card" style (native GFM [!NOTE] + Unicode progress bar + CJK)
             proc = subprocess.run(
@@ -2479,8 +2480,9 @@ class AutoCompactTests(unittest.TestCase):
             self.assertEqual(st["accountSwitchLastTier"], "low")
             self.assertEqual(st["accountSwitchLastAction"], "advised")
 
-            # threshold off, above trigger -> high tier and blocks in guard mode
+            # threshold off, above trigger -> handoff tier and blocks in guard mode
             _, art_off_hi = create_switch_env(tmp, "cid-aw-off-hi", 300_000, before)
+            launched_hi: list = []
             res_hi = ac.evaluate_pre_hook(
                 {
                     "invocationNum": 0,
@@ -2492,8 +2494,10 @@ class AutoCompactTests(unittest.TestCase):
                 app_data_dir=app_dir,
                 now=now_ts,
                 ls_log_path=log_path,
+                launcher=launched_hi.append,
             )
             self.assertEqual(res_hi.get("terminationBehavior"), "terminate")
+            self.assertEqual(len(launched_hi), 1)
             self.assertIn(
                 "Blocked High-Cost Cold Read",
                 res_hi["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"],
@@ -9881,8 +9885,12 @@ class PreHookAutoScheduleCompactTests(unittest.TestCase):
             before_sw = int(sw_ts - 60)
             now_sw = sw_ts + 25.0
 
-            # model_switch_blocked at both high and handoff tiers never auto-schedules
-            for label, compactions in (("high", 0), ("handoff", 4)):
+            # model_switch_blocked at high and handoff tiers never auto-schedules (even with compactions == 0)
+            for label, compactions, trigger in (
+                ("high", 0, "55%"),
+                ("handoff", 4, "55%"),
+                ("handoff-trigger", 0, "35%"),
+            ):
                 case = tmp / f"ms-{label}"
                 cid = f"cid-ms-boundary-{label}"
                 app_d, art_d = create_mock_env(
@@ -9904,6 +9912,8 @@ class PreHookAutoScheduleCompactTests(unittest.TestCase):
                         accountSwitchGuard="off",
                         modelSwitchGuard="guard",
                         modelSwitchThreshold="35%",
+                        trigger=trigger,
+                        maxAutoCompactions=4,
                         language="zh",
                     ),
                     app_data_dir=app_d,
@@ -9916,10 +9926,10 @@ class PreHookAutoScheduleCompactTests(unittest.TestCase):
                 self.assertNotIn("已自动调度", md)
                 self.assertIn("/compact", md)
 
-            # idle_blocked at handoff tier never auto-schedules
+            # idle_blocked at handoff tier (compaction limit reached) never auto-schedules
             for label, total_in, compactions in (
                 ("compactions", 220_000, 4),
-                ("trigger", 300_000, 0),
+                ("trigger-and-compactions", 300_000, 4),
             ):
                 case = tmp / f"idle-ho-{label}"
                 cid = f"cid-idle-ho-{label}"
@@ -9939,10 +9949,10 @@ class PreHookAutoScheduleCompactTests(unittest.TestCase):
                 self.assertNotIn("已自动调度", md)
                 self.assertIn("handoff", md)
 
-            # switch_blocked at handoff tier never auto-schedules
+            # switch_blocked at handoff tier (compaction limit reached) never auto-schedules
             for label, total_in, compactions in (
                 ("compactions", 220_000, 4),
-                ("trigger", 300_000, 0),
+                ("trigger-and-compactions", 300_000, 4),
             ):
                 case = tmp / f"sw-ho-{label}"
                 case.mkdir()
@@ -10037,6 +10047,253 @@ class PreHookAutoScheduleCompactTests(unittest.TestCase):
             )
             self.assertNotIn("terminationBehavior", res_sl)
             self.assertEqual(launched_sl, [])
+
+    def test_idle_blocked_above_trigger_auto_schedules_all_styles_bilingual(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            base_ts = int(time.time()) - 3600
+            now_ts = base_ts + 25 * 60.0
+            for lang in ("zh", "en"):
+                for style in ("card", "compact", "detailed", "off"):
+                    case = tmp / f"idle-{lang}-{style}"
+                    cid = f"cid-idle-ho-auto-{lang}-{style}"
+                    app_dir, art_dir = create_switch_env(
+                        case, cid, 300_000, base_ts, compactions=0
+                    )
+                    cfg = self._idle_cfg(
+                        language=lang,
+                        noticeStyle=style,
+                        maxAutoCompactions=4,
+                        settleDelaySeconds=2.25,
+                        waitForFocusSeconds=77,
+                        backgroundWaitSeconds=456,
+                        focusPollSeconds=1.25,
+                        idleSeconds=3.5,
+                        requireForeground=False,
+                        requireTitleMatch=False,
+                        strictDraftCheck=False,
+                        commandText="/compact custom next",
+                    )
+                    launched: list = []
+                    res = ac.evaluate_pre_hook(
+                        _pre_payload(cid, art_dir, "继续"),
+                        cfg=cfg,
+                        app_data_dir=app_dir,
+                        now=now_ts,
+                        ls_log_path=tmp / "missing.log",
+                        launcher=launched.append,
+                    )
+                    self.assertEqual(res.get("terminationBehavior"), "terminate")
+                    self.assertEqual(len(launched), 1)
+                    job = launched[0]
+                    self.assertEqual(job["totalInput"], 300_000)
+                    self.assertEqual(job["expectedCompactions"], 0)
+                    self.assertEqual(job["pct"], 58.6)
+                    self.assertEqual(job["cfg"]["settleDelaySeconds"], 2.25)
+                    self.assertEqual(job["cfg"]["waitForFocusSeconds"], 77)
+                    self.assertEqual(job["cfg"]["backgroundWaitSeconds"], 456)
+                    self.assertEqual(job["cfg"]["focusPollSeconds"], 1.25)
+                    self.assertEqual(job["cfg"]["idleSeconds"], 3.5)
+                    self.assertIs(job["cfg"]["requireForeground"], False)
+                    self.assertIs(job["cfg"]["requireTitleMatch"], False)
+                    self.assertIs(job["cfg"]["strictDraftCheck"], False)
+                    self.assertEqual(job["cfg"]["commandText"], "/compact custom next")
+                    st = ac.load_state(art_dir / "scratch" / ".auto_compact_state.json")[cid]
+                    self.assertEqual(st["idleColdReadLastTier"], "handoff")
+                    self.assertEqual(st["idleColdReadLastAction"], "guard_blocked")
+                    self.assertEqual(st["queuedAt"], now_ts)
+                    if style == "off":
+                        text = res["injectSteps"][0]["errorMessage"]["userMessage"]
+                    else:
+                        text = res["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+                    if lang == "zh":
+                        for phrase in ("已拦", "已自动调度", "handoff", "/compact", "再发"):
+                            self.assertIn(phrase, text)
+                    else:
+                        low = text.lower()
+                        for phrase in (
+                            "blocked",
+                            "automatically scheduled",
+                            "handoff",
+                            "/compact",
+                            "resend",
+                        ):
+                            self.assertIn(phrase, low)
+
+    def test_switch_blocked_above_trigger_auto_schedules_and_launch_failure_falls_back(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            sw_dt = datetime.datetime(2026, 12, 29, 13, 58, 59, 500000)
+            sw_ts = sw_dt.timestamp()
+            now_ts = sw_ts + 25.0
+            before_sw = int(sw_ts - 60)
+            for lang in ("zh", "en"):
+                for style in ("card", "compact", "detailed", "off"):
+                    case = tmp / f"sw-{lang}-{style}"
+                    cid = f"cid-sw-ho-auto-{lang}-{style}"
+                    app_dir, art_dir = create_switch_env(
+                        case, cid, 300_000, before_sw, compactions=0
+                    )
+                    log_path = write_switch_log(case, sw_dt)
+                    cfg = dict(
+                        ac.DEFAULT_CONFIG,
+                        language=lang,
+                        noticeStyle=style,
+                        accountSwitchGuard="guard",
+                        accountSwitchThreshold="40%",
+                        maxAutoCompactions=4,
+                        settleDelaySeconds=2.25,
+                        waitForFocusSeconds=77,
+                        backgroundWaitSeconds=456,
+                        focusPollSeconds=1.25,
+                        idleSeconds=3.5,
+                        requireForeground=False,
+                        requireTitleMatch=False,
+                        strictDraftCheck=False,
+                        commandText="/compact custom next",
+                    )
+                    launched: list = []
+                    res = ac.evaluate_pre_hook(
+                        _pre_payload(cid, art_dir, "继续"),
+                        cfg=cfg,
+                        app_data_dir=app_dir,
+                        now=now_ts,
+                        ls_log_path=log_path,
+                        launcher=launched.append,
+                    )
+                    self.assertEqual(res.get("terminationBehavior"), "terminate")
+                    self.assertEqual(len(launched), 1)
+                    job = launched[0]
+                    self.assertEqual(job["totalInput"], 300_000)
+                    self.assertEqual(job["expectedCompactions"], 0)
+                    self.assertEqual(job["pct"], 58.6)
+                    self.assertEqual(job["cfg"]["commandText"], "/compact custom next")
+                    self.assertIs(job["cfg"]["strictDraftCheck"], False)
+                    st = ac.load_state(art_dir / "scratch" / ".auto_compact_state.json")[cid]
+                    self.assertEqual(st["accountSwitchLastTier"], "handoff")
+                    self.assertEqual(st["accountSwitchLastAction"], "guard_blocked")
+                    self.assertEqual(st["queuedAt"], now_ts)
+                    if style == "off":
+                        text = res["injectSteps"][0]["errorMessage"]["userMessage"]
+                    else:
+                        text = res["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+                    if lang == "zh":
+                        for phrase in ("已拦", "已自动调度", "handoff", "/compact", "再发"):
+                            self.assertIn(phrase, text)
+                    else:
+                        low = text.lower()
+                        for phrase in (
+                            "blocked",
+                            "automatically scheduled",
+                            "handoff",
+                            "/compact",
+                            "resend",
+                        ):
+                            self.assertIn(phrase, low)
+
+            # Launch failure rolls back the queue and preserves manual handoff wording
+            case_f = tmp / "sw-ho-launch-fail"
+            cid_f = "cid-sw-ho-auto-launch-fail"
+            app_f, art_f = create_switch_env(case_f, cid_f, 300_000, before_sw)
+            log_f = write_switch_log(case_f, sw_dt)
+            st_f = art_f / "scratch" / ".auto_compact_state.json"
+            attempts: list = []
+
+            def fail_launcher(_job):
+                attempts.append(_job)
+                return False
+
+            res_f = ac.evaluate_pre_hook(
+                _pre_payload(cid_f, art_f, "继续"),
+                cfg=dict(
+                    ac.DEFAULT_CONFIG,
+                    language="zh",
+                    accountSwitchGuard="guard",
+                    accountSwitchThreshold="40%",
+                    maxAutoCompactions=4,
+                ),
+                app_data_dir=app_f,
+                now=now_ts,
+                ls_log_path=log_f,
+                launcher=fail_launcher,
+            )
+            self.assertEqual(res_f.get("terminationBehavior"), "terminate")
+            self.assertEqual(len(attempts), 1)
+            self.assertNotIn(cid_f, ac.load_queue(ac.queue_file_path(app_f)))
+            self.assertEqual(ac.load_state(st_f)[cid_f]["queuedAt"], 0)
+            md_f = res_f["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertNotIn("已自动调度", md_f)
+            self.assertIn("已拦下", md_f)
+            self.assertIn("handoff", md_f)
+            self.assertIn("/compact", md_f)
+            self.assertEqual(
+                ac.load_state(st_f)[cid_f]["accountSwitchLastTier"], "handoff"
+            )
+
+    def test_max_auto_compactions_zero_above_trigger_auto_schedules(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            base_ts = int(time.time()) - 3600
+            now_idle = base_ts + 25 * 60.0
+            sw_dt = datetime.datetime(2026, 12, 29, 13, 58, 59, 500000)
+            sw_ts = sw_dt.timestamp()
+            now_sw = sw_ts + 25.0
+            before_sw = int(sw_ts - 60)
+
+            # idle_blocked with maxAutoCompactions == 0 (at_handoff is never true)
+            case_i = tmp / "idle-zero"
+            cid_i = "cid-idle-ho-zero-max"
+            app_i, art_i = create_switch_env(case_i, cid_i, 300_000, base_ts, compactions=5)
+            launched_i: list = []
+            res_i = ac.evaluate_pre_hook(
+                _pre_payload(cid_i, art_i, "继续"),
+                cfg=self._idle_cfg(language="zh", maxAutoCompactions=0),
+                app_data_dir=app_i,
+                now=now_idle,
+                ls_log_path=tmp / "missing.log",
+                launcher=launched_i.append,
+            )
+            self.assertEqual(res_i.get("terminationBehavior"), "terminate")
+            self.assertEqual(len(launched_i), 1)
+            self.assertEqual(launched_i[0]["expectedCompactions"], 5)
+            md_i = res_i["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertIn("已自动调度", md_i)
+            self.assertIn("已拦", md_i)
+            self.assertIn("handoff", md_i)
+            self.assertIn("/compact", md_i)
+            st_i = ac.load_state(art_i / "scratch" / ".auto_compact_state.json")[cid_i]
+            self.assertEqual(st_i["idleColdReadLastTier"], "handoff")
+
+            # switch_blocked with maxAutoCompactions == 0 (at_handoff is never true)
+            case_s = tmp / "sw-zero"
+            cid_s = "cid-sw-ho-zero-max"
+            app_s, art_s = create_switch_env(case_s, cid_s, 300_000, before_sw, compactions=5)
+            log_s = write_switch_log(case_s, sw_dt)
+            launched_s: list = []
+            res_s = ac.evaluate_pre_hook(
+                _pre_payload(cid_s, art_s, "继续"),
+                cfg=dict(
+                    ac.DEFAULT_CONFIG,
+                    language="en",
+                    accountSwitchGuard="guard",
+                    accountSwitchThreshold="40%",
+                    maxAutoCompactions=0,
+                ),
+                app_data_dir=app_s,
+                now=now_sw,
+                ls_log_path=log_s,
+                launcher=launched_s.append,
+            )
+            self.assertEqual(res_s.get("terminationBehavior"), "terminate")
+            self.assertEqual(len(launched_s), 1)
+            self.assertEqual(launched_s[0]["expectedCompactions"], 5)
+            md_s = res_s["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+            self.assertIn("automatically scheduled", md_s.lower())
+            self.assertIn("blocked", md_s.lower())
+            self.assertIn("handoff", md_s)
+            self.assertIn("/compact", md_s)
+            st_s = ac.load_state(art_s / "scratch" / ".auto_compact_state.json")[cid_s]
+            self.assertEqual(st_s["accountSwitchLastTier"], "handoff")
 
     def test_resend_cancels_queued_desktop_compact_job(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -10207,16 +10464,47 @@ class PreHookAutoScheduleCompactTests(unittest.TestCase):
             self.assertNotIn(auto_phrase, plain_manual)
             self.assertIn("/compact", plain_manual)
 
-            handoff_text = ac._build_account_switch_notice(
-                "handoff", dict(info_sw, tier="handoff"), lang, style="card", blocked=True
+            handoff_info = dict(info_sw, tier="handoff", autoCompactScheduled=True)
+            handoff_manual_info = dict(handoff_info, autoCompactScheduled=False)
+            for style in ("card", "compact", "detailed"):
+                handoff_text = ac._build_account_switch_notice(
+                    "handoff", handoff_info, lang, style=style, blocked=True
+                )
+                self.assertIn(
+                    auto_phrase, handoff_text.lower() if lang == "en" else handoff_text
+                )
+                self.assertIn("handoff", handoff_text)
+                self.assertIn("/compact", handoff_text)
+                self.assertIn(
+                    resend_phrase, handoff_text.lower() if lang == "en" else handoff_text
+                )
+                self.assertIn(
+                    blocked_phrase, handoff_text.lower() if lang == "en" else handoff_text
+                )
+                handoff_manual_text = ac._build_account_switch_notice(
+                    "handoff", handoff_manual_info, lang, style=style, blocked=True
+                )
+                self.assertNotIn(
+                    auto_phrase,
+                    handoff_manual_text.lower() if lang == "en" else handoff_manual_text,
+                )
+                self.assertIn("handoff", handoff_manual_text)
+            handoff_plain = ac._build_account_switch_plain_block(
+                "handoff", handoff_info, lang
             )
-            self.assertNotIn(auto_phrase, handoff_text)
+            self.assertIn(
+                auto_phrase, handoff_plain.lower() if lang == "en" else handoff_plain
+            )
+            self.assertIn("handoff", handoff_plain)
+            self.assertIn("/compact", handoff_plain)
+            handoff_plain_manual = ac._build_account_switch_plain_block(
+                "handoff", handoff_manual_info, lang
+            )
             self.assertNotIn(
                 auto_phrase,
-                ac._build_account_switch_plain_block(
-                    "handoff", dict(info_sw, tier="handoff"), lang
-                ),
+                handoff_plain_manual.lower() if lang == "en" else handoff_plain_manual,
             )
+            self.assertIn("handoff", handoff_plain_manual)
 
         info_idle = {
             "totalInput": 220_000,
@@ -10254,17 +10542,55 @@ class PreHookAutoScheduleCompactTests(unittest.TestCase):
             self.assertNotIn(auto_phrase, plain_manual)
             self.assertIn("/compact", plain_manual)
 
-            handoff_idle = dict(info_idle, tier="handoff")
-            self.assertNotIn(
+            handoff_idle = dict(info_idle, tier="handoff", autoCompactScheduled=True)
+            handoff_idle_manual = dict(handoff_idle, autoCompactScheduled=False)
+            for style in ("card", "compact", "detailed"):
+                handoff_idle_text = ac.build_idle_cold_read_notice(
+                    "handoff", handoff_idle, lang, style=style, blocked=True
+                )
+                self.assertIn(
+                    auto_phrase,
+                    handoff_idle_text.lower() if lang == "en" else handoff_idle_text,
+                )
+                self.assertIn("handoff", handoff_idle_text)
+                self.assertIn("/compact", handoff_idle_text)
+                self.assertIn(
+                    resend_phrase,
+                    handoff_idle_text.lower() if lang == "en" else handoff_idle_text,
+                )
+                self.assertIn(
+                    blocked_phrase,
+                    handoff_idle_text.lower() if lang == "en" else handoff_idle_text,
+                )
+                handoff_idle_manual_text = ac.build_idle_cold_read_notice(
+                    "handoff", handoff_idle_manual, lang, style=style, blocked=True
+                )
+                self.assertNotIn(
+                    auto_phrase,
+                    handoff_idle_manual_text.lower()
+                    if lang == "en"
+                    else handoff_idle_manual_text,
+                )
+                self.assertIn("handoff", handoff_idle_manual_text)
+            handoff_idle_plain = ac._build_idle_cold_plain_block(
+                "handoff", handoff_idle, lang
+            )
+            self.assertIn(
                 auto_phrase,
-                ac.build_idle_cold_read_notice(
-                    "handoff", handoff_idle, lang, style="card", blocked=True
-                ),
+                handoff_idle_plain.lower() if lang == "en" else handoff_idle_plain,
+            )
+            self.assertIn("handoff", handoff_idle_plain)
+            self.assertIn("/compact", handoff_idle_plain)
+            handoff_idle_plain_manual = ac._build_idle_cold_plain_block(
+                "handoff", handoff_idle_manual, lang
             )
             self.assertNotIn(
                 auto_phrase,
-                ac._build_idle_cold_plain_block("handoff", handoff_idle, lang),
+                handoff_idle_plain_manual.lower()
+                if lang == "en"
+                else handoff_idle_plain_manual,
             )
+            self.assertIn("handoff", handoff_idle_plain_manual)
 
 
 if __name__ == "__main__":
