@@ -8823,6 +8823,11 @@ class ModelSwitchGuardTests(unittest.TestCase):
         self.assertIn("resume: continue", en_auto)
         self.assertIn("resume: standby", en_auto)
         self.assertIn("```text", en_auto)
+        for reason in (zh_auto, en_auto):
+            self.assertIn("GetConversation", reason)
+            self.assertIn("UpdateConversation", reason)
+            self.assertIn("annotations.pinned", reason)
+            self.assertIn("annotations.conversationGroupId", reason)
 
 
 if __name__ == "__main__":
