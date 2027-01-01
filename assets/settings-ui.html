@@ -1506,6 +1506,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       savingsGrossAvoidedHint: "Secondary gross metric before KV-cache discount and compaction cost.",
       savingsColdGuardedLabel: "Cold Reads Guarded",
       savingsColdGuardedTokens: "Est. tokens guarded: {t}",
+      savingsEstCostLabel: "Est. API Value Saved",
+      savingsEstCostHint: "Ref. uncached API input rates by model (1 USD ≈ ¥7.2; reference estimate).",
       savingsMethodHint: "Methodology: dual_metric_uncached_equiv — compaction ROI counts sharp context drops (≥40k → <72%), and cold reads are grouped into 5 root causes.",
       attributionTitle: "Cache-Miss Attribution (5 Root Causes)",
       attributionSub: "Share of lifetime uncached (non-KV-cached) input tokens by root cause.",
@@ -1922,6 +1924,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       savingsGrossAvoidedHint: "未计 KV 缓存折扣与压缩成本的毛收益参考值。",
       savingsColdGuardedLabel: "拦下冷读次数",
       savingsColdGuardedTokens: "已保护 Token 估算：{t}",
+      savingsEstCostLabel: "预估节省 API 费用",
+      savingsEstCostHint: "按各模型参考 API 输入价折算（1 USD ≈ ¥7.2，仅供参考）。",
       savingsMethodHint: "口径：dual_metric_uncached_equiv —— 压缩收益识别显著上下文下降（≥40k → <72%），冷读按 5 类根因归类。",
       attributionTitle: "缓存未命中归因（5 大根因）",
       attributionSub: "全生命周期未缓存（非 KV 缓存命中）输入 Token 按根因占比。",
@@ -2240,6 +2244,21 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     return (neg ? "-" : "") + out;
   }
 
+  function formatEstCost(usd, cny) {
+    var u = Number(usd);
+    if (!isFinite(u) || u < 0) u = 0;
+    var c = Number(cny);
+    if (!isFinite(c) || c < 0) c = u * 7.2;
+    var commafy = function (s) {
+      var parts = s.split(".");
+      parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+      return parts.join(".");
+    };
+    var usdStr = "$" + commafy(u >= 1000 ? String(Math.round(u)) : u.toFixed(2));
+    var cnyStr = "¥" + commafy(c >= 100 ? String(Math.round(c)) : c.toFixed(2));
+    return uiLang === "zh" ? ("≈ " + cnyStr + " (" + usdStr + ")") : (usdStr + " (≈ " + cnyStr + ")");
+  }
+
   function emptyTokenSavingsWindow() {
     return {
       conversations: 0,
@@ -2254,7 +2273,9 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       uncachedInput: 0,
       cacheHitPct: 0,
       grossInputAvoided: 0,
-      netUncachedEquivSaved: 0
+      netUncachedEquivSaved: 0,
+      estSavedUsd: 0,
+      estSavedCny: 0
     };
   }
 
@@ -2273,6 +2294,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     last7.cacheHitPct = 83.3;
     last7.grossInputAvoided = 9000000;
     last7.netUncachedEquivSaved = 1500000;
+    last7.estSavedUsd = 3.0;
+    last7.estSavedCny = 21.6;
     var last30 = emptyTokenSavingsWindow();
     last30.conversations = 4;
     last30.compactedConversations = 3;
@@ -2287,6 +2310,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     last30.cacheHitPct = 82.4;
     last30.grossInputAvoided = 34000000;
     last30.netUncachedEquivSaved = 6200000;
+    last30.estSavedUsd = 12.4;
+    last30.estSavedCny = 89.28;
     var lifetime = emptyTokenSavingsWindow();
     lifetime.conversations = 6;
     lifetime.compactedConversations = 4;
@@ -2301,7 +2326,9 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     lifetime.cacheHitPct = 82.3;
     lifetime.grossInputAvoided = 74000000;
     lifetime.netUncachedEquivSaved = 12400000;
-    return { last7d: last7, last30d: last30, lifetime: lifetime, methodology: "dual_metric_uncached_equiv" };
+    lifetime.estSavedUsd = 24.8;
+    lifetime.estSavedCny = 178.56;
+    return { last7d: last7, last30d: last30, lifetime: lifetime, methodology: "dual_metric_uncached_equiv", usdToCnyRate: 7.2 };
   }
 
   function buildFallbackCacheMissAttribution() {
@@ -3491,14 +3518,25 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var guardedEvents = attribution.guardedEvents || {};
     var positivePct = Number(savingsData.positiveRoiPct || 0);
     if (!isFinite(positivePct)) positivePct = 0;
+    var netSaved = Number(savingsData.netUncachedEquivSaved || 0);
+    var rate = Number(savingsSummary.usdToCnyRate || 7.2);
+    if (!isFinite(rate) || rate <= 0) rate = 7.2;
+    var estUsd = savingsData.estSavedUsd != null && isFinite(Number(savingsData.estSavedUsd))
+      ? Math.max(0, Number(savingsData.estSavedUsd))
+      : Math.max(0, (netSaved / 1000000) * 2.0);
+    var estCny = savingsData.estSavedCny != null && isFinite(Number(savingsData.estSavedCny))
+      ? Math.max(0, Number(savingsData.estSavedCny))
+      : estUsd * rate;
     return {
       win: savingsWin,
       compactions: Number(savingsData.compactions || 0),
       positivePct: positivePct,
-      netSaved: Number(savingsData.netUncachedEquivSaved || 0),
+      netSaved: netSaved,
       grossAvoided: Number(savingsData.grossInputAvoided || 0),
       coldGuardedCalls: Number(guardedEvents.totalColdReadsGuarded || 0),
-      coldGuardedTokens: Number(guardedEvents.estimatedColdReadTokensGuarded || 0)
+      coldGuardedTokens: Number(guardedEvents.estimatedColdReadTokensGuarded || 0),
+      estSavedUsd: estUsd,
+      estSavedCny: estCny
     };
   }
 
@@ -3943,6 +3981,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       hintEl.textContent = t("savingsColdGuardedTokens", { t: formatTokenCount(m.coldGuardedTokens) });
       hintEl.classList.toggle("hidden", !(m.coldGuardedTokens > 0));
     }
+    var costEl = document.getElementById("savingsEstCostVal");
+    if (costEl) costEl.textContent = formatEstCost(m.estSavedUsd, m.estSavedCny);
     return true;
   }
 
@@ -4801,6 +4841,11 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
               '<div class="probe-val mono" id="savingsColdGuardedVal">' + esc(String(coldGuardedCalls)) + '</div>' +
               '<div class="field-hint' + (coldGuardedTokens > 0 ? "" : " hidden") + '" id="savingsColdGuardedHint">' +
                 esc(t("savingsColdGuardedTokens", { t: formatTokenCount(coldGuardedTokens) })) + '</div>' +
+            '</div>' +
+            '<div class="probe-cell"><div class="probe-key">' + esc(t("savingsEstCostLabel")) + '</div>' +
+              '<div class="probe-val mono" id="savingsEstCostVal" style="color:var(--ok);">' +
+                esc(formatEstCost(savingsMetrics.estSavedUsd, savingsMetrics.estSavedCny)) + '</div>' +
+              '<div class="field-hint">' + esc(t("savingsEstCostHint")) + '</div>' +
             '</div>' +
           '</div>' +
           '<div class="field-hint" style="margin-top:8px;">' + esc(t("savingsMethodHint")) + '</div>' +

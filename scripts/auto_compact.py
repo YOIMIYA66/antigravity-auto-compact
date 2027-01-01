@@ -152,7 +152,8 @@ SOFT_SKIP_OUTCOMES = frozenset({
 DEFAULT_CTX_CAP = 512_000
 COMPACTION_STEP_TYPE = 23
 TOKEN_SAVINGS_CACHE_FILENAME = ".agy_token_savings_cache.json"
-TOKEN_SAVINGS_CACHE_SCHEMA_VERSION = 1
+TOKEN_SAVINGS_CACHE_SCHEMA_VERSION = 2
+EST_USD_TO_CNY_RATE = 7.2
 _CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
 _THRESH_RE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*(%|k|m)?\s*$", re.IGNORECASE)
 _SAFE_LOCK_PREFIX_RE = re.compile(r"[^A-Za-z0-9_-]")
@@ -3119,7 +3120,25 @@ def _empty_token_savings_window() -> Dict[str, Any]:
         "cacheHitPct": 0.0,
         "grossInputAvoided": 0,
         "netUncachedEquivSaved": 0,
+        "estSavedUsd": 0.0,
+        "estSavedCny": 0.0,
     }
+
+
+def _reference_input_usd_per_1m(model_name: Optional[str]) -> float:
+    """Conservative reference uncached API input USD rate per 1M tokens by model family."""
+    low = str(model_name or "").strip().lower()
+    if "opus" in low:
+        return 5.0
+    if "sonnet" in low:
+        return 3.0
+    if "carbon" in low:
+        return 2.5
+    if "flash" in low and "lite" in low:
+        return 0.1
+    if any(tok in low for tok in ("hydrogen", "helium", "flash")):
+        return 0.5
+    return 2.0
 
 
 def _empty_cache_miss_attribution() -> Dict[str, Any]:
@@ -3151,6 +3170,7 @@ def _empty_token_savings_result() -> Dict[str, Any]:
             "last30d": _empty_token_savings_window(),
             "lifetime": _empty_token_savings_window(),
             "methodology": "dual_metric_uncached_equiv",
+            "usdToCnyRate": EST_USD_TO_CNY_RATE,
         },
         "cacheMissAttribution": _empty_cache_miss_attribution(),
     }
@@ -3207,6 +3227,7 @@ def _scan_conversation_db_for_token_savings(db_path: Path) -> Optional[Dict[str,
         positive_roi_drops = 0
         gross_input_avoided = 0
         net_uncached_equiv_saved = 0
+        est_saved_usd = 0.0
         if compactions > 0:
             for pos, drop_i in enumerate(drop_indices):
                 next_i = drop_indices[pos + 1] if pos + 1 < len(drop_indices) else len(parsed)
@@ -3230,6 +3251,10 @@ def _scan_conversation_db_for_token_savings(db_path: Path) -> Optional[Dict[str,
                 )
                 gross_input_avoided += gross
                 net_uncached_equiv_saved += net
+                model_rate = _reference_input_usd_per_1m(
+                    curr_m.get("modelName") or parsed[drop_i - 1].get("modelName")
+                )
+                est_saved_usd += (net / 1_000_000.0) * model_rate
                 matched_drops += 1
                 if net > 0:
                     positive_roi_drops += 1
@@ -3278,6 +3303,7 @@ def _scan_conversation_db_for_token_savings(db_path: Path) -> Optional[Dict[str,
             "uncachedInput": uncached_sum,
             "grossInputAvoided": gross_input_avoided,
             "netUncachedEquivSaved": net_uncached_equiv_saved,
+            "estSavedUsd": round(est_saved_usd, 4),
             "attribution": attribution,
         }
     except Exception:
@@ -3397,11 +3423,24 @@ def compute_token_savings_and_attribution(
             entry.get(key, 0), 0, min_value=-(1 << 60), max_value=(1 << 60)
         )
 
+    def _entry_float(entry: Dict[str, Any], key: str) -> float:
+        raw = entry.get(key, 0.0)
+        if isinstance(raw, bool):
+            return 0.0
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            return 0.0
+        return val if math.isfinite(val) else 0.0
+
     def _summarize_window(window_entries: List[Dict[str, Any]]) -> Dict[str, Any]:
         matched = sum(_entry_int(e, "matchedDrops") for e in window_entries)
         positive = sum(_entry_int(e, "positiveRoiDrops") for e in window_entries)
         total_in = sum(_entry_int(e, "totalInput") for e in window_entries)
         cached_in = sum(_entry_int(e, "cachedInput") for e in window_entries)
+        raw_usd = sum(_entry_float(e, "estSavedUsd") for e in window_entries)
+        est_usd = round(max(0.0, raw_usd), 2)
+        est_cny = round(est_usd * EST_USD_TO_CNY_RATE, 2)
         return {
             "conversations": sum(
                 1 for e in window_entries if _entry_int(e, "llmCalls") > 0
@@ -3424,6 +3463,8 @@ def compute_token_savings_and_attribution(
             "netUncachedEquivSaved": sum(
                 _entry_int(e, "netUncachedEquivSaved") for e in window_entries
             ),
+            "estSavedUsd": est_usd,
+            "estSavedCny": est_cny,
         }
 
     cutoff_7d = now_ts - 7 * 86400
@@ -3444,6 +3485,7 @@ def compute_token_savings_and_attribution(
         "last30d": _summarize_window(entries_30d),
         "lifetime": _summarize_window(entries),
         "methodology": "dual_metric_uncached_equiv",
+        "usdToCnyRate": EST_USD_TO_CNY_RATE,
     }
 
     attr_totals: Dict[str, Dict[str, int]] = {

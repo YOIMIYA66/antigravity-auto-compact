@@ -9415,10 +9415,25 @@ class TokenSavingsAttributionTests(unittest.TestCase):
             self.assertEqual(first["cacheStats"], {"scannedDbs": 2, "cachedDbs": 0, "totalDbs": 2})
             self.assertTrue(cache_path.is_file())
             cache = json.loads(cache_path.read_text(encoding="utf-8"))
-            self.assertEqual(cache["schemaVersion"], 1)
+            self.assertEqual(cache["schemaVersion"], ac.TOKEN_SAVINGS_CACHE_SCHEMA_VERSION)
             self.assertEqual(set(cache["dbs"]), {"conv-a", "conv-b"})
             self.assertEqual(cache["dbs"]["conv-a"]["compactions"], 2)
             self.assertEqual(cache["dbs"]["conv-a"]["netUncachedEquivSaved"], 108_000)
+            self.assertGreater(cache["dbs"]["conv-a"]["estSavedUsd"], 0.0)
+            self.assertEqual(
+                first["tokenSavingsSummary"]["lifetime"]["estSavedUsd"],
+                round(cache["dbs"]["conv-a"]["estSavedUsd"], 2),
+            )
+            self.assertEqual(
+                first["tokenSavingsSummary"]["lifetime"]["estSavedCny"],
+                round(first["tokenSavingsSummary"]["lifetime"]["estSavedUsd"] * ac.EST_USD_TO_CNY_RATE, 2),
+            )
+            self.assertEqual(ac._reference_input_usd_per_1m("Claude Opus (High)"), 5.0)
+            self.assertEqual(ac._reference_input_usd_per_1m("Claude Sonnet (High)"), 3.0)
+            self.assertEqual(ac._reference_input_usd_per_1m("Gemini Carbon (High)"), 2.5)
+            self.assertEqual(ac._reference_input_usd_per_1m("Gemini Neon (High)"), 2.0)
+            self.assertEqual(ac._reference_input_usd_per_1m("Gemini Hydrogen (High)"), 0.5)
+            self.assertEqual(ac._reference_input_usd_per_1m("Gemini 3.5 Flash Lite"), 0.1)
             self.assertEqual(cache["dbs"]["conv-b"]["llmCalls"], 1)
             self.assertIn("mtimeNs", cache["dbs"]["conv-a"])
 
@@ -9460,7 +9475,10 @@ class TokenSavingsAttributionTests(unittest.TestCase):
             empty_cache = json.loads(
                 (empty_dir / ac.TOKEN_SAVINGS_CACHE_FILENAME).read_text(encoding="utf-8")
             )
-            self.assertEqual(empty_cache, {"schemaVersion": 1, "dbs": {}})
+            self.assertEqual(
+                empty_cache,
+                {"schemaVersion": ac.TOKEN_SAVINGS_CACHE_SCHEMA_VERSION, "dbs": {}},
+            )
             # Unwritable cache directory still returns computed results (fail-open).
             with mock.patch.object(ac, "_atomic_write_json", side_effect=OSError("read-only")):
                 resilient = ac.compute_token_savings_and_attribution(

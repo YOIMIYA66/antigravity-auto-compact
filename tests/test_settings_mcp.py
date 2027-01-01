@@ -2222,6 +2222,8 @@ console.log(JSON.stringify(result));
             '{ id: "last30d", labelKey: "savingsWindow30d" }',
             '{ id: "lifetime", labelKey: "savingsWindowLifetime" }',
             'id="savingsRoiCard"',
+            'id="savingsEstCostVal"',
+            "function formatEstCost(usd, cny)",
             'id="attributionCard"',
             'if (action === "savings-window")',
             "function formatTokenCount(value)",
@@ -2251,6 +2253,8 @@ console.log(JSON.stringify(result));
             "savingsGrossAvoidedHint",
             "savingsColdGuardedLabel",
             "savingsColdGuardedTokens",
+            "savingsEstCostLabel",
+            "savingsEstCostHint",
             "savingsMethodHint",
             "attributionTitle",
             "attributionSub",
@@ -2367,7 +2371,10 @@ console.log(JSON.stringify({
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
         data = json.loads(proc.stdout.strip().splitlines()[-1])
         self.assertEqual(data["fmt"], ["639.6M", "12.4M", "450K", "512", "-2.0M", "0"])
-        self.assertEqual(data["windows"], ["last30d", "last7d", "lifetime", "methodology"])
+        self.assertEqual(
+            data["windows"],
+            ["last30d", "last7d", "lifetime", "methodology", "usdToCnyRate"],
+        )
         self.assertEqual(
             data["fallbackBuckets"],
             ["accountSwitch", "compactionRebuild", "idleTtlOrCold", "modelSwitch", "newContent"],
