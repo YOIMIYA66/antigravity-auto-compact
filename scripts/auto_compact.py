@@ -152,7 +152,8 @@ SOFT_SKIP_OUTCOMES = frozenset({
 DEFAULT_CTX_CAP = 512_000
 COMPACTION_STEP_TYPE = 23
 TOKEN_SAVINGS_CACHE_FILENAME = ".agy_token_savings_cache.json"
-TOKEN_SAVINGS_CACHE_SCHEMA_VERSION = 1
+TOKEN_SAVINGS_CACHE_SCHEMA_VERSION = 2
+EST_USD_TO_CNY_RATE = 7.2
 _CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
 _THRESH_RE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*(%|k|m)?\s*$", re.IGNORECASE)
 _SAFE_LOCK_PREFIX_RE = re.compile(r"[^A-Za-z0-9_-]")
@@ -545,17 +546,22 @@ def resolve_conversation_model_slug(model_name: Optional[str], override: str = "
 
     raw = str(model_name or "").strip()
     if not raw:
-        return "pro"
+        return "gemini-4-neon-high"
 
     low = raw.lower()
-    if _MODEL_SLUG_RE.match(low) and ("-" in low or low in _KNOWN_TIER_SLUGS):
-        return low
-    if "orchestrator" in low:
-        return "pro"
-
     m_eff = _EFFORT_RE.search(low)
     effort = m_eff.group(1).lower() if m_eff else "high"
     tiered = "tiered" in low
+
+    if "orchestrator" in low:
+        if "carbon" in low:
+            c_eff = "high" if effort == "xhigh" else effort
+            return f"gemini-4-carbon-{c_eff}"
+        return f"gemini-4-neon-{effort}"
+    if low == "pro":
+        return "gemini-4-neon-high"
+    if _MODEL_SLUG_RE.match(low) and ("-" in low or low in _KNOWN_TIER_SLUGS):
+        return low
 
     if "neon" in low:
         return f"gemini-4-neon-{effort}"
@@ -581,7 +587,7 @@ def resolve_conversation_model_slug(model_name: Optional[str], override: str = "
         if "lite" in low:
             return "gemini-3.5-flash-lite"
         return "flash"
-    return "pro"
+    return "gemini-4-neon-high"
 
 
 def canonical_model_key(model_name: Optional[str]) -> str:
@@ -3114,7 +3120,25 @@ def _empty_token_savings_window() -> Dict[str, Any]:
         "cacheHitPct": 0.0,
         "grossInputAvoided": 0,
         "netUncachedEquivSaved": 0,
+        "estSavedUsd": 0.0,
+        "estSavedCny": 0.0,
     }
+
+
+def _reference_input_usd_per_1m(model_name: Optional[str]) -> float:
+    """Conservative reference uncached API input USD rate per 1M tokens by model family."""
+    low = str(model_name or "").strip().lower()
+    if "opus" in low:
+        return 5.0
+    if "sonnet" in low:
+        return 3.0
+    if "carbon" in low:
+        return 2.5
+    if "flash" in low and "lite" in low:
+        return 0.1
+    if any(tok in low for tok in ("hydrogen", "helium", "flash")):
+        return 0.5
+    return 2.0
 
 
 def _empty_cache_miss_attribution() -> Dict[str, Any]:
@@ -3146,6 +3170,7 @@ def _empty_token_savings_result() -> Dict[str, Any]:
             "last30d": _empty_token_savings_window(),
             "lifetime": _empty_token_savings_window(),
             "methodology": "dual_metric_uncached_equiv",
+            "usdToCnyRate": EST_USD_TO_CNY_RATE,
         },
         "cacheMissAttribution": _empty_cache_miss_attribution(),
     }
@@ -3202,6 +3227,7 @@ def _scan_conversation_db_for_token_savings(db_path: Path) -> Optional[Dict[str,
         positive_roi_drops = 0
         gross_input_avoided = 0
         net_uncached_equiv_saved = 0
+        est_saved_usd = 0.0
         if compactions > 0:
             for pos, drop_i in enumerate(drop_indices):
                 next_i = drop_indices[pos + 1] if pos + 1 < len(drop_indices) else len(parsed)
@@ -3225,6 +3251,10 @@ def _scan_conversation_db_for_token_savings(db_path: Path) -> Optional[Dict[str,
                 )
                 gross_input_avoided += gross
                 net_uncached_equiv_saved += net
+                model_rate = _reference_input_usd_per_1m(
+                    curr_m.get("modelName") or parsed[drop_i - 1].get("modelName")
+                )
+                est_saved_usd += (net / 1_000_000.0) * model_rate
                 matched_drops += 1
                 if net > 0:
                     positive_roi_drops += 1
@@ -3273,6 +3303,7 @@ def _scan_conversation_db_for_token_savings(db_path: Path) -> Optional[Dict[str,
             "uncachedInput": uncached_sum,
             "grossInputAvoided": gross_input_avoided,
             "netUncachedEquivSaved": net_uncached_equiv_saved,
+            "estSavedUsd": round(est_saved_usd, 4),
             "attribution": attribution,
         }
     except Exception:
@@ -3392,11 +3423,24 @@ def compute_token_savings_and_attribution(
             entry.get(key, 0), 0, min_value=-(1 << 60), max_value=(1 << 60)
         )
 
+    def _entry_float(entry: Dict[str, Any], key: str) -> float:
+        raw = entry.get(key, 0.0)
+        if isinstance(raw, bool):
+            return 0.0
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            return 0.0
+        return val if math.isfinite(val) else 0.0
+
     def _summarize_window(window_entries: List[Dict[str, Any]]) -> Dict[str, Any]:
         matched = sum(_entry_int(e, "matchedDrops") for e in window_entries)
         positive = sum(_entry_int(e, "positiveRoiDrops") for e in window_entries)
         total_in = sum(_entry_int(e, "totalInput") for e in window_entries)
         cached_in = sum(_entry_int(e, "cachedInput") for e in window_entries)
+        raw_usd = sum(_entry_float(e, "estSavedUsd") for e in window_entries)
+        est_usd = round(max(0.0, raw_usd), 2)
+        est_cny = round(est_usd * EST_USD_TO_CNY_RATE, 2)
         return {
             "conversations": sum(
                 1 for e in window_entries if _entry_int(e, "llmCalls") > 0
@@ -3419,6 +3463,8 @@ def compute_token_savings_and_attribution(
             "netUncachedEquivSaved": sum(
                 _entry_int(e, "netUncachedEquivSaved") for e in window_entries
             ),
+            "estSavedUsd": est_usd,
+            "estSavedCny": est_cny,
         }
 
     cutoff_7d = now_ts - 7 * 86400
@@ -3439,6 +3485,7 @@ def compute_token_savings_and_attribution(
         "last30d": _summarize_window(entries_30d),
         "lifetime": _summarize_window(entries),
         "methodology": "dual_metric_uncached_equiv",
+        "usdToCnyRate": EST_USD_TO_CNY_RATE,
     }
 
     attr_totals: Dict[str, Dict[str, int]] = {
@@ -4922,7 +4969,7 @@ def _build_auto_handoff_reason(mode: str, info: Dict[str, Any], lang: str) -> st
     pct_i = int(round(float(info.get("pct", 0.0))))
     compactions = int(info.get("compactionCount", 0))
     threshold = int(info.get("effectiveMinCompactions", compactions))
-    model_slug = str(info.get("modelSlug", "pro") or "pro")
+    model_slug = str(info.get("modelSlug", "gemini-4-neon-high") or "gemini-4-neon-high")
     trigger_kind = str(info.get("triggerKind", "compaction_limit"))
     next_depth = max(1, int(info.get("nextDepth", 1)))
     depth_tag = f"handoff-depth-{next_depth}"
@@ -4959,7 +5006,7 @@ def _build_auto_handoff_reason(mode: str, info: Dict[str, Any], lang: str) -> st
                 f"1. 如已安装 `handoff` 技能，遵循其规范；在 `~/.agents/handoffs/<project-key>/` 下写入一份精炼且脱敏的交接文档（Meta 行显式标明 `resume: continue` 或 `resume: standby`，并包含目标与完成标准、权威来源、已定决策、已排除路径、已验证进度与未验证项、下一步可验证动作及开场提示词；严禁写入密钥或 PII）。开场提示词必须使用客观中性表述，严禁替用户伪造第一人称停机命令（如“汇报后等我指令”）。\n"
                 f"2. **按 `resume` 显式分流：**仅当标记为 `resume: continue`（确实存在用户已获批且未完成的任务需要继续推进）时，才调用 Antigravity 本地接口 `POST http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation`"
                 f"（请求头：`Content-Type: application/json`、`Connect-Protocol-Version: 1`、`x-antigravity-csrf-token: $ANTIGRAVITY_CSRF_TOKEN`），"
-                f"传入 `projectId`（如 `$ANTIGRAVITY_PROJECT_ID` 已设置）、简洁 `title`、`model: \"{model_slug}\"`、`tags: [\"handoff\", \"{depth_tag}\"]` 以及 `prompt: [{{\"text\": \"{depth_marker} <交接开场提示词>\"}}]`"
+                f"传入 `projectId`（如 `$ANTIGRAVITY_PROJECT_ID` 已设置）、简洁 `title`、`model: \"{model_slug}\"`（若当前账号无权调用该模型，则回退使用当前会话所选模型或 `gemini-4-hydrogen-high`）、`tags: [\"handoff\", \"{depth_tag}\"]` 以及 `prompt: [{{\"text\": \"{depth_marker} <交接开场提示词>\"}}]`"
                 f"（提示新对话先核对最新代码与 git 状态，再继续推进未完成任务）；"
                 f"创建成功后顺手调用 `GetConversation` 读取 `$ANTIGRAVITY_CONVERSATION_ID`，若父会话 `annotations.pinned == true` 或存在非空 `annotations.conversationGroupId`，则调用 `UpdateConversation` 复制到新会话（旧会话置顶状态保持不变）。"
                 f"**若标记为 `resume: standby`（当前任务/里程碑已经完成，或正在等待用户审批/决策），请跳过此步，绝对不要调用 `CreateConversation` 空开会话消耗冷启动额度。**"
@@ -4973,7 +5020,7 @@ def _build_auto_handoff_reason(mode: str, info: Dict[str, Any], lang: str) -> st
             f"Use neutral, state-driven wording in the opener — never invent fake first-person user stop-orders.\n"
             f"2. **Branch strictly on `resume`:** ONLY when `resume: continue` (genuinely approved, unfinished work remains to execute), open a fresh conversation via Antigravity's local `POST http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation` "
             f"(headers: `Content-Type: application/json`, `Connect-Protocol-Version: 1`, `x-antigravity-csrf-token: $ANTIGRAVITY_CSRF_TOKEN`) "
-            f"with `projectId` (`$ANTIGRAVITY_PROJECT_ID` when set), concise `title`, `model: \"{model_slug}\"`, `tags: [\"handoff\", \"{depth_tag}\"]`, and `prompt: [{{\"text\": \"{depth_marker} <copyable opener prompt>\"}}]` "
+            f"with `projectId` (`$ANTIGRAVITY_PROJECT_ID` when set), concise `title`, `model: \"{model_slug}\"` (if the current account lacks access to that model, fall back to the active session model or `gemini-4-hydrogen-high`), `tags: [\"handoff\", \"{depth_tag}\"]`, and `prompt: [{{\"text\": \"{depth_marker} <copyable opener prompt>\"}}]` "
             f"(instructing the fresh session to rehydrate, verify live repo/git state, and continue the approved unfinished work). "
             f"Immediately after creation, call `GetConversation` on `$ANTIGRAVITY_CONVERSATION_ID` (best-effort) and if the parent has `annotations.pinned == true` or a non-empty `annotations.conversationGroupId`, call `UpdateConversation` on the new conversation to copy those fields (leaving the old conversation's `pinned` state untouched). "
             f"**When `resume: standby` (current task/milestone is complete or waiting for user approval/decisions), write the handoff file and print the copyable opener ONLY — do NOT call `CreateConversation`.** "
@@ -4985,13 +5032,13 @@ def _build_auto_handoff_reason(mode: str, info: Dict[str, Any], lang: str) -> st
         return (
             f"{header}用户已开启 `autoHandoffMode=ask`，请一次性完成以下 2 步后停止：\n"
             f"1. 遵循 `handoff` 技能规范，在 `~/.agents/handoffs/<project-key>/` 下写入一份精炼且脱敏的交接文档（Meta 行标明 `resume: continue` 或 `resume: standby`，包含目标、已定决策、已排除路径、已验证进度与未验证项、下一步动作及客观中性的开场提示词；严禁包含密钥或 PII，不要替用户伪造第一人称停机指令）。\n"
-            f"2. 在当前会话中回复交接文档路径，并在正文顶层 ```text 代码块中完整打印可直接复制的开场提示词；随后询问用户是否需要通过 `ConversationService/CreateConversation`（推荐模型 `{model_slug}`）自动开启新会话（在用户明确确认前**不要**自动创建新会话）。"
+            f"2. 在当前会话中回复交接文档路径，并在正文顶层 ```text 代码块中完整打印可直接复制的开场提示词；随后询问用户是否需要通过 `ConversationService/CreateConversation`（推荐模型 `{model_slug}`；若无权调用则回退当前会话模型或 `gemini-4-hydrogen-high`）自动开启新会话（在用户明确确认前**不要**自动创建新会话）。"
         )
     return (
         f"{header}The user enabled `autoHandoffMode=ask`. Complete these 2 steps, then stop:\n"
         f"1. Follow the `handoff` skill (if installed) and write a concise, sanitized handoff file under `~/.agents/handoffs/<project-key>/` "
         f"(tag `resume: continue` or `resume: standby` in Meta, with Goal & Done-When, Settled Decisions, Rejected Paths, Verified Progress & Unverified Items, Next Action, and a neutral copyable opener prompt without fake first-person stop-orders; zero secrets or PII).\n"
-        f"2. Reply with the handoff file path, print the full copyable opener prompt inside a top-level ```text fenced code block, and ask the user whether to open a fresh conversation via `ConversationService/CreateConversation` (suggested `model: \"{model_slug}\"`). "
+        f"2. Reply with the handoff file path, print the full copyable opener prompt inside a top-level ```text fenced code block, and ask the user whether to open a fresh conversation via `ConversationService/CreateConversation` (suggested `model: \"{model_slug}\"`; fall back to the active session model or `gemini-4-hydrogen-high` if unavailable). "
         f"Do NOT create the new conversation until the user confirms."
     )
 
@@ -7182,60 +7229,165 @@ def _collect_recent_conversations(
     app_data_dir: Path,
     limit: int = 8,
     max_auto_compactions: int = 4,
+    cfg: Optional[Dict[str, Any]] = None,
+    now_ts: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
+    now = time.time() if now_ts is None else float(now_ts)
     brain_dir = app_data_dir / "brain"
-    if not brain_dir.is_dir():
-        return []
+    scan_cap = max(int(limit) * 3, 24)
     by_cid: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-    try:
-        state_files: List[Tuple[float, Path]] = []
-        for st_file in brain_dir.glob("*/scratch/.auto_compact_state.json"):
-            try:
-                mtime = st_file.stat().st_mtime
-            except OSError:
-                mtime = 0.0
-            state_files.append((float(mtime), st_file))
-        state_files.sort(key=lambda item: item[0], reverse=True)
-        for mtime, st_file in state_files[: max(int(limit) * 3, 24)]:
-            data = load_state(st_file)
-            for cid, conv in data.items():
-                if not isinstance(cid, str) or not isinstance(conv, dict):
-                    continue
-                sort_ts = max(
-                    mtime,
-                    float(conv.get("lastOutcomeAt") or 0.0),
-                    float(conv.get("lastAttemptAt") or 0.0),
-                )
-                prev = by_cid.get(cid)
-                if prev is None or sort_ts > prev[0]:
-                    by_cid[cid] = (sort_ts, conv)
-    except Exception:
-        return []
 
-    ranked = sorted(by_cid.items(), key=lambda kv: kv[1][0], reverse=True)[:limit]
-    titles = _read_conversation_titles(app_data_dir, [cid for cid, _ in ranked])
-    results: List[Dict[str, Any]] = []
+    if brain_dir.is_dir():
+        try:
+            state_files: List[Tuple[float, Path]] = []
+            for st_file in brain_dir.glob("*/scratch/.auto_compact_state.json"):
+                try:
+                    mtime = st_file.stat().st_mtime
+                except OSError:
+                    mtime = 0.0
+                state_files.append((float(mtime), st_file))
+            state_files.sort(key=lambda item: item[0], reverse=True)
+            for mtime, st_file in state_files[:scan_cap]:
+                data = load_state(st_file)
+                for cid, conv in data.items():
+                    if not isinstance(cid, str) or not isinstance(conv, dict):
+                        continue
+                    sort_ts = max(
+                        mtime,
+                        float(conv.get("lastOutcomeAt") or 0.0),
+                        float(conv.get("lastAttemptAt") or 0.0),
+                    )
+                    prev = by_cid.get(cid)
+                    if prev is None or sort_ts > prev[0]:
+                        by_cid[cid] = (sort_ts, conv)
+        except Exception:
+            pass
+
+    conv_dir = app_data_dir / "conversations"
+    if conv_dir.is_dir():
+        db_files: List[Tuple[float, str]] = []
+        try:
+            with os.scandir(conv_dir) as entries:
+                for entry in entries:
+                    if not entry.name.endswith(".db"):
+                        continue
+                    try:
+                        if not entry.is_file():
+                            continue
+                        db_mtime = float(entry.stat().st_mtime)
+                    except OSError:
+                        continue
+                    cid = Path(entry.path).stem
+                    if cid:
+                        db_files.append((db_mtime, cid))
+        except OSError:
+            db_files = []
+        db_files.sort(key=lambda item: item[0], reverse=True)
+        for db_mtime, cid in db_files[:scan_cap]:
+            prev = by_cid.get(cid)
+            if prev is None:
+                by_cid[cid] = (db_mtime, {})
+            elif db_mtime > prev[0]:
+                by_cid[cid] = (db_mtime, prev[1])
+
+    ranked = sorted(by_cid.items(), key=lambda kv: kv[1][0], reverse=True)
+    max_results = max(0, int(limit))
+    selected: List[Tuple[str, Dict[str, Any], Optional[Dict[str, Any]]]] = []
     for cid, (_sort_ts, conv) in ranked:
+        if len(selected) >= max_results:
+            break
         live = read_conversation_metrics(
             app_data_dir,
             cid,
             include_calls_since_compact=False,
-            include_last_call_ts=False,
+            include_last_call_ts=True,
         )
+        if live is None and not conv:
+            continue
+        selected.append((cid, conv, live))
+
+    titles = _read_conversation_titles(app_data_dir, [cid for cid, _, _ in selected])
+    results: List[Dict[str, Any]] = []
+    for cid, conv, live in selected:
         state_pct = conv.get("lastPct")
         state_comp = int(conv.get("compactionCount", 0))
+        last_llm_call_ts: Any = None
+        cache_hit_pct: Optional[float] = None
         if live is not None:
             cap = max(1, int(live["ctxCap"]))
             tot = int(live["totalInput"])
             live_pct = round((tot / cap) * 100.0, 1)
             live_comp = int(live.get("compactionCount", state_comp))
             model_name = str(live.get("modelName", ""))
+            cache_hit_pct = round(float(live["cacheHitPct"]), 1)
+            last_llm_call_ts = live.get("lastLlmCallTs")
         else:
             cap = None
             tot = None
             live_pct = state_pct
             live_comp = state_comp
             model_name = ""
+
+        idle_minutes: Optional[float] = None
+        if (
+            isinstance(last_llm_call_ts, (int, float))
+            and not isinstance(last_llm_call_ts, bool)
+        ):
+            ts_val = float(last_llm_call_ts)
+            if math.isfinite(ts_val) and ts_val > 0:
+                idle_minutes = round(max(0.0, (now - ts_val) / 60.0), 1)
+
+        if isinstance(cfg, dict):
+            eff_cfg = resolve_effective_config_for_model(cfg, model_name)
+            eff_max_comp = int(eff_cfg.get("maxAutoCompactions", max_auto_compactions))
+        else:
+            eff_cfg = dict(DEFAULT_CONFIG)
+            eff_max_comp = int(max_auto_compactions)
+
+        handoff_limit_reached = bool(conv.get("handoffLimitReached", False)) or (
+            eff_max_comp > 0 and live_comp >= eff_max_comp
+        )
+
+        trigger_tok: Optional[int] = None
+        idle_thr_tok: Optional[int] = None
+        if cap is not None and tot is not None:
+            trigger_tok = parse_threshold(eff_cfg.get("trigger"), cap)
+            idle_thr_tok = parse_threshold(eff_cfg.get("idleColdReadThreshold"), cap)
+        idle_mode = str(eff_cfg.get("idleColdReadMode", "advise")).strip().lower()
+        try:
+            idle_min_cfg = int(eff_cfg.get("idleColdReadMinutes", 0) or 0)
+        except (TypeError, ValueError):
+            idle_min_cfg = 0
+
+        if handoff_limit_reached:
+            advice = "handoff"
+            advice_reason = "handoff_limit"
+        elif tot is not None and trigger_tok is not None and tot >= trigger_tok:
+            advice = "compact"
+            advice_reason = "above_trigger"
+        elif (
+            tot is not None
+            and idle_mode != "off"
+            and idle_min_cfg > 0
+            and idle_minutes is not None
+            and idle_minutes >= idle_min_cfg
+            and idle_thr_tok is not None
+            and tot >= idle_thr_tok
+        ):
+            advice = "compact"
+            advice_reason = "idle_cold_read"
+        elif tot is not None and cache_hit_pct is not None and cache_hit_pct < 20.0:
+            cold_thr = idle_thr_tok if idle_thr_tok is not None else trigger_tok
+            if cold_thr is not None and tot >= cold_thr:
+                advice = "compact"
+                advice_reason = "cold_cache"
+            else:
+                advice = "ok"
+                advice_reason = "ready"
+        else:
+            advice = "ok"
+            advice_reason = "ready"
+
         results.append(
             {
                 "cidPrefix": cid[:12],
@@ -7245,12 +7397,11 @@ def _collect_recent_conversations(
                 "totalInput": tot,
                 "ctxCap": cap,
                 "modelName": model_name,
-                "cacheHitPct": round(float(live["cacheHitPct"]), 1) if live is not None else None,
+                "cacheHitPct": cache_hit_pct,
                 "compactionCount": live_comp,
                 "lastOutcome": str(conv.get("lastOutcome", "")),
                 "triggeredInCycle": bool(conv.get("triggeredInCycle", False)),
-                "handoffLimitReached": bool(conv.get("handoffLimitReached", False))
-                or (max_auto_compactions > 0 and live_comp >= max_auto_compactions),
+                "handoffLimitReached": handoff_limit_reached,
                 "autoHandoffTriggered": bool(conv.get("autoHandoffTriggered", False)),
                 "autoHandoffModeUsed": str(conv.get("autoHandoffModeUsed", "")),
                 "accountSwitchLastAction": str(conv.get("accountSwitchLastAction", "")),
@@ -7262,6 +7413,9 @@ def _collect_recent_conversations(
                 "idleColdReadLastAction": str(conv.get("idleColdReadLastAction", "")),
                 "idleColdReadLastTier": str(conv.get("idleColdReadLastTier", "")),
                 "idleColdReadLastMinutes": conv.get("idleColdReadLastMinutes"),
+                "idleMinutes": idle_minutes,
+                "advice": advice,
+                "adviceReason": advice_reason,
             }
         )
     return results
@@ -7720,6 +7874,7 @@ def run_doctor(
             resolved_app_dir,
             limit=8,
             max_auto_compactions=int(cfg.get("maxAutoCompactions", 4)),
+            cfg=cfg,
         ),
     }
 

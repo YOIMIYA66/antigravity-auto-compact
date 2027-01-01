@@ -50,6 +50,8 @@
   --radius-sm: 7px;
   --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", Roboto, sans-serif);
   --mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
 
   accent-color: var(--brand);
   scrollbar-color: color-mix(in srgb, var(--muted) 45%, transparent) transparent;
@@ -195,7 +197,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   font-size: 11.5px;
   font-weight: 600;
   color: var(--muted);
-  transition: background 0.12s ease, color 0.12s ease;
+  transition: transform 140ms var(--ease-out), background-color 150ms ease, color 150ms ease;
 }
 .seg button.active {
   background: var(--brand);
@@ -204,6 +206,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
 
 /* Accessible single-row tablist */
 .tablist {
+  position: relative;
   display: flex;
   align-items: stretch;
   gap: 2px;
@@ -223,6 +226,27 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
   mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent);
 }
+.tablist::before {
+  content: "";
+  position: absolute;
+  position-anchor: --active-tab;
+  inset-inline-start: calc(anchor(self-start) + 8px);
+  inset-inline-end: calc(anchor(self-end) + 8px);
+  inset-block-end: 0;
+  block-size: 2.5px;
+  border-radius: 2px 2px 0 0;
+  background: var(--brand);
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tablist::before { transition: inset 200ms var(--ease-out); }
+}
+@media (forced-colors: active) {
+  .tablist::before { background: CanvasText; }
+}
+@supports not (position-anchor: --active-tab) {
+  .tablist::before { content: none; }
+}
 .tab-btn {
   flex: 0 0 auto;
   scroll-snap-align: start;
@@ -238,15 +262,22 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   font-weight: 550;
   white-space: nowrap;
   border-radius: 6px 6px 0 0;
+  transition: transform 140ms var(--ease-out), color 150ms ease, background-color 150ms ease;
 }
-.tab-btn:hover { color: var(--text); background: color-mix(in srgb, var(--surface-2) 65%, transparent); }
-.tab-btn[aria-selected="true"] { color: var(--brand); font-weight: 650; }
+.tab-btn[aria-selected="true"] {
+  color: var(--brand);
+  font-weight: 650;
+  anchor-name: --active-tab;
+}
 .tab-btn[aria-selected="true"]::after {
   content: "";
   position: absolute;
   inset: auto 8px 0 8px;
   border-block-end: 2.5px solid var(--brand);
   border-radius: 2px 2px 0 0;
+}
+@supports (position-anchor: --active-tab) {
+  .tab-btn[aria-selected="true"]::after { content: none; }
 }
 .tab-count {
   font-family: var(--mono);
@@ -269,6 +300,18 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
 .tab-panel { grid-area: 1 / 1; min-width: 0; }
 .tab-panel[hidden] { pointer-events: none; z-index: -1; }
 .tab-panel-inner { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+@keyframes panelEnterFwd {
+  from { opacity: 0; transform: translateX(10px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes panelEnterBwd {
+  from { opacity: 0; transform: translateX(-10px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tab-panel.panel-enter-fwd { animation: panelEnterFwd 200ms var(--ease-out) both; }
+  .tab-panel.panel-enter-bwd { animation: panelEnterBwd 200ms var(--ease-out) both; }
+}
 
 /* Buttons */
 .btn {
@@ -284,9 +327,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   font-size: 12.5px;
   font-weight: 600;
   white-space: nowrap;
-  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+  transition: transform 140ms var(--ease-out), border-color 150ms ease, background-color 150ms ease, color 150ms ease;
 }
-.btn:hover:not(:disabled) { border-color: var(--brand); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .btn-sm { padding: 4px 8px; font-size: 12px; }
 .btn-primary {
@@ -294,12 +336,28 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   border-color: var(--brand);
   color: var(--brand-fg);
 }
-.btn-primary:hover:not(:disabled) { filter: brightness(1.06); border-color: var(--brand); }
 .btn-ghost { background: transparent; border-color: transparent; color: var(--muted); }
-.btn-ghost:hover:not(:disabled) { background: var(--surface-2); color: var(--text); border-color: transparent; }
 .btn-danger-ghost { background: transparent; border-color: transparent; color: var(--danger); }
-.btn-danger-ghost:hover:not(:disabled) { background: var(--danger-soft); border-color: transparent; }
 .btn-danger-ghost.armed { background: var(--danger); color: #ffffff; border-color: var(--danger); }
+
+@media (hover: hover) and (pointer: fine) {
+  .tab-btn:hover { color: var(--text); background-color: color-mix(in srgb, var(--surface-2) 65%, transparent); }
+  .btn:hover:not(:disabled) { border-color: var(--brand); }
+  .btn-primary:hover:not(:disabled) { filter: brightness(1.06); border-color: var(--brand); }
+  .btn-ghost:hover:not(:disabled) { background-color: var(--surface-2); color: var(--text); border-color: transparent; }
+  .btn-danger-ghost:hover:not(:disabled) { background-color: var(--danger-soft); border-color: transparent; }
+  .style-tile:hover { border-color: color-mix(in srgb, var(--brand) 60%, var(--border)); }
+  .preview-tiers button:hover { border-color: var(--brand); color: var(--text); }
+  .chip:hover { border-color: var(--brand); color: var(--text); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .btn:active:not(:disabled),
+  .tab-btn:active:not(:disabled),
+  .seg button:active:not(:disabled),
+  .chip:active:not(:disabled),
+  .preview-tiers button:active:not(:disabled) { transform: scale(0.97); }
+  .style-tile:active:not(:disabled) { transform: scale(0.985); }
+}
 
 .btn:focus-visible, .tab-btn:focus-visible, .style-tile:focus-visible,
 .chip:focus-visible, input:focus-visible, select:focus-visible, .switch:focus-visible, summary:focus-visible {
@@ -383,9 +441,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg);
-  transition: border-color 0.12s ease, background 0.12s ease;
+  transition: transform 140ms var(--ease-out), border-color 150ms ease, background-color 150ms ease, color 150ms ease;
 }
-.style-tile:hover { border-color: color-mix(in srgb, var(--brand) 60%, var(--border)); }
 .style-tile.selected { border-color: var(--brand); background: var(--brand-soft); }
 .style-wire { width: 100%; height: 28px; display: block; color: var(--muted); }
 .style-tile.selected .style-wire { color: var(--brand); }
@@ -424,13 +481,19 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   font-weight: 600;
   line-height: 1.4;
   white-space: nowrap;
-  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+  transition: transform 140ms var(--ease-out), border-color 150ms ease, background-color 150ms ease, color 150ms ease;
 }
-.preview-tiers button:hover { border-color: var(--brand); color: var(--text); }
 .preview-tiers button.active { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); }
 .preview-tiers button:focus-visible { outline: 2px solid var(--color-ring-primary, var(--brand)); outline-offset: 2px; }
 .preview-canvas { padding: 11px 12px; min-height: 48px; display: flex; align-items: center; }
 .preview-box { width: 100%; border-radius: 6px; padding: 9px 12px; background: var(--surface); }
+@keyframes previewCrossfade {
+  from { opacity: 0.72; filter: blur(1.5px); transform: translateY(2px); }
+  to { opacity: 1; filter: blur(0); transform: translateY(0); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .preview-box.preview-enter { animation: previewCrossfade 160ms var(--ease-out) both; }
+}
 .preview-card { border-left: 3.5px solid var(--brand); }
 .preview-compact { border-left: 3.5px solid var(--brand); border-radius: 999px; padding: 6px 12px; }
 .preview-detailed { border-left: 3.5px solid var(--ok); }
@@ -467,9 +530,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   padding: 3px 9px;
   font-size: 11.5px;
   font-weight: 600;
-  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+  transition: transform 140ms var(--ease-out), border-color 150ms ease, background-color 150ms ease, color 150ms ease;
 }
-.chip:hover { border-color: var(--brand); color: var(--text); }
 .chip.active { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); }
 .ruler-track {
   position: relative;
@@ -479,7 +541,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   overflow: hidden;
   border: 1px solid var(--border-soft);
 }
-.ruler-seg { position: absolute; top: 0; bottom: 0; transition: left 0.16s ease, width 0.16s ease; }
+.ruler-seg { position: absolute; top: 0; bottom: 0; transition: left 180ms var(--ease-out), width 180ms var(--ease-out); }
 .ruler-seg.reset { background: color-mix(in srgb, var(--ok) 30%, transparent); }
 .ruler-seg.ready { background: color-mix(in srgb, var(--brand) 28%, transparent); }
 .ruler-seg.fire { background: color-mix(in srgb, var(--brand) 68%, transparent); }
@@ -670,10 +732,13 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   justify-content: space-between;
 }
 .adv-details summary::-webkit-details-marker { display: none; }
-.adv-details summary::after { content: "▸"; font-size: 11px; transition: transform 0.14s ease; }
+.adv-details summary::after { content: "▸"; font-size: 11px; transition: transform 180ms var(--ease-out); }
 .adv-details[open] summary::after { transform: rotate(90deg); }
 .adv-details[open] summary { color: var(--text); border-bottom: 1px solid var(--border-soft); }
-.adv-body { padding: 11px; }
+.adv-body { padding: 11px; transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out); }
+@starting-style {
+  .adv-details[open] .adv-body { opacity: 0; transform: translateY(-4px); }
+}
 
 /* Switch */
 .switch {
@@ -685,7 +750,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   background: var(--surface-2);
   padding: 0;
   flex: 0 0 auto;
-  transition: background 0.14s ease, border-color 0.14s ease;
+  transition: background-color 150ms ease, border-color 150ms ease;
 }
 .switch::after {
   content: "";
@@ -697,10 +762,14 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   border-radius: 50%;
   background: var(--surface);
   border: 1px solid var(--border);
-  transition: transform 0.14s ease, background 0.14s ease;
+  transition: transform 180ms var(--ease-out), background-color 150ms ease, border-color 150ms ease;
 }
 .switch[aria-checked="true"] { background: var(--brand); border-color: var(--brand); }
 .switch[aria-checked="true"]::after { transform: translateX(16px); background: var(--brand-fg); border-color: transparent; }
+@media (prefers-reduced-motion: no-preference) {
+  .switch:active:not(:disabled)::after { transform: scale(0.92); }
+  .switch[aria-checked="true"]:active:not(:disabled)::after { transform: translateX(16px) scale(0.92); }
+}
 
 /* Queue panel */
 .preset-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 6px 0 10px; }
@@ -980,7 +1049,20 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   .tab-panels, main { padding-bottom: 96px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { transition: none !important; animation: none !important; }
+  .tablist { scroll-behavior: auto; }
+  .tablist::before, .ruler-seg { transition: none !important; }
+  .tab-panel, .preview-box, .adv-body {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+    filter: none !important;
+  }
+  .btn, .tab-btn, .seg button, .chip, .style-tile, .preview-tiers button,
+  .switch, .switch::after, .adv-details summary::after, .hero-card, .sw-step, .sub-block,
+  .input, .select {
+    transition-duration: 80ms !important;
+    transition-property: color, background-color, border-color, opacity !important;
+  }
 }
 </style>
 </head>
@@ -1424,6 +1506,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       savingsGrossAvoidedHint: "Secondary gross metric before KV-cache discount and compaction cost.",
       savingsColdGuardedLabel: "Cold Reads Guarded",
       savingsColdGuardedTokens: "Est. tokens guarded: {t}",
+      savingsEstCostLabel: "Est. API Value Saved",
+      savingsEstCostHint: "Ref. uncached API input rates by model (1 USD ≈ ¥7.2; reference estimate).",
       savingsMethodHint: "Methodology: dual_metric_uncached_equiv — compaction ROI counts sharp context drops (≥40k → <72%), and cold reads are grouped into 5 root causes.",
       attributionTitle: "Cache-Miss Attribution (5 Root Causes)",
       attributionSub: "Share of lifetime uncached (non-KV-cached) input tokens by root cause.",
@@ -1519,7 +1603,17 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       msActionManual: "Manual Compact",
       msActionSilent: "Model Skipped",
       eventModelSwitchBlocked: "model switch blocked",
-      eventModelSwitchAdvised: "model switch advised"
+      eventModelSwitchAdvised: "model switch advised",
+      liveSessionsTitle: "Live session context",
+      liveSessionsDesc: "0-token local snapshot from Antigravity DBs — check context level before sending after quota resets or idle return.",
+      liveSessionsEmpty: "No recent local Antigravity conversations detected yet.",
+      refreshLive: "Refresh live",
+      liveSessionsDetails: "Details",
+      adviceOk: "Safe to send",
+      adviceCompact: "Compact first",
+      adviceHandoff: "Handoff advised",
+      idleMins: "idle {m}m",
+      idleHours: "idle {h}h"
     },
     zh: {
       appTitle: "Auto-Compact",
@@ -1830,6 +1924,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       savingsGrossAvoidedHint: "未计 KV 缓存折扣与压缩成本的毛收益参考值。",
       savingsColdGuardedLabel: "拦下冷读次数",
       savingsColdGuardedTokens: "已保护 Token 估算：{t}",
+      savingsEstCostLabel: "预估节省 API 费用",
+      savingsEstCostHint: "按各模型参考 API 输入价折算（1 USD ≈ ¥7.2，仅供参考）。",
       savingsMethodHint: "口径：dual_metric_uncached_equiv —— 压缩收益识别显著上下文下降（≥40k → <72%），冷读按 5 类根因归类。",
       attributionTitle: "缓存未命中归因（5 大根因）",
       attributionSub: "全生命周期未缓存（非 KV 缓存命中）输入 Token 按根因占比。",
@@ -1925,7 +2021,17 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       msActionManual: "手动压缩",
       msActionSilent: "切模型跳过",
       eventModelSwitchBlocked: "切模型拦截",
-      eventModelSwitchAdvised: "切模型提示"
+      eventModelSwitchAdvised: "切模型提示",
+      liveSessionsTitle: "实时会话上下文水位",
+      liveSessionsDesc: "0 Token 直读本机会话库 — 额度恢复或长闲置回来后，发消息前一眼看清上下文长度与操作建议。",
+      liveSessionsEmpty: "暂未检测到最近的本机 Antigravity 会话。",
+      refreshLive: "刷新水位",
+      liveSessionsDetails: "详情",
+      adviceOk: "可直接发送",
+      adviceCompact: "建议先 /compact",
+      adviceHandoff: "建议交接新会话",
+      idleMins: "已闲置 {m} 分钟",
+      idleHours: "已闲置 {h} 小时"
     }
   };
 
@@ -2138,6 +2244,21 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     return (neg ? "-" : "") + out;
   }
 
+  function formatEstCost(usd, cny) {
+    var u = Number(usd);
+    if (!isFinite(u) || u < 0) u = 0;
+    var c = Number(cny);
+    if (!isFinite(c) || c < 0) c = u * 7.2;
+    var commafy = function (s) {
+      var parts = s.split(".");
+      parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+      return parts.join(".");
+    };
+    var usdStr = "$" + commafy(u >= 1000 ? String(Math.round(u)) : u.toFixed(2));
+    var cnyStr = "¥" + commafy(c >= 100 ? String(Math.round(c)) : c.toFixed(2));
+    return uiLang === "zh" ? ("≈ " + cnyStr + " (" + usdStr + ")") : (usdStr + " (≈ " + cnyStr + ")");
+  }
+
   function emptyTokenSavingsWindow() {
     return {
       conversations: 0,
@@ -2152,7 +2273,9 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       uncachedInput: 0,
       cacheHitPct: 0,
       grossInputAvoided: 0,
-      netUncachedEquivSaved: 0
+      netUncachedEquivSaved: 0,
+      estSavedUsd: 0,
+      estSavedCny: 0
     };
   }
 
@@ -2171,6 +2294,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     last7.cacheHitPct = 83.3;
     last7.grossInputAvoided = 9000000;
     last7.netUncachedEquivSaved = 1500000;
+    last7.estSavedUsd = 3.0;
+    last7.estSavedCny = 21.6;
     var last30 = emptyTokenSavingsWindow();
     last30.conversations = 4;
     last30.compactedConversations = 3;
@@ -2185,6 +2310,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     last30.cacheHitPct = 82.4;
     last30.grossInputAvoided = 34000000;
     last30.netUncachedEquivSaved = 6200000;
+    last30.estSavedUsd = 12.4;
+    last30.estSavedCny = 89.28;
     var lifetime = emptyTokenSavingsWindow();
     lifetime.conversations = 6;
     lifetime.compactedConversations = 4;
@@ -2199,7 +2326,9 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     lifetime.cacheHitPct = 82.3;
     lifetime.grossInputAvoided = 74000000;
     lifetime.netUncachedEquivSaved = 12400000;
-    return { last7d: last7, last30d: last30, lifetime: lifetime, methodology: "dual_metric_uncached_equiv" };
+    lifetime.estSavedUsd = 24.8;
+    lifetime.estSavedCny = 178.56;
+    return { last7d: last7, last30d: last30, lifetime: lifetime, methodology: "dual_metric_uncached_equiv", usdToCnyRate: 7.2 };
   }
 
   function buildFallbackCacheMissAttribution() {
@@ -2498,7 +2627,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         accountSwitchLastAction: c.accountSwitchLastAction || "",
         modelSwitchLastAction: c.modelSwitchLastAction || "",
         idleColdReadLastAction: c.idleColdReadLastAction || "",
-        idleColdReadLastMinutes: c.idleColdReadLastMinutes != null ? c.idleColdReadLastMinutes : null
+        idleColdReadLastMinutes: c.idleColdReadLastMinutes != null ? c.idleColdReadLastMinutes : null,
+        idleMinutes: c.idleMinutes != null ? c.idleMinutes : null,
+        advice: c.advice || "",
+        adviceReason: c.adviceReason || ""
       };
     });
     var bg = doc.backgroundQueueStatus || {};
@@ -3131,7 +3263,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
   }
 
-  function updatePreview() {
+  function updatePreview(opts) {
+    var animate = !!(opts && opts.animate);
     var canvas = document.getElementById("previewCanvas");
     if (!canvas || !draft) return;
     var style = draft.noticeStyle || "card";
@@ -3141,7 +3274,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
 
     canvas.textContent = "";
     var box = document.createElement("div");
-    box.className = "preview-box preview-" + style;
+    box.className = "preview-box preview-" + style + (animate ? " preview-enter" : "");
+    if (animate && box.addEventListener) {
+      box.addEventListener("animationend", function () { box.classList.remove("preview-enter"); });
+    }
     if (style === "off") {
       box.textContent = t("previewOffMsg");
       canvas.appendChild(box);
@@ -3215,6 +3351,193 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     });
     box.appendChild(wrap);
     canvas.appendChild(box);
+  }
+
+  function formatIdleDuration(minutes) {
+    var m = Number(minutes);
+    if (!isFinite(m) || m < 0) return "";
+    if (m >= 60) {
+      var h = m / 60;
+      var hs = h >= 10 ? String(Math.round(h)) : (Math.round(h * 10) / 10).toFixed(1).replace(/\.0$/, "");
+      return t("idleHours", { h: hs });
+    }
+    return t("idleMins", { m: Math.max(0, Math.round(m)) });
+  }
+
+  function advicePillInfo(advice) {
+    var map = {
+      ok: { cls: "pill-ok", key: "adviceOk" },
+      compact: { cls: "pill-warn", key: "adviceCompact" },
+      handoff: { cls: "pill-danger", key: "adviceHandoff" }
+    };
+    return map[String(advice || "").toLowerCase()] || null;
+  }
+
+  function renderSessionItem(c, opts) {
+    opts = opts || {};
+    c = c || {};
+    var queuedPrefixes = opts.queuedPrefixes || {};
+    var rawPct = c.pct != null ? c.pct : c.lastPct;
+    var pct = rawPct == null ? null : Number(rawPct);
+    var hasPct = pct !== null && isFinite(pct);
+    var sessCap = Number(c.ctxCap) || SAMPLE_CAP;
+    var sessTrigPct = pctOf(draft.trigger, sessCap);
+    var warnAt = sessTrigPct !== null ? sessTrigPct : 55;
+    var dangerAt = Math.min(95, Math.max(70, warnAt + 15));
+    var w = hasPct ? Math.max(0, Math.min(100, pct)) : 0;
+    var cls = w >= dangerAt ? "danger" : (w >= warnAt ? "warn" : "");
+    var pctPillCls = cls === "danger" ? "pill-danger" : (cls === "warn" ? "pill-warn" : "pill-muted");
+    var title = c.title ? String(c.title).trim() : "";
+    var cidPrefix = c.cidPrefix || "--";
+    var modelName = c.modelName ? String(c.modelName).trim() : "";
+    var adviceDef = advicePillInfo(c.advice);
+    var advicePillHtml = adviceDef ? '<span class="pill ' + adviceDef.cls + '">' + esc(t(adviceDef.key)) + '</span>' : "";
+    var idleMinutesNum = c.idleMinutes != null && isFinite(Number(c.idleMinutes)) ? Number(c.idleMinutes) : null;
+    var idleDurationTxt = idleMinutesNum !== null ? formatIdleDuration(idleMinutesNum) : "";
+    var swAction = c.accountSwitchLastAction ? String(c.accountSwitchLastAction) : "";
+    var swActionDefs = {
+      guard_blocked: { cls: "pill-warn", key: "swActionGuardBlocked" },
+      advised: { cls: "pill-info", key: "swActionAdvised" },
+      deduped_by_sibling: { cls: "pill-muted", key: "swActionDeduped" },
+      manual_compact: { cls: "pill-muted", key: "swActionManual" }
+    };
+    var swActionDef = swActionDefs[swAction];
+    var msAction = c.modelSwitchLastAction ? String(c.modelSwitchLastAction) : "";
+    var msActionDefs = {
+      guard_blocked: { cls: "pill-warn", key: "msActionGuardBlocked" },
+      advised: { cls: "pill-info", key: "msActionAdvised" },
+      manual_compact: { cls: "pill-muted", key: "msActionManual" },
+      silent_skipped: { cls: "pill-muted", key: "msActionSilent" }
+    };
+    var msActionDef = msActionDefs[msAction];
+    var hasCacheHit = c.cacheHitPct != null && isFinite(Number(c.cacheHitPct));
+    var cachePillHtml = "";
+    if (hasCacheHit) {
+      var hitVal = Number(c.cacheHitPct);
+      if (hitVal >= 70) cachePillHtml = '<span class="pill pill-ok">' + esc(t("cacheWarm", { pct: hitVal.toFixed(1) })) + '</span>';
+      else if (hitVal < 20) cachePillHtml = '<span class="pill pill-danger">' + esc(t("cacheCold", { pct: hitVal.toFixed(1) })) + '</span>';
+      else cachePillHtml = '<span class="pill pill-muted">' + esc(t("cacheMid", { pct: hitVal.toFixed(1) })) + '</span>';
+    }
+    var isQueued = !!(c.cidPrefix && queuedPrefixes[c.cidPrefix]);
+    var queuedPillHtml = isQueued ? '<span class="pill pill-info">' + esc(t("queuedBadge")) + '</span>' : "";
+    var idleAction = c.idleColdReadLastAction ? String(c.idleColdReadLastAction) : "";
+    var idleSuppressedBySwitch = idleAction === "suppressed_by_switch" || idleAction === "suppressed_by_model_switch";
+    if (idleSuppressedBySwitch) idleAction = "";
+    var idleActionDefs = {
+      guard_blocked: { cls: "pill-warn", key: "idleActionGuardBlocked" },
+      advised: { cls: "pill-info", key: "idleActionAdvised" },
+      manual_compact: { cls: "pill-muted", key: "idleActionManual" },
+      silent_skipped: { cls: "pill-muted", key: "idleActionSilent" },
+      deduped_by_sibling: { cls: "pill-muted", key: "idleActionDeduped" }
+    };
+    var idleActionDef = idleActionDefs[idleAction];
+    var idleMinutesRaw = idleSuppressedBySwitch ? null : c.idleColdReadLastMinutes;
+    var idleMinutesNumLegacy = idleMinutesRaw != null && isFinite(Number(idleMinutesRaw)) ? Number(idleMinutesRaw) : null;
+    var idleBadgeText = "";
+    if (idleActionDef) idleBadgeText = t(idleActionDef.key);
+    else if (idleAction) idleBadgeText = idleAction;
+    if (idleMinutesNumLegacy !== null) {
+      var idleMinTxt = t("idleMinutesBadge", { m: Math.round(idleMinutesNumLegacy) });
+      idleBadgeText = idleBadgeText ? idleBadgeText + " · " + idleMinTxt : idleMinTxt;
+    }
+    var idleBadgeHtml = idleBadgeText
+      ? '<span class="pill ' + (idleActionDef ? idleActionDef.cls : "pill-muted") + '">' + esc(idleBadgeText) + '</span>'
+      : "";
+    var outcomeRaw = String(c.lastOutcome || "").trim();
+    var outcomeCls = outcomeRaw === "compacted" ? "pill-ok" : (outcomeRaw === "queued" ? "pill-info" : (outcomeRaw === "draft_present" ? "pill-warn" : "pill-muted"));
+    var outcomePillHtml = outcomeRaw ? '<span class="pill ' + outcomeCls + '">' + esc(outcomeLabel(outcomeRaw)) + '</span>' : "";
+    var subParts = [];
+    if (title && c.cidPrefix) subParts.push('<span class="session-id">' + esc(cidPrefix) + '</span>');
+    if (modelName) {
+      if (subParts.length) subParts.push('<span class="session-sep" aria-hidden="true">·</span>');
+      subParts.push('<span class="session-model">' + esc(modelName) + '</span>');
+    }
+    var headHtml = title
+      ? '<div class="session-title" title="' + esc(title) + '">' + esc(title) + '</div>' +
+        (subParts.length ? '<div class="session-sub">' + subParts.join("") + '</div>' : '')
+      : '<div class="session-title mono" title="' + esc(cidPrefix) + '">' + esc(cidPrefix) + '</div>' +
+        (subParts.length ? '<div class="session-sub">' + subParts.join("") + '</div>' : '');
+    var tok = c.totalInput == null ? "" : (Number(c.totalInput) / 1000).toFixed(1) + "k / " + Math.round((Number(c.ctxCap) || SAMPLE_CAP) / 1000) + "k";
+    return '<div class="session-item">' +
+      '<div class="session-top">' +
+        '<div class="session-head">' + headHtml + '</div>' +
+        '<div class="session-badges">' +
+          advicePillHtml +
+          (swActionDef ? '<span class="pill ' + swActionDef.cls + '">' + esc(t(swActionDef.key)) + '</span>' : '') +
+          (msActionDef ? '<span class="pill ' + msActionDef.cls + '">' + esc(t(msActionDef.key)) + '</span>' : '') +
+          idleBadgeHtml +
+          (c.handoffLimitReached ? '<span class="pill pill-warn">' + esc(t("handoffReached")) + '</span>' : '') +
+          queuedPillHtml +
+          outcomePillHtml +
+          cachePillHtml +
+          '<span class="pill ' + pctPillCls + '">' + esc(hasPct ? pct.toFixed(1) + "%" : "--") + '</span>' +
+        '</div>' +
+      '</div>' +
+      '<div class="session-bar"><div class="session-fill ' + cls + '" style="width:' + w.toFixed(1) + '%"></div></div>' +
+      '<div class="session-meta">' +
+        (tok ? '<span>' + esc(tok) + '</span>' : '') +
+        (idleDurationTxt ? '<span class="session-idle">' + esc(idleDurationTxt) + '</span>' : '') +
+        (hasCacheHit ? '<span>' + esc(t("cacheHitLabel", { pct: Number(c.cacheHitPct).toFixed(1) })) + '</span>' : '') +
+        '<span>' + esc((c.compactionCount || 0) + " " + t("compactionsShort")) + '</span>' +
+        ((c.autoHandoffTriggered || c.handoffLimitReached) && cidPrefix && cidPrefix !== "--"
+          ? '<button type="button" class="btn btn-danger-ghost btn-sm" data-action="reset-handoff-latch" data-cid="' + esc(cidPrefix) + '"' +
+              (busy === "latch" ? " disabled" : "") + '>' + esc(t("resetLatch")) + '</button>'
+          : '') +
+      '</div>' +
+    '</div>';
+  }
+
+  function renderLiveSessionsCard() {
+    var doc = (state && state.doctor) || {};
+    var all = Array.isArray(doc.recentConversations) ? doc.recentConversations : [];
+    var recent = all.slice(0, 5);
+    var listHtml = recent.length
+      ? '<div class="session-list">' + recent.map(function (c) { return renderSessionItem(c, {}); }).join("") + '</div>'
+      : '<div class="empty-state empty-box">' + esc(t("liveSessionsEmpty")) + '</div>';
+    return (
+      '<section class="panel-group live-sessions-card" id="liveSessionsCard">' +
+        '<div class="group-head">' +
+          '<div><h2 class="group-title">' + esc(t("liveSessionsTitle")) + '</h2>' +
+            '<p class="group-desc">' + esc(t("liveSessionsDesc")) + '</p></div>' +
+          '<div class="row-right">' +
+            '<button type="button" class="btn btn-ghost btn-sm" data-action="refresh-live">' + esc(t("refreshLive")) + '</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" data-action="select-tab" data-tab="diagnostics">' + esc(t("liveSessionsDetails")) + '</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="group-body">' + listHtml + '</div>' +
+      '</section>'
+    );
+  }
+
+  function savingsMetricsFor(win) {
+    var doc = (state && state.doctor) || {};
+    var savingsSummary = doc.tokenSavingsSummary || (state && state.tokenSavingsSummary) || {};
+    var attribution = doc.cacheMissAttribution || (state && state.cacheMissAttribution) || {};
+    var savingsWin = (win === "last7d" || win === "last30d" || win === "lifetime") ? win : "lifetime";
+    var savingsData = savingsSummary[savingsWin] || {};
+    var guardedEvents = attribution.guardedEvents || {};
+    var positivePct = Number(savingsData.positiveRoiPct || 0);
+    if (!isFinite(positivePct)) positivePct = 0;
+    var netSaved = Number(savingsData.netUncachedEquivSaved || 0);
+    var rate = Number(savingsSummary.usdToCnyRate || 7.2);
+    if (!isFinite(rate) || rate <= 0) rate = 7.2;
+    var estUsd = savingsData.estSavedUsd != null && isFinite(Number(savingsData.estSavedUsd))
+      ? Math.max(0, Number(savingsData.estSavedUsd))
+      : Math.max(0, (netSaved / 1000000) * 2.0);
+    var estCny = savingsData.estSavedCny != null && isFinite(Number(savingsData.estSavedCny))
+      ? Math.max(0, Number(savingsData.estSavedCny))
+      : estUsd * rate;
+    return {
+      win: savingsWin,
+      compactions: Number(savingsData.compactions || 0),
+      positivePct: positivePct,
+      netSaved: netSaved,
+      grossAvoided: Number(savingsData.grossInputAvoided || 0),
+      coldGuardedCalls: Number(guardedEvents.totalColdReadsGuarded || 0),
+      coldGuardedTokens: Number(guardedEvents.estimatedColdReadTokensGuarded || 0),
+      estSavedUsd: estUsd,
+      estSavedCny: estCny
+    };
   }
 
   function renderRulerMarkup() {
@@ -3341,6 +3664,328 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     }
   }
 
+  function syncWorkflowPresetChips() {
+    var chips = document.querySelectorAll('[data-action="apply-workflow-preset"]');
+    for (var i = 0; i < chips.length; i++) {
+      var id = chips[i].getAttribute("data-preset");
+      var found = null;
+      for (var j = 0; j < WORKFLOW_PRESETS.length; j++) {
+        if (WORKFLOW_PRESETS[j].id === id) { found = WORKFLOW_PRESETS[j]; break; }
+      }
+      var active = !!(found && workflowPresetActive(found));
+      chips[i].classList.toggle("active", active);
+      chips[i].setAttribute("aria-pressed", active ? "true" : "false");
+    }
+  }
+
+  function syncChipStates(action, attr, val) {
+    var chips = document.querySelectorAll('[data-action="' + action + '"]');
+    var target = String(val == null ? "" : val).trim().toLowerCase();
+    for (var i = 0; i < chips.length; i++) {
+      var active = String(chips[i].getAttribute(attr) || "").trim().toLowerCase() === target;
+      chips[i].classList.toggle("active", active);
+      chips[i].setAttribute("aria-pressed", active ? "true" : "false");
+    }
+  }
+
+  function syncStyleTiles() {
+    var tiles = document.querySelectorAll('[data-action="set-style"]');
+    for (var i = 0; i < tiles.length; i++) {
+      var sel = tiles[i].getAttribute("data-style") === draft.noticeStyle;
+      tiles[i].classList.toggle("selected", sel);
+      tiles[i].setAttribute("aria-pressed", sel ? "true" : "false");
+    }
+  }
+
+  function syncPreviewTierButtons() {
+    var btns = document.querySelectorAll('[data-action="preview-tier"]');
+    for (var i = 0; i < btns.length; i++) {
+      var active = btns[i].getAttribute("data-tier") === previewTier;
+      btns[i].classList.toggle("active", active);
+      btns[i].setAttribute("aria-pressed", active ? "true" : "false");
+    }
+  }
+
+  function setFieldValue(selector, val) {
+    var el = document.querySelector(selector);
+    if (el) el.value = String(val == null ? "" : val);
+  }
+
+  function syncSwitchGuardStrip() {
+    var strip = document.getElementById("swGuardStrip");
+    if (!strip) return false;
+    var flow = strip.querySelector ? strip.querySelector(".sw-flow") : null;
+    if (!flow) {
+      strip.innerHTML = renderSwitchGuardStrip();
+      return true;
+    }
+    var swMode = draft.accountSwitchGuard || "guard";
+    var swPct = pctOf(draft.accountSwitchThreshold, rulerCap);
+    var trigPct = pctOf(draft.trigger, rulerCap);
+    var isOff = swMode === "off";
+    var thrLabel = thresholdLabel(draft.accountSwitchThreshold, rulerCap);
+    var trigLabel = thresholdLabel(draft.trigger, rulerCap);
+    var step1 = !isOff;
+    var step2 = swMode === "guard" && swPct !== null;
+    var step3 = swMode === "guard" && swPct !== null && (trigPct === null || swPct <= trigPct);
+    flow.classList.toggle("is-off", isOff);
+    var steps = flow.querySelectorAll ? flow.querySelectorAll(".sw-step") : [];
+    if (!steps || steps.length < 3) {
+      strip.innerHTML = renderSwitchGuardStrip();
+      return true;
+    }
+    steps[0].classList.toggle("active", step1);
+    steps[1].classList.toggle("active", step2);
+    steps[2].classList.toggle("active", step3);
+    var head2 = steps[1].querySelector ? steps[1].querySelector(".sw-step-head") : null;
+    if (head2) head2.textContent = "2 · " + t("swStep2Head", { thr: thrLabel });
+    var desc3 = steps[2].querySelector ? steps[2].querySelector(".sw-step-desc") : null;
+    if (desc3) desc3.textContent = t("swStep3Desc") + " · " + trigLabel;
+    return true;
+  }
+
+  function syncRulerInPlace() {
+    var ruler = document.getElementById("rulerBox");
+    if (!ruler) return false;
+    var track = ruler.querySelector ? ruler.querySelector(".ruler-track") : null;
+    if (!track) {
+      ruler.innerHTML = renderRulerMarkup();
+      return true;
+    }
+    var pReset = pctOf(draft.resetBelow, rulerCap);
+    var pTrig = pctOf(draft.trigger, rulerCap);
+    var start = (pReset !== null && pTrig !== null && pReset < pTrig) ? pReset : 0;
+    var segDefs = [
+      { cls: "reset", left: pReset !== null ? 0 : null, width: pReset },
+      { cls: "ready", left: pTrig !== null ? start : null, width: pTrig !== null ? (pTrig - start) : null },
+      { cls: "fire", left: pTrig, width: pTrig !== null ? (100 - pTrig) : null }
+    ];
+    segDefs.forEach(function (def) {
+      var seg = track.querySelector ? track.querySelector(".ruler-seg." + def.cls) : null;
+      if (def.left === null || def.width === null) {
+        if (seg) seg.style.display = "none";
+        return;
+      }
+      if (!seg) {
+        seg = document.createElement("span");
+        seg.className = "ruler-seg " + def.cls;
+        track.appendChild(seg);
+      }
+      seg.style.display = "";
+      seg.style.left = def.left.toFixed(1) + "%";
+      seg.style.width = Math.max(0, def.width).toFixed(1) + "%";
+    });
+    var scaleBtns = ruler.querySelectorAll ? ruler.querySelectorAll('[data-action="set-ruler-cap"]') : [];
+    for (var i = 0; i < scaleBtns.length; i++) {
+      var capActive = Number(scaleBtns[i].getAttribute("data-cap")) === rulerCap;
+      scaleBtns[i].classList.toggle("active", capActive);
+      scaleBtns[i].setAttribute("aria-pressed", capActive ? "true" : "false");
+    }
+    var presetChips = ruler.querySelectorAll ? ruler.querySelectorAll('[data-action="apply-preset"]') : [];
+    for (var ci = 0; ci < presetChips.length; ci++) {
+      var pid = presetChips[ci].getAttribute("data-preset");
+      var preset = null;
+      for (var pi = 0; pi < TRIGGER_PRESETS.length; pi++) {
+        if (TRIGGER_PRESETS[pi].id === pid) { preset = TRIGGER_PRESETS[pi]; break; }
+      }
+      var chipActive = !!(preset &&
+        String(draft.trigger).toLowerCase() === preset.trigger.toLowerCase() &&
+        String(draft.resetBelow).toLowerCase() === preset.resetBelow.toLowerCase());
+      presetChips[ci].classList.toggle("active", chipActive);
+      presetChips[ci].setAttribute("aria-pressed", chipActive ? "true" : "false");
+    }
+    var titleCap = ruler.querySelector ? ruler.querySelector(".ruler-title .mono") : null;
+    if (titleCap) titleCap.textContent = Math.round(rulerCap / 1000) + "K";
+    var pinDefs = [];
+    if (pReset !== null) {
+      var resetTok = parseThresholdLocal(draft.resetBelow, rulerCap) || 0;
+      pinDefs.push({ pct: pReset, tok: resetTok, left: Math.max(4, Math.min(96, pReset)), lower: false });
+    }
+    if (pTrig !== null) {
+      var trigTok = parseThresholdLocal(draft.trigger, rulerCap) || 0;
+      pinDefs.push({ pct: pTrig, tok: trigTok, left: Math.max(4, Math.min(96, pTrig)), lower: false });
+    }
+    var staggered = false;
+    if (pinDefs.length === 2 && Math.abs(pinDefs[0].left - pinDefs[1].left) < 15) {
+      staggered = true;
+      pinDefs[1].lower = true;
+    }
+    var pinsHtml = pinDefs.map(function (d) {
+      return '<span class="ruler-pin' + (d.lower ? " lower" : "") + '" style="left:' + d.left.toFixed(1) + '%">' +
+        Math.round(d.pct) + '% · ' + Math.round(d.tok / 1000) + 'K</span>';
+    }).join("");
+    var pinsWrap = ruler.querySelector ? ruler.querySelector(".ruler-pins") : null;
+    if (pinsWrap) {
+      pinsWrap.className = "ruler-pins" + (staggered ? " staggered" : "");
+      pinsWrap.innerHTML = pinsHtml;
+    }
+    var legend = ruler.querySelector ? ruler.querySelector(".ruler-legend") : null;
+    if (legend) {
+      legend.innerHTML =
+        '<span class="legend-item"><span class="dot reset"></span>' + esc(t("legendReset")) + ': ' + esc(thresholdLabel(draft.resetBelow, rulerCap)) + '</span>' +
+        '<span class="legend-item"><span class="dot trigger"></span>' + esc(t("legendTrigger")) + ': ' + esc(thresholdLabel(draft.trigger, rulerCap)) + '</span>';
+    }
+    var warnText = (pReset !== null && pTrig !== null && pReset >= pTrig)
+      ? t("orderWarn", { a: thresholdLabel(draft.resetBelow, rulerCap), b: thresholdLabel(draft.trigger, rulerCap) })
+      : "";
+    var warnEl = ruler.querySelector ? ruler.querySelector(".order-warn") : null;
+    if (warnText) {
+      if (!warnEl) {
+        warnEl = document.createElement("div");
+        warnEl.className = "order-warn";
+        ruler.appendChild(warnEl);
+      }
+      warnEl.textContent = warnText;
+    } else if (warnEl && warnEl.parentNode && warnEl.parentNode.removeChild) {
+      warnEl.parentNode.removeChild(warnEl);
+    }
+    return true;
+  }
+
+  var IN_PLACE_TOGGLE_KEYS = {
+    enabled: 1,
+    dryRun: 1,
+    desktopToast: 1,
+    notifyOnSkip: 1,
+    backgroundQueue: 1,
+    headlessHandoffFallback: 1,
+    afkAutoFocus: 1,
+    requireForeground: 1,
+    requireTitleMatch: 1,
+    strictDraftCheck: 1,
+    skipSubagents: 1,
+    deduplicateWithCompactGuard: 1
+  };
+
+  function patchToggleKey(key, btn) {
+    if (!draft || !btn || !btn.classList || !IN_PLACE_TOGGLE_KEYS[key]) return false;
+    var on = !!draft[key];
+    btn.setAttribute("aria-checked", on ? "true" : "false");
+    if (key === "enabled" || key === "dryRun") {
+      var hero = document.querySelector('[data-hero="' + key + '"]');
+      if (hero) hero.classList.toggle(key === "enabled" ? "active-ok" : "active-warn", on);
+    }
+    if (key === "headlessHandoffFallback") {
+      var hoFields = document.querySelector('[data-dim="hoHeadless"]');
+      if (hoFields) hoFields.classList.toggle("dimmed", (draft.autoHandoffMode || "off") === "off" || !on);
+    }
+    if (key === "afkAutoFocus") {
+      var afkFields = document.querySelector('[data-dim="afk"]');
+      if (afkFields) afkFields.classList.toggle("dimmed", !on);
+      var afkNote = document.getElementById("afkOffNote");
+      if (afkNote) afkNote.classList.toggle("hidden", on);
+    }
+    var statusPill = document.getElementById("statusPill");
+    if (statusPill) {
+      var st = statusPillInfo();
+      statusPill.className = "pill " + st.cls;
+      statusPill.textContent = st.txt;
+    }
+    syncWorkflowPresetChips();
+    updateFooter();
+    return true;
+  }
+
+  function syncSwModeInPlace() {
+    var hint = document.getElementById("swModeHint");
+    if (!hint) return false;
+    var mode = draft.accountSwitchGuard || "guard";
+    syncChipStates("set-sw-mode", "data-mode", mode);
+    var hints = { guard: t("swModeHintGuard"), advise: t("swModeHintAdvise"), off: t("swModeHintOff") };
+    hint.textContent = hints[mode] || hints.guard;
+    var fields = document.getElementById("swModeFields");
+    if (fields) fields.classList.toggle("dimmed", mode === "off");
+    var note = document.getElementById("swOffNote");
+    if (note) note.classList.toggle("hidden", mode !== "off");
+    syncSwitchGuardStrip();
+    updatePreview();
+    syncWorkflowPresetChips();
+    updateFooter();
+    return true;
+  }
+
+  function syncMsModeInPlace() {
+    var hint = document.getElementById("msModeHint");
+    if (!hint) return false;
+    var mode = draft.modelSwitchGuard || "guard";
+    syncChipStates("set-ms-mode", "data-mode", mode);
+    var hints = { guard: t("msModeHintGuard"), advise: t("msModeHintAdvise"), off: t("msModeHintOff") };
+    hint.textContent = hints[mode] || hints.guard;
+    var fields = document.getElementById("msModeFields");
+    if (fields) fields.classList.toggle("dimmed", mode === "off");
+    var note = document.getElementById("msOffNote");
+    if (note) note.classList.toggle("hidden", mode !== "off");
+    updatePreview();
+    syncWorkflowPresetChips();
+    updateFooter();
+    return true;
+  }
+
+  function syncIdleModeInPlace() {
+    var hint = document.getElementById("idleModeHint");
+    if (!hint) return false;
+    var mode = draft.idleColdReadMode || "advise";
+    syncChipStates("set-idle-mode", "data-mode", mode);
+    var hints = { advise: t("idleModeHintAdvise"), guard: t("idleModeHintGuard"), off: t("idleModeHintOff") };
+    hint.textContent = hints[mode] || hints.advise;
+    var fields = document.getElementById("idleModeFields");
+    if (fields) fields.classList.toggle("dimmed", mode === "off");
+    var note = document.getElementById("idleOffNote");
+    if (note) note.classList.toggle("hidden", mode !== "off");
+    updatePreview();
+    syncWorkflowPresetChips();
+    updateFooter();
+    return true;
+  }
+
+  function syncHoModeInPlace() {
+    var hint = document.getElementById("hoModeHint");
+    if (!hint) return false;
+    var mode = draft.autoHandoffMode || "off";
+    syncChipStates("set-ho-mode", "data-mode", mode);
+    var hints = { off: t("autoHoModeHintOff"), ask: t("autoHoModeHintAsk"), auto: t("autoHoModeHintAuto") };
+    hint.textContent = hints[mode] || hints.off;
+    var row = document.getElementById("hoHeadlessRow");
+    if (row) row.classList.toggle("dimmed", mode === "off");
+    var fields = document.getElementById("hoModeFields");
+    if (fields) fields.classList.toggle("dimmed", mode === "off" || !draft.headlessHandoffFallback);
+    var note = document.getElementById("hoOffNote");
+    if (note) note.classList.toggle("hidden", mode !== "off");
+    updatePreview();
+    syncWorkflowPresetChips();
+    updateFooter();
+    return true;
+  }
+
+  function syncSavingsWindowInPlace() {
+    var chips = document.querySelectorAll('[data-action="savings-window"]');
+    for (var i = 0; i < chips.length; i++) {
+      var active = chips[i].getAttribute("data-window") === savingsWindow;
+      chips[i].classList.toggle("active", active);
+      chips[i].setAttribute("aria-pressed", active ? "true" : "false");
+    }
+    var compEl = document.getElementById("savingsCompactionsVal");
+    if (!compEl) return false;
+    var m = savingsMetricsFor(savingsWindow);
+    compEl.textContent = String(m.compactions);
+    var posEl = document.getElementById("savingsPositiveRoiVal");
+    if (posEl) posEl.textContent = m.positivePct.toFixed(1) + "%";
+    var netEl = document.getElementById("savingsNetSavedVal");
+    if (netEl) netEl.textContent = formatTokenCount(m.netSaved);
+    var grossEl = document.getElementById("savingsGrossAvoidedVal");
+    if (grossEl) grossEl.textContent = formatTokenCount(m.grossAvoided);
+    var guardEl = document.getElementById("savingsColdGuardedVal");
+    if (guardEl) guardEl.textContent = String(m.coldGuardedCalls);
+    var hintEl = document.getElementById("savingsColdGuardedHint");
+    if (hintEl) {
+      hintEl.textContent = t("savingsColdGuardedTokens", { t: formatTokenCount(m.coldGuardedTokens) });
+      hintEl.classList.toggle("hidden", !(m.coldGuardedTokens > 0));
+    }
+    var costEl = document.getElementById("savingsEstCostVal");
+    if (costEl) costEl.textContent = formatEstCost(m.estSavedUsd, m.estSavedCny);
+    return true;
+  }
+
   function refreshLiveWidgets() {
     ["trigger", "resetBelow", "accountSwitchThreshold", "modelSwitchThreshold", "idleColdReadThreshold", "headlessHandoffThreshold"].forEach(function (k) {
       var badge = document.querySelector('[data-badge="' + k + '"]');
@@ -3401,11 +4046,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       hlThrChips[hln].classList.toggle("active", hlActive);
       hlThrChips[hln].setAttribute("aria-pressed", hlActive ? "true" : "false");
     }
-    var swStrip = document.getElementById("swGuardStrip");
-    if (swStrip) swStrip.innerHTML = renderSwitchGuardStrip();
-    var ruler = document.getElementById("rulerBox");
-    if (ruler) ruler.innerHTML = renderRulerMarkup();
+    syncSwitchGuardStrip();
+    syncRulerInPlace();
     updatePreview();
+    syncWorkflowPresetChips();
     updateFooter();
     reportSize();
   }
@@ -3549,17 +4193,18 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     }).join("");
 
     return (
+      renderLiveSessionsCard() +
       '<section class="panel-group">' +
         '<div class="group-head"><div><h2 class="group-title">' + esc(t("ariaPresetChips")) + '</h2>' +
           '<p class="group-desc">' + esc(t("presetDraftHint")) + '</p></div></div>' +
         '<div class="group-body"><div class="preset-chips" role="group" aria-label="' + esc(t("ariaPresetChips")) + '">' + workflowChips + '</div></div>' +
       '</section>' +
       '<div class="hero-controls">' +
-        '<div class="hero-card' + (draft.enabled ? " active-ok" : "") + '">' +
+        '<div class="hero-card' + (draft.enabled ? " active-ok" : "") + '" data-hero="enabled">' +
           '<div><div class="hero-title">' + esc(t("master")) + '</div><div class="hero-hint">' + esc(t("masterHint")) + '</div></div>' +
           switchControl("enabled", t("master")) +
         '</div>' +
-        '<div class="hero-card' + (draft.dryRun ? " active-warn" : "") + '">' +
+        '<div class="hero-card' + (draft.dryRun ? " active-warn" : "") + '" data-hero="dryRun">' +
           '<div><div class="hero-title">' + esc(t("dryRun")) + '</div><div class="hero-hint">' + esc(t("dryRunHint")) + '</div></div>' +
           switchControl("dryRun", t("dryRun")) +
         '</div>' +
@@ -3737,13 +4382,13 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         '<div class="group-body">' +
           '<div class="row">' +
             '<div class="row-text"><div class="row-title">' + esc(t("msMode")) + '</div>' +
-              '<div class="row-desc">' + esc(msModeHints[msMode] || msModeHints.guard) + '</div></div>' +
+              '<div class="row-desc" id="msModeHint">' + esc(msModeHints[msMode] || msModeHints.guard) + '</div></div>' +
             '<div class="row-right"><div class="preset-chips" role="group" aria-label="' + esc(t("ariaMsModeGroup")) + '">' + msModeChips + '</div></div>' +
           '</div>' +
-          '<div class="field sub-block' + (msMode === "off" ? " dimmed" : "") + '" style="margin-top:10px">' +
+          '<div class="field sub-block' + (msMode === "off" ? " dimmed" : "") + '" id="msModeFields" data-dim="ms" style="margin-top:10px">' +
             '<div class="preset-row" style="margin-bottom:6px">' + msPresets + '</div>' +
             thresholdInput("modelSwitchThreshold", t("msThreshold"), t("msThresholdHint"), "35%") +
-            (msMode === "off" ? '<span class="field-hint">' + esc(t("msOffNote")) + '</span>' : '') +
+            '<span class="field-hint' + (msMode === "off" ? "" : " hidden") + '" id="msOffNote">' + esc(t("msOffNote")) + '</span>' +
           '</div>' +
         '</div>' +
       '</section>'
@@ -3783,10 +4428,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         '<div class="group-body">' +
           '<div class="row">' +
             '<div class="row-text"><div class="row-title">' + esc(t("idleMode")) + '</div>' +
-              '<div class="row-desc">' + esc(idleModeHints[idleMode] || idleModeHints.advise) + '</div></div>' +
+              '<div class="row-desc" id="idleModeHint">' + esc(idleModeHints[idleMode] || idleModeHints.advise) + '</div></div>' +
             '<div class="row-right"><div class="preset-chips" role="group" aria-label="' + esc(t("ariaIdleModeGroup")) + '">' + idleModeChips + '</div></div>' +
           '</div>' +
-          '<div class="field-grid' + (idleMode === "off" ? " dimmed" : "") + '" style="margin-top:10px">' +
+          '<div class="field-grid' + (idleMode === "off" ? " dimmed" : "") + '" id="idleModeFields" data-dim="idle" style="margin-top:10px">' +
             '<div class="field">' +
               '<div class="field-head"><label class="field-label" for="f-idleColdReadMinutes">' + esc(t("idleMinutes")) + '</label></div>' +
               '<div class="preset-row" style="margin:0">' + minPresets + '</div>' +
@@ -3803,7 +4448,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
               '<span class="field-hint">' + esc(t("idleThresholdHint")) + '</span>' +
             '</div>' +
           '</div>' +
-          (idleMode === "off" ? '<span class="field-hint">' + esc(t("idleOffNote")) + '</span>' : '') +
+          '<span class="field-hint' + (idleMode === "off" ? "" : " hidden") + '" id="idleOffNote">' + esc(t("idleOffNote")) + '</span>' +
         '</div>' +
       '</section>'
     );
@@ -3832,15 +4477,15 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         '<div class="group-body">' +
           '<div class="row">' +
             '<div class="row-text"><div class="row-title">' + esc(t("autoHoMode")) + '</div>' +
-              '<div class="row-desc">' + esc(hoModeHints[hoMode] || hoModeHints.off) + '</div></div>' +
+              '<div class="row-desc" id="hoModeHint">' + esc(hoModeHints[hoMode] || hoModeHints.off) + '</div></div>' +
             '<div class="row-right"><div class="preset-chips" role="group" aria-label="' + esc(t("ariaAutoHoModeGroup")) + '">' + hoModeChips + '</div></div>' +
           '</div>' +
-          '<div class="row' + (hoMode === "off" ? " dimmed" : "") + '" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border)">' +
+          '<div class="row' + (hoMode === "off" ? " dimmed" : "") + '" id="hoHeadlessRow" data-dim="hoRow" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border)">' +
             '<div class="row-text"><div class="row-title">' + esc(t("autoHoHeadlessTitle")) + '</div>' +
               '<div class="row-desc">' + esc(t("autoHoHeadlessHint")) + '</div></div>' +
             '<div class="row-right">' + switchControl("headlessHandoffFallback", t("autoHoHeadlessTitle")) + '</div>' +
           '</div>' +
-          '<div class="field-grid' + ((hoMode === "off" || !hlEnabled) ? " dimmed" : "") + '" style="margin-top:10px">' +
+          '<div class="field-grid' + ((hoMode === "off" || !hlEnabled) ? " dimmed" : "") + '" id="hoModeFields" data-dim="hoHeadless" style="margin-top:10px">' +
             '<div class="field">' +
               '<div class="field-head"><label class="field-label" for="f-headlessHandoffThreshold">' + esc(t("autoHoHeadlessThr")) + '</label>' +
                 '<span class="token-pill' + (hlThrOff ? " off" : "") + '" data-badge="headlessHandoffThreshold">' + esc(tokenBadge(hlThrVal)) + '</span></div>' +
@@ -3866,7 +4511,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
               '<span class="field-hint" style="display:block;margin-top:6px">' + esc(t("autoHoBreakersHint")) + '</span>' +
             '</div>' +
           '</details>' +
-          (hoMode === "off" ? '<span class="field-hint" style="display:block;margin-top:8px">' + esc(t("autoHoOffNote")) + '</span>' : '') +
+          '<span class="field-hint' + (hoMode === "off" ? "" : " hidden") + '" id="hoOffNote" style="display:block;margin-top:8px">' + esc(t("autoHoOffNote")) + '</span>' +
         '</div>' +
       '</section>'
     );
@@ -3883,10 +4528,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
             '<div class="row-text"><div class="row-title">' + esc(t("afkToggle")) + '</div></div>' +
             '<div class="row-right">' + switchControl("afkAutoFocus", t("afkToggle")) + '</div>' +
           '</div>' +
-          '<div class="field-grid' + (afkOn ? "" : " dimmed") + '" style="margin-top:10px;max-width:300px">' +
+          '<div class="field-grid' + (afkOn ? "" : " dimmed") + '" data-dim="afk" style="margin-top:10px;max-width:300px">' +
             numInput("afkIdleSeconds", t("afkIdle"), t("afkIdleHint"), { min: 15, max: 3600, suffix: "s" }) +
           '</div>' +
-          (afkOn ? '' : '<span class="field-hint" style="display:block;margin-top:8px">' + esc(t("afkOffNote")) + '</span>') +
+          '<span class="field-hint' + (afkOn ? " hidden" : "") + '" id="afkOffNote" style="display:block;margin-top:8px">' + esc(t("afkOffNote")) + '</span>' +
         '</div>' +
       '</section>'
     );
@@ -3992,13 +4637,13 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         '<div class="group-body">' +
           '<div class="row">' +
             '<div class="row-text"><div class="row-title">' + esc(t("swMode")) + '</div>' +
-              '<div class="row-desc">' + esc(swModeHints[swMode] || swModeHints.guard) + '</div></div>' +
+              '<div class="row-desc" id="swModeHint">' + esc(swModeHints[swMode] || swModeHints.guard) + '</div></div>' +
             '<div class="row-right"><div class="preset-chips" role="group" aria-label="' + esc(t("ariaSwModeGroup")) + '">' + swModeChips + '</div></div>' +
           '</div>' +
-          '<div class="field sub-block' + (swMode === "off" ? " dimmed" : "") + '" style="margin-top:10px">' +
+          '<div class="field sub-block' + (swMode === "off" ? " dimmed" : "") + '" id="swModeFields" data-dim="sw" style="margin-top:10px">' +
             '<div class="preset-row" style="margin-bottom:6px">' + swPresets + '</div>' +
             thresholdInput("accountSwitchThreshold", t("swThreshold"), t("swThresholdHint"), "40%") +
-            (swMode === "off" ? '<span class="field-hint">' + esc(t("swOffNote")) + '</span>' : '') +
+            '<span class="field-hint' + (swMode === "off" ? "" : " hidden") + '" id="swOffNote">' + esc(t("swOffNote")) + '</span>' +
           '</div>' +
           '<div id="swGuardStrip">' + renderSwitchGuardStrip() + '</div>' +
         '</div>' +
@@ -4075,14 +4720,9 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var warnings = doc.healthWarnings || state.healthWarnings || [];
     var historyEvents = doc.recentHistory || state.recentHistory || [];
     var hs = doc.historySummary || state.historySummary || {};
-    var savingsSummary = doc.tokenSavingsSummary || (state && state.tokenSavingsSummary) || {};
-    var attribution = doc.cacheMissAttribution || (state && state.cacheMissAttribution) || {};
-    var savingsWin = (savingsWindow === "last7d" || savingsWindow === "last30d" || savingsWindow === "lifetime")
-      ? savingsWindow
-      : "lifetime";
-    var savingsData = savingsSummary[savingsWin] || {};
-    var attrBuckets = attribution.buckets || {};
-    var guardedEvents = attribution.guardedEvents || {};
+    var savingsMetrics = savingsMetricsFor(savingsWindow);
+    var savingsWin = savingsMetrics.win;
+    var attrBuckets = ((doc.cacheMissAttribution || (state && state.cacheMissAttribution) || {}).buckets) || {};
     var bgStatus = doc.backgroundQueueStatus || {};
     var queuedPrefixes = {};
     (bgStatus.queuedConversations || []).forEach(function (q) {
@@ -4146,13 +4786,12 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var active = savingsWin === opt.id;
       return '<button type="button" class="chip' + (active ? " active" : "") + '" data-action="savings-window" data-window="' + opt.id + '" aria-pressed="' + (active ? "true" : "false") + '">' + esc(t(opt.labelKey)) + '</button>';
     }).join("");
-    var savingsCompactions = Number(savingsData.compactions || 0);
-    var savingsPositivePct = Number(savingsData.positiveRoiPct || 0);
-    if (!isFinite(savingsPositivePct)) savingsPositivePct = 0;
-    var savingsNetSaved = Number(savingsData.netUncachedEquivSaved || 0);
-    var savingsGrossAvoided = Number(savingsData.grossInputAvoided || 0);
-    var coldGuardedCalls = Number(guardedEvents.totalColdReadsGuarded || 0);
-    var coldGuardedTokens = Number(guardedEvents.estimatedColdReadTokensGuarded || 0);
+    var savingsCompactions = savingsMetrics.compactions;
+    var savingsPositivePct = savingsMetrics.positivePct;
+    var savingsNetSaved = savingsMetrics.netSaved;
+    var savingsGrossAvoided = savingsMetrics.grossAvoided;
+    var coldGuardedCalls = savingsMetrics.coldGuardedCalls;
+    var coldGuardedTokens = savingsMetrics.coldGuardedTokens;
 
     var attrDefs = [
       { id: "newContent", labelKey: "attrNewContent" },
@@ -4189,18 +4828,24 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
           '<div class="field-hint" style="margin-bottom:8px;">' + esc(t("savingsSub")) + '</div>' +
           '<div class="probe-grid">' +
             '<div class="probe-cell"><div class="probe-key">' + esc(t("savingsCompactionsLabel")) + '</div>' +
-              '<div class="probe-val mono">' + esc(String(savingsCompactions)) + '</div></div>' +
+              '<div class="probe-val mono" id="savingsCompactionsVal">' + esc(String(savingsCompactions)) + '</div></div>' +
             '<div class="probe-cell"><div class="probe-key">' + esc(t("savingsPositiveRoiLabel")) + '</div>' +
-              '<div class="probe-val mono">' + esc(savingsPositivePct.toFixed(1) + "%") + '</div></div>' +
+              '<div class="probe-val mono" id="savingsPositiveRoiVal">' + esc(savingsPositivePct.toFixed(1) + "%") + '</div></div>' +
             '<div class="probe-cell"><div class="probe-key">' + esc(t("savingsNetSavedLabel")) + '</div>' +
-              '<div class="probe-val mono">' + esc(formatTokenCount(savingsNetSaved)) + '</div>' +
+              '<div class="probe-val mono" id="savingsNetSavedVal">' + esc(formatTokenCount(savingsNetSaved)) + '</div>' +
               '<div class="field-hint">' + esc(t("savingsNetSavedHint")) + '</div></div>' +
             '<div class="probe-cell"><div class="probe-key">' + esc(t("savingsGrossAvoidedLabel")) + '</div>' +
-              '<div class="probe-val mono">' + esc(formatTokenCount(savingsGrossAvoided)) + '</div>' +
+              '<div class="probe-val mono" id="savingsGrossAvoidedVal">' + esc(formatTokenCount(savingsGrossAvoided)) + '</div>' +
               '<div class="field-hint">' + esc(t("savingsGrossAvoidedHint")) + '</div></div>' +
             '<div class="probe-cell"><div class="probe-key">' + esc(t("savingsColdGuardedLabel")) + '</div>' +
-              '<div class="probe-val mono">' + esc(String(coldGuardedCalls)) + '</div>' +
-              (coldGuardedTokens > 0 ? '<div class="field-hint">' + esc(t("savingsColdGuardedTokens", { t: formatTokenCount(coldGuardedTokens) })) + '</div>' : '') +
+              '<div class="probe-val mono" id="savingsColdGuardedVal">' + esc(String(coldGuardedCalls)) + '</div>' +
+              '<div class="field-hint' + (coldGuardedTokens > 0 ? "" : " hidden") + '" id="savingsColdGuardedHint">' +
+                esc(t("savingsColdGuardedTokens", { t: formatTokenCount(coldGuardedTokens) })) + '</div>' +
+            '</div>' +
+            '<div class="probe-cell"><div class="probe-key">' + esc(t("savingsEstCostLabel")) + '</div>' +
+              '<div class="probe-val mono" id="savingsEstCostVal" style="color:var(--ok);">' +
+                esc(formatEstCost(savingsMetrics.estSavedUsd, savingsMetrics.estSavedCny)) + '</div>' +
+              '<div class="field-hint">' + esc(t("savingsEstCostHint")) + '</div>' +
             '</div>' +
           '</div>' +
           '<div class="field-hint" style="margin-top:8px;">' + esc(t("savingsMethodHint")) + '</div>' +
@@ -4321,108 +4966,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     var recentHtml = !recent.length
       ? '<div class="empty-state empty-box">' + esc(t("noRecent")) + '</div>'
       : '<div class="session-list">' + recent.map(function (c) {
-          var rawPct = c.pct != null ? c.pct : c.lastPct;
-          var pct = rawPct == null ? null : Number(rawPct);
-          var hasPct = pct !== null && isFinite(pct);
-          var sessCap = Number(c.ctxCap) || SAMPLE_CAP;
-          var sessTrigPct = pctOf(draft.trigger, sessCap);
-          var warnAt = sessTrigPct !== null ? sessTrigPct : 55;
-          var dangerAt = Math.min(95, Math.max(70, warnAt + 15));
-          var w = hasPct ? Math.max(0, Math.min(100, pct)) : 0;
-          var cls = w >= dangerAt ? "danger" : (w >= warnAt ? "warn" : "");
-          var pctPillCls = cls === "danger" ? "pill-danger" : (cls === "warn" ? "pill-warn" : "pill-muted");
-          var title = c.title ? String(c.title).trim() : "";
-          var cidPrefix = c.cidPrefix || "--";
-          var modelName = c.modelName ? String(c.modelName).trim() : "";
-          var swAction = c.accountSwitchLastAction ? String(c.accountSwitchLastAction) : "";
-          var swActionDefs = {
-            guard_blocked: { cls: "pill-warn", key: "swActionGuardBlocked" },
-            advised: { cls: "pill-info", key: "swActionAdvised" },
-            deduped_by_sibling: { cls: "pill-muted", key: "swActionDeduped" },
-            manual_compact: { cls: "pill-muted", key: "swActionManual" }
-          };
-          var swActionDef = swActionDefs[swAction];
-          var msAction = c.modelSwitchLastAction ? String(c.modelSwitchLastAction) : "";
-          var msActionDefs = {
-            guard_blocked: { cls: "pill-warn", key: "msActionGuardBlocked" },
-            advised: { cls: "pill-info", key: "msActionAdvised" },
-            manual_compact: { cls: "pill-muted", key: "msActionManual" },
-            silent_skipped: { cls: "pill-muted", key: "msActionSilent" }
-          };
-          var msActionDef = msActionDefs[msAction];
-          var hasCacheHit = c.cacheHitPct != null && isFinite(Number(c.cacheHitPct));
-          var cachePillHtml = "";
-          if (hasCacheHit) {
-            var hitVal = Number(c.cacheHitPct);
-            if (hitVal >= 70) cachePillHtml = '<span class="pill pill-ok">' + esc(t("cacheWarm", { pct: hitVal.toFixed(1) })) + '</span>';
-            else if (hitVal < 20) cachePillHtml = '<span class="pill pill-danger">' + esc(t("cacheCold", { pct: hitVal.toFixed(1) })) + '</span>';
-            else cachePillHtml = '<span class="pill pill-muted">' + esc(t("cacheMid", { pct: hitVal.toFixed(1) })) + '</span>';
-          }
-          var isQueued = !!(c.cidPrefix && queuedPrefixes[c.cidPrefix]);
-          var queuedPillHtml = isQueued ? '<span class="pill pill-info">' + esc(t("queuedBadge")) + '</span>' : "";
-          var idleAction = c.idleColdReadLastAction ? String(c.idleColdReadLastAction) : "";
-          var idleSuppressedBySwitch = idleAction === "suppressed_by_switch" || idleAction === "suppressed_by_model_switch";
-          if (idleSuppressedBySwitch) idleAction = "";
-          var idleActionDefs = {
-            guard_blocked: { cls: "pill-warn", key: "idleActionGuardBlocked" },
-            advised: { cls: "pill-info", key: "idleActionAdvised" },
-            manual_compact: { cls: "pill-muted", key: "idleActionManual" },
-            silent_skipped: { cls: "pill-muted", key: "idleActionSilent" },
-            deduped_by_sibling: { cls: "pill-muted", key: "idleActionDeduped" }
-          };
-          var idleActionDef = idleActionDefs[idleAction];
-          var idleMinutesRaw = idleSuppressedBySwitch ? null : c.idleColdReadLastMinutes;
-          var idleMinutesNum = idleMinutesRaw != null && isFinite(Number(idleMinutesRaw)) ? Number(idleMinutesRaw) : null;
-          var idleBadgeText = "";
-          if (idleActionDef) idleBadgeText = t(idleActionDef.key);
-          else if (idleAction) idleBadgeText = idleAction;
-          if (idleMinutesNum !== null) {
-            var idleMinTxt = t("idleMinutesBadge", { m: Math.round(idleMinutesNum) });
-            idleBadgeText = idleBadgeText ? idleBadgeText + " · " + idleMinTxt : idleMinTxt;
-          }
-          var idleBadgeHtml = idleBadgeText
-            ? '<span class="pill ' + (idleActionDef ? idleActionDef.cls : "pill-muted") + '">' + esc(idleBadgeText) + '</span>'
-            : "";
-          var outcomeRaw = String(c.lastOutcome || "").trim();
-          var outcomeCls = outcomeRaw === "compacted" ? "pill-ok" : (outcomeRaw === "queued" ? "pill-info" : (outcomeRaw === "draft_present" ? "pill-warn" : "pill-muted"));
-          var outcomePillHtml = outcomeRaw ? '<span class="pill ' + outcomeCls + '">' + esc(outcomeLabel(outcomeRaw)) + '</span>' : "";
-          var subParts = [];
-          if (title && c.cidPrefix) subParts.push('<span class="session-id">' + esc(cidPrefix) + '</span>');
-          if (modelName) {
-            if (subParts.length) subParts.push('<span class="session-sep" aria-hidden="true">·</span>');
-            subParts.push('<span class="session-model">' + esc(modelName) + '</span>');
-          }
-          var headHtml = title
-            ? '<div class="session-title" title="' + esc(title) + '">' + esc(title) + '</div>' +
-              (subParts.length ? '<div class="session-sub">' + subParts.join("") + '</div>' : '')
-            : '<div class="session-title mono" title="' + esc(cidPrefix) + '">' + esc(cidPrefix) + '</div>' +
-              (subParts.length ? '<div class="session-sub">' + subParts.join("") + '</div>' : '');
-          var tok = c.totalInput == null ? "" : (Number(c.totalInput) / 1000).toFixed(1) + "k / " + Math.round((Number(c.ctxCap) || SAMPLE_CAP) / 1000) + "k";
-          return '<div class="session-item">' +
-            '<div class="session-top">' +
-              '<div class="session-head">' + headHtml + '</div>' +
-              '<div class="session-badges">' +
-                (swActionDef ? '<span class="pill ' + swActionDef.cls + '">' + esc(t(swActionDef.key)) + '</span>' : '') +
-                (msActionDef ? '<span class="pill ' + msActionDef.cls + '">' + esc(t(msActionDef.key)) + '</span>' : '') +
-                idleBadgeHtml +
-                (c.handoffLimitReached ? '<span class="pill pill-warn">' + esc(t("handoffReached")) + '</span>' : '') +
-                queuedPillHtml +
-                outcomePillHtml +
-                cachePillHtml +
-                '<span class="pill ' + pctPillCls + '">' + esc(hasPct ? pct.toFixed(1) + "%" : "--") + '</span>' +
-              '</div>' +
-            '</div>' +
-            '<div class="session-bar"><div class="session-fill ' + cls + '" style="width:' + w.toFixed(1) + '%"></div></div>' +
-            '<div class="session-meta">' +
-              (tok ? '<span>' + esc(tok) + '</span>' : '') +
-              (hasCacheHit ? '<span>' + esc(t("cacheHitLabel", { pct: Number(c.cacheHitPct).toFixed(1) })) + '</span>' : '') +
-              '<span>' + esc((c.compactionCount || 0) + " " + t("compactionsShort")) + '</span>' +
-              ((c.autoHandoffTriggered || c.handoffLimitReached) && cidPrefix && cidPrefix !== "--"
-                ? '<button type="button" class="btn btn-danger-ghost btn-sm" data-action="reset-handoff-latch" data-cid="' + esc(cidPrefix) + '"' +
-                    (busy === "latch" ? " disabled" : "") + '>' + esc(t("resetLatch")) + '</button>'
-                : '') +
-            '</div>' +
-          '</div>';
+          return renderSessionItem(c, { queuedPrefixes: queuedPrefixes });
         }).join("") + '</div>';
 
     var budgetHtml =
@@ -4528,6 +5072,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
 
   function selectTab(tabId, shouldFocus) {
     if (TABS.indexOf(tabId) === -1 || activeTab === tabId) return;
+    var prevIdx = TABS.indexOf(activeTab);
+    var nextIdx = TABS.indexOf(tabId);
     activeTab = tabId;
     clearQueueAutoRefresh();
     if (tabId === "queue") ensureQueueAutoRefresh();
@@ -4547,8 +5093,15 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         }
       }
       if (panel) {
-        if (sel) panel.removeAttribute("hidden");
-        else panel.setAttribute("hidden", "until-found");
+        if (panel.classList) panel.classList.remove("panel-enter-fwd", "panel-enter-bwd");
+        if (sel) {
+          panel.removeAttribute("hidden");
+          if (!shouldFocus && prevIdx !== -1 && nextIdx !== prevIdx && panel.classList) {
+            panel.classList.add(nextIdx > prevIdx ? "panel-enter-fwd" : "panel-enter-bwd");
+          }
+        } else {
+          panel.setAttribute("hidden", "until-found");
+        }
       }
     });
     updateTablistOverflowMask();
@@ -5053,6 +5606,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     if (!target) return;
     var action = target.getAttribute("data-action");
     if (action === "select-tab") { selectTab(target.getAttribute("data-tab"), false); return; }
+    if (action === "refresh-live") { refreshDoctorDiagnostics({ silent: false }); return; }
     if (action === "retry-load") { loadError = ""; renderAll(); refreshSettings({ silent: true }); return; }
     if (action === "lang-toggle") {
       var lang = target.getAttribute("data-ui-lang");
@@ -5068,8 +5622,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var key = target.getAttribute("data-key");
       if (key && draft) {
         draft[key] = !draft[key];
-        renderAll();
-        focusSelector('[data-action="toggle-key"][data-key="' + key + '"]');
+        if (!patchToggleKey(key, target)) {
+          renderAll();
+          focusSelector('[data-action="toggle-key"][data-key="' + key + '"]');
+        }
       }
       return;
     }
@@ -5077,8 +5633,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var style = target.getAttribute("data-style");
       if (style && draft) {
         draft.noticeStyle = style;
-        renderAll();
-        focusSelector('[data-action="set-style"][data-style="' + style + '"]');
+        syncStyleTiles();
+        updatePreview({ animate: true });
+        syncWorkflowPresetChips();
+        updateFooter();
       }
       return;
     }
@@ -5086,8 +5644,8 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var tier = target.getAttribute("data-tier");
       if ((tier === "skip" || tier === "account_switch" || tier === "model_switch" || tier === "handoff" || tier === "idle_cold_read") && draft) {
         previewTier = tier;
-        renderAll();
-        focusSelector('[data-action="preview-tier"][data-tier="' + tier + '"]');
+        syncPreviewTierButtons();
+        updatePreview({ animate: true });
       }
       return;
     }
@@ -5095,8 +5653,9 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var capVal = Number(target.getAttribute("data-cap"));
       if (RULER_SCALE_OPTIONS.some(function (o) { return o.cap === capVal; }) && draft) {
         rulerCap = capVal;
-        renderAll();
-        focusSelector('[data-action="set-ruler-cap"][data-cap="' + capVal + '"]');
+        refreshLiveWidgets();
+        syncWorkflowPresetChips();
+        updateFooter();
       }
       return;
     }
@@ -5104,8 +5663,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var win = target.getAttribute("data-window");
       if (win === "last7d" || win === "last30d" || win === "lifetime") {
         savingsWindow = win;
-        renderAll();
-        focusSelector('[data-action="savings-window"][data-window="' + win + '"]');
+        if (!syncSavingsWindowInPlace()) {
+          renderAll();
+          focusSelector('[data-action="savings-window"][data-window="' + win + '"]');
+        }
       }
       return;
     }
@@ -5113,8 +5674,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var idleMode = target.getAttribute("data-mode");
       if (idleMode && draft) {
         draft.idleColdReadMode = idleMode;
-        renderAll();
-        focusSelector('[data-action="set-idle-mode"][data-mode="' + idleMode + '"]');
+        if (!syncIdleModeInPlace()) {
+          renderAll();
+          focusSelector('[data-action="set-idle-mode"][data-mode="' + idleMode + '"]');
+        }
       }
       return;
     }
@@ -5122,8 +5685,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var idleMin = Number(target.getAttribute("data-min"));
       if (isFinite(idleMin) && draft) {
         draft.idleColdReadMinutes = idleMin;
-        renderAll();
-        focusSelector('[data-action="idle-min-preset"][data-min="' + idleMin + '"]');
+        setFieldValue("#f-idleColdReadMinutes", idleMin);
+        refreshLiveWidgets();
+        syncWorkflowPresetChips();
+        updateFooter();
       }
       return;
     }
@@ -5131,8 +5696,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var idleThr = target.getAttribute("data-val");
       if (idleThr && draft) {
         draft.idleColdReadThreshold = idleThr;
-        renderAll();
-        focusSelector('[data-action="idle-thr-preset"][data-val="' + idleThr + '"]');
+        setFieldValue("#f-idleColdReadThreshold", idleThr);
+        refreshLiveWidgets();
+        syncWorkflowPresetChips();
+        updateFooter();
       }
       return;
     }
@@ -5140,8 +5707,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var hoModeAct = target.getAttribute("data-mode");
       if (hoModeAct && draft) {
         draft.autoHandoffMode = hoModeAct;
-        renderAll();
-        focusSelector('[data-action="set-ho-mode"][data-mode="' + hoModeAct + '"]');
+        if (!syncHoModeInPlace()) {
+          renderAll();
+          focusSelector('[data-action="set-ho-mode"][data-mode="' + hoModeAct + '"]');
+        }
       }
       return;
     }
@@ -5149,8 +5718,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var hlAct = target.getAttribute("data-val");
       if (hlAct && draft) {
         draft.headlessHandoffThreshold = hlAct;
-        renderAll();
-        focusSelector('[data-action="ho-headless-preset"][data-val="' + hlAct + '"]');
+        setFieldValue("#f-headlessHandoffThreshold", hlAct);
+        refreshLiveWidgets();
+        syncWorkflowPresetChips();
+        updateFooter();
       }
       return;
     }
@@ -5160,8 +5731,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var swm = target.getAttribute("data-mode");
       if (swm && draft) {
         draft.accountSwitchGuard = swm;
-        renderAll();
-        focusSelector('[data-action="set-sw-mode"][data-mode="' + swm + '"]');
+        if (!syncSwModeInPlace()) {
+          renderAll();
+          focusSelector('[data-action="set-sw-mode"][data-mode="' + swm + '"]');
+        }
       }
       return;
     }
@@ -5169,8 +5742,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var swv = target.getAttribute("data-val");
       if (swv && draft) {
         draft.accountSwitchThreshold = swv;
-        renderAll();
-        focusSelector('[data-action="sw-preset"][data-val="' + swv + '"]');
+        setFieldValue("#f-accountSwitchThreshold", swv);
+        refreshLiveWidgets();
+        syncWorkflowPresetChips();
+        updateFooter();
       }
       return;
     }
@@ -5178,8 +5753,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var msm = target.getAttribute("data-mode");
       if (msm && draft) {
         draft.modelSwitchGuard = msm;
-        renderAll();
-        focusSelector('[data-action="set-ms-mode"][data-mode="' + msm + '"]');
+        if (!syncMsModeInPlace()) {
+          renderAll();
+          focusSelector('[data-action="set-ms-mode"][data-mode="' + msm + '"]');
+        }
       }
       return;
     }
@@ -5187,8 +5764,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var msv = target.getAttribute("data-val");
       if (msv && draft) {
         draft.modelSwitchThreshold = msv;
-        renderAll();
-        focusSelector('[data-action="ms-preset"][data-val="' + msv + '"]');
+        setFieldValue("#f-modelSwitchThreshold", msv);
+        refreshLiveWidgets();
+        syncWorkflowPresetChips();
+        updateFooter();
       }
       return;
     }
@@ -5198,8 +5777,11 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       if (found && draft) {
         draft.trigger = found.trigger;
         draft.resetBelow = found.resetBelow;
-        renderAll();
-        focusSelector('[data-action="apply-preset"][data-preset="' + pid + '"]');
+        setFieldValue("#f-trigger", found.trigger);
+        setFieldValue("#f-resetBelow", found.resetBelow);
+        refreshLiveWidgets();
+        syncWorkflowPresetChips();
+        updateFooter();
       }
       return;
     }
@@ -5240,8 +5822,10 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       var sec = parseInt(target.getAttribute("data-sec"), 10);
       if (isFinite(sec) && draft) {
         draft.backgroundWaitSeconds = sec;
-        renderAll();
-        focusSelector('[data-action="bg-preset"][data-sec="' + sec + '"]');
+        setFieldValue('[data-bind="backgroundWaitSeconds"]', sec);
+        refreshLiveWidgets();
+        syncWorkflowPresetChips();
+        updateFooter();
       }
       return;
     }
@@ -5308,6 +5892,12 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       return;
     }
     if (action === "save") { saveSettings(); return; }
+  });
+
+  appEl.addEventListener("animationend", function (ev) {
+    var panel = ev.target && ev.target.classList && ev.target.classList.contains("tab-panel") ? ev.target : null;
+    if (!panel) return;
+    panel.classList.remove("panel-enter-fwd", "panel-enter-bwd");
   });
 
   appEl.addEventListener("input", function (ev) {
