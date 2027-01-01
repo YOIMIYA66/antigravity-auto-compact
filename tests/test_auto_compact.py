@@ -10593,5 +10593,251 @@ class PreHookAutoScheduleCompactTests(unittest.TestCase):
             self.assertIn("handoff", handoff_idle_plain_manual)
 
 
+class LiveRecentConversationsWaterlineTests(unittest.TestCase):
+    def test_db_only_discovery_merges_state_and_skips_empty_dbs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cid_backed = "cid-state-backed-0001"
+            cid_db_only = "cid-db-only-0002"
+            cid_db_old = "cid-db-old-0003"
+
+            app_dir, art_backed = create_mock_env(tmp, cid_backed, 10_000, 30_000, title="Backed")
+            create_mock_env(tmp, cid_db_only, 10_000, 30_000, title="Only DB")
+            create_mock_env(tmp, cid_db_old, 10_000, 30_000, title="Old DB")
+
+            st_path = art_backed / "scratch" / ".auto_compact_state.json"
+            ac.save_state(
+                st_path,
+                {cid_backed: {"lastPct": 10.0, "lastOutcomeAt": 1000}},
+            )
+            os.utime(st_path, (1000, 1000))
+
+            conv_dir = app_dir / "conversations"
+            os.utime(conv_dir / f"{cid_backed}.db", (5000, 5000))
+            os.utime(conv_dir / f"{cid_db_only}.db", (4000, 4000))
+            os.utime(conv_dir / f"{cid_db_old}.db", (3000, 3000))
+
+            # Newest DBs are empty/corrupt and must be skipped instead of crowding out real ones.
+            empty_db = conv_dir / "cid-empty-db-0004.db"
+            empty_db.write_bytes(b"")
+            os.utime(empty_db, (9000, 9000))
+            corrupt_db = conv_dir / "cid-corrupt-db-0005.db"
+            ccon = sqlite3.connect(corrupt_db)
+            ccon.execute("CREATE TABLE unrelated (x INTEGER)")
+            ccon.commit()
+            ccon.close()
+            os.utime(corrupt_db, (8000, 8000))
+
+            rows = ac._collect_recent_conversations(app_dir, limit=8)
+            self.assertEqual(
+                [r["cidPrefix"] for r in rows],
+                [cid_backed[:12], cid_db_only[:12], cid_db_old[:12]],
+            )
+            by_prefix = {r["cidPrefix"]: r for r in rows}
+            self.assertEqual(by_prefix[cid_backed[:12]]["title"], "Backed")
+            self.assertEqual(by_prefix[cid_db_only[:12]]["title"], "Only DB")
+            self.assertEqual(by_prefix[cid_db_only[:12]]["lastOutcome"], "")
+            self.assertIsNone(by_prefix[cid_db_only[:12]]["lastPct"])
+            self.assertEqual(by_prefix[cid_db_only[:12]]["totalInput"], 40_000)
+
+            limited = ac._collect_recent_conversations(app_dir, limit=2)
+            self.assertEqual(
+                [r["cidPrefix"] for r in limited],
+                [cid_backed[:12], cid_db_only[:12]],
+            )
+
+    def test_idle_minutes_from_last_llm_call_ts(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            base_ts = 1_700_000_000
+            cid = "cid-idle-minutes-0001"
+            app_dir, _ = create_switch_env(
+                tmp / "live", cid, 100_000, base_ts, model_name="claude-sonnet-4"
+            )
+            rows = ac._collect_recent_conversations(
+                app_dir, cfg=dict(ac.DEFAULT_CONFIG), now_ts=base_ts + 600.0
+            )
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["idleMinutes"], 10.0)
+
+            rows_future = ac._collect_recent_conversations(
+                app_dir, cfg=dict(ac.DEFAULT_CONFIG), now_ts=base_ts - 120.0
+            )
+            self.assertEqual(rows_future[0]["idleMinutes"], 0.0)
+
+            app_none, _ = create_mock_env(tmp / "no-ts", "cid-no-ts-0002", 10_000, 30_000)
+            rows_none = ac._collect_recent_conversations(
+                app_none, cfg=dict(ac.DEFAULT_CONFIG), now_ts=base_ts
+            )
+            self.assertEqual(len(rows_none), 1)
+            self.assertIsNone(rows_none[0]["idleMinutes"])
+
+    def test_advice_ok_above_trigger_and_handoff_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+
+            app_ok, _ = create_mock_env(tmp / "ok", "cid-ok-0001", 10_000, 30_000)
+            rows_ok = ac._collect_recent_conversations(app_ok, cfg=dict(ac.DEFAULT_CONFIG))
+            self.assertEqual(rows_ok[0]["advice"], "ok")
+            self.assertEqual(rows_ok[0]["adviceReason"], "ready")
+            self.assertFalse(rows_ok[0]["handoffLimitReached"])
+
+            app_trig, _ = create_mock_env(tmp / "trig", "cid-trig-0002", 10_000, 300_000)
+            rows_trig = ac._collect_recent_conversations(app_trig, cfg=dict(ac.DEFAULT_CONFIG))
+            self.assertEqual(rows_trig[0]["advice"], "compact")
+            self.assertEqual(rows_trig[0]["adviceReason"], "above_trigger")
+
+            app_ho, _ = create_mock_env(tmp / "ho", "cid-ho-0003", 10_000, 30_000, compactions=4)
+            rows_ho = ac._collect_recent_conversations(app_ho, cfg=dict(ac.DEFAULT_CONFIG))
+            self.assertEqual(rows_ho[0]["advice"], "handoff")
+            self.assertEqual(rows_ho[0]["adviceReason"], "handoff_limit")
+            self.assertTrue(rows_ho[0]["handoffLimitReached"])
+
+            # Legacy positional keyword max_auto_compactions still drives the limit without cfg.
+            rows_ho5 = ac._collect_recent_conversations(app_ho, max_auto_compactions=5)
+            self.assertEqual(rows_ho5[0]["advice"], "ok")
+            self.assertEqual(rows_ho5[0]["adviceReason"], "ready")
+            self.assertFalse(rows_ho5[0]["handoffLimitReached"])
+
+            # State flag alone also yields handoff advice.
+            app_flag, art_flag = create_mock_env(tmp / "flag", "cid-flag-0004", 10_000, 30_000)
+            st_flag = art_flag / "scratch" / ".auto_compact_state.json"
+            ac.save_state(st_flag, {"cid-flag-0004": {"lastPct": 5.0, "handoffLimitReached": True}})
+            rows_flag = ac._collect_recent_conversations(app_flag, cfg=dict(ac.DEFAULT_CONFIG))
+            self.assertEqual(rows_flag[0]["advice"], "handoff")
+            self.assertEqual(rows_flag[0]["adviceReason"], "handoff_limit")
+
+    def test_advice_idle_cold_read_and_per_model_override(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            now_ts = 1_700_000_600.0
+            base_cfg = dict(
+                ac.DEFAULT_CONFIG,
+                idleColdReadMinutes=10,
+                idleColdReadMode="advise",
+                idleColdReadThreshold="35%",
+            )
+
+            cid_idle = "cid-idle-cold-0001"
+            app_idle, _ = create_switch_env(
+                tmp / "idle", cid_idle, 200_000, int(now_ts - 12 * 60), model_name="gemini-pro"
+            )
+            rows_idle = ac._collect_recent_conversations(app_idle, cfg=base_cfg, now_ts=now_ts)
+            self.assertEqual(rows_idle[0]["advice"], "compact")
+            self.assertEqual(rows_idle[0]["adviceReason"], "idle_cold_read")
+            self.assertEqual(rows_idle[0]["idleMinutes"], 12.0)
+
+            # Recent call -> idle rule skipped; cold cache (<20%) at/above threshold wins.
+            cid_recent = "cid-idle-recent-0002"
+            app_recent, _ = create_switch_env(
+                tmp / "recent", cid_recent, 200_000, int(now_ts - 120), model_name="gemini-pro"
+            )
+            rows_recent = ac._collect_recent_conversations(app_recent, cfg=base_cfg, now_ts=now_ts)
+            self.assertEqual(rows_recent[0]["advice"], "compact")
+            self.assertEqual(rows_recent[0]["adviceReason"], "cold_cache")
+
+            # idleColdReadMode off disables the idle path.
+            cid_off = "cid-idle-off-0003"
+            app_off, _ = create_switch_env(
+                tmp / "off", cid_off, 200_000, int(now_ts - 12 * 60), model_name="gemini-pro"
+            )
+            rows_off = ac._collect_recent_conversations(
+                app_off,
+                cfg=dict(base_cfg, idleColdReadMode="off"),
+                now_ts=now_ts,
+            )
+            self.assertEqual(rows_off[0]["advice"], "compact")
+            self.assertEqual(rows_off[0]["adviceReason"], "cold_cache")
+
+            # Idle and cold cache but below idle threshold -> ready.
+            cid_low = "cid-idle-low-0004"
+            app_low, _ = create_switch_env(
+                tmp / "low", cid_low, 150_000, int(now_ts - 12 * 60), model_name="gemini-pro"
+            )
+            rows_low = ac._collect_recent_conversations(app_low, cfg=base_cfg, now_ts=now_ts)
+            self.assertEqual(rows_low[0]["advice"], "ok")
+            self.assertEqual(rows_low[0]["adviceReason"], "ready")
+
+            # Per-model override: claude 5 min & 25% triggers idle_cold_read at 6 min idle.
+            cid_ov = "cid-idle-ov-0005"
+            app_ov, _ = create_switch_env(
+                tmp / "ov", cid_ov, 150_000, int(now_ts - 6 * 60), model_name="claude-sonnet-4"
+            )
+            cfg_ov = dict(
+                base_cfg,
+                thresholdsByModel={"claude": {"idleColdReadMinutes": 5, "idleColdReadThreshold": "25%"}},
+            )
+            rows_ov = ac._collect_recent_conversations(app_ov, cfg=cfg_ov, now_ts=now_ts)
+            self.assertEqual(rows_ov[0]["advice"], "compact")
+            self.assertEqual(rows_ov[0]["adviceReason"], "idle_cold_read")
+
+            rows_ov_base = ac._collect_recent_conversations(app_ov, cfg=base_cfg, now_ts=now_ts)
+            self.assertEqual(rows_ov_base[0]["advice"], "ok")
+            self.assertEqual(rows_ov_base[0]["adviceReason"], "ready")
+
+    def test_advice_cold_cache_threshold_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            now_ts = 1_700_000_600.0
+
+            app_cold, _ = create_switch_env(
+                tmp / "cold", "cid-cold-0001", 200_000, int(now_ts - 60), model_name="gemini-pro"
+            )
+            rows_cold = ac._collect_recent_conversations(
+                app_cold, cfg=dict(ac.DEFAULT_CONFIG), now_ts=now_ts
+            )
+            self.assertEqual(rows_cold[0]["cacheHitPct"], 0.0)
+            self.assertEqual(rows_cold[0]["advice"], "compact")
+            self.assertEqual(rows_cold[0]["adviceReason"], "cold_cache")
+
+            app_below, _ = create_switch_env(
+                tmp / "below", "cid-cold-0002", 100_000, int(now_ts - 60), model_name="gemini-pro"
+            )
+            rows_below = ac._collect_recent_conversations(
+                app_below, cfg=dict(ac.DEFAULT_CONFIG), now_ts=now_ts
+            )
+            self.assertEqual(rows_below[0]["advice"], "ok")
+            self.assertEqual(rows_below[0]["adviceReason"], "ready")
+
+    def test_run_doctor_passes_config_for_per_model_advice(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            base_ts = int(time.time()) - 3600
+            cid = "cid-doctor-advice-0001"
+            app_dir, _ = create_switch_env(
+                tmp / "app", cid, 150_000, base_ts, model_name="claude-sonnet-4"
+            )
+            ws = tmp / "ws"
+            (ws / ".agents").mkdir(parents=True)
+            (ws / ".agents" / "auto-compact.json").write_text(
+                json.dumps(
+                    {
+                        "thresholdsByModel": {
+                            "claude": {
+                                "idleColdReadMinutes": 5,
+                                "idleColdReadThreshold": "25%",
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"AUTO_COMPACT_LS_LOG_PATH": str(tmp / "missing.log")}):
+                report = ac.run_doctor(
+                    workspace_dir=ws,
+                    plugin_root=ROOT,
+                    user_cfg_file=tmp / "missing-user.json",
+                    app_data_dir=app_dir,
+                    live_probe=False,
+                )
+            recent = report["recentConversations"]
+            self.assertEqual(len(recent), 1)
+            row = recent[0]
+            self.assertEqual(row["cidPrefix"], cid[:12])
+            self.assertEqual(row["modelName"], "claude-sonnet-4")
+            self.assertEqual(row["advice"], "compact")
+            self.assertEqual(row["adviceReason"], "idle_cold_read")
+
+
 if __name__ == "__main__":
     unittest.main()

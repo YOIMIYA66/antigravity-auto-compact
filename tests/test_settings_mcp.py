@@ -2382,6 +2382,545 @@ console.log(JSON.stringify({
         self.assertIn("切号", data["zhAttr"])
         self.assertIn("Compaction ROI", data["enSavings"])
 
+    # ------------------------------------------------------------------
+    # Live session context waterline + motion polish + in-place DOM
+    # ------------------------------------------------------------------
+
+    def test_settings_ui_live_sessions_motion_markers_and_i18n(self) -> None:
+        html = (ROOT / "assets" / "settings-ui.html").read_text(encoding="utf-8")
+        self.assertIn("--ease-out: cubic-bezier(0.23, 1, 0.32, 1);", html)
+        self.assertIn("--ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);", html)
+        self.assertNotIn("transition: all", html)
+        for marker in (
+            "anchor-name: --active-tab;",
+            "position-anchor: --active-tab;",
+            "calc(anchor(self-start) + 8px)",
+            "calc(anchor(self-end) + 8px)",
+            "@supports not (position-anchor: --active-tab)",
+            "@supports (position-anchor: --active-tab)",
+            "@media (prefers-reduced-motion: no-preference)",
+            "@media (forced-colors: active)",
+            "@media (hover: hover) and (pointer: fine)",
+            "panel-enter-fwd",
+            "panel-enter-bwd",
+            "preview-enter",
+            "@starting-style",
+            ":active:not(:disabled)",
+            "scale(0.97)",
+            "scale(0.985)",
+            '.switch[aria-checked="true"]:active:not(:disabled)::after',
+            "transition: transform 140ms var(--ease-out)",
+            'id="liveSessionsCard"',
+            'data-action="refresh-live"',
+            "renderLiveSessionsCard()",
+            "function renderSessionItem(c, opts)",
+            "function syncWorkflowPresetChips()",
+            "updatePreview({ animate: true })",
+            "refreshDoctorDiagnostics({ silent: false })",
+            'data-hero="enabled"',
+            'data-hero="dryRun"',
+            "function syncStyleTiles()",
+            "function syncPreviewTierButtons()",
+            "function patchToggleKey(key, btn)",
+            "function syncRulerInPlace()",
+            "function syncSavingsWindowInPlace()",
+            "idleMinutes",
+            "adviceReason",
+        ):
+            self.assertIn(marker, html, marker)
+        self.assertNotIn(
+            "*, *::before, *::after { transition: none !important; animation: none !important; }",
+            html,
+        )
+        new_keys = (
+            "liveSessionsTitle",
+            "liveSessionsDesc",
+            "liveSessionsEmpty",
+            "refreshLive",
+            "liveSessionsDetails",
+            "adviceOk",
+            "adviceCompact",
+            "adviceHandoff",
+            "idleMins",
+            "idleHours",
+        )
+        for key in new_keys:
+            self.assertEqual(len(re.findall(r"^\s+" + key + r": ", html, re.M)), 2, key)
+        for text in (
+            '"Live session context"',
+            '"实时会话上下文水位"',
+            '"0-token local snapshot from Antigravity DBs — check context level before sending after quota resets or idle return."',
+            '"0 Token 直读本机会话库 — 额度恢复或长闲置回来后，发消息前一眼看清上下文长度与操作建议。"',
+            '"Safe to send"',
+            '"Compact first"',
+            '"Handoff advised"',
+            '"可直接发送"',
+            '"建议先 /compact"',
+            '"建议交接新会话"',
+            '"Refresh live"',
+            '"刷新水位"',
+            '"Details"',
+            '"详情"',
+            '"No recent local Antigravity conversations detected yet."',
+            '"暂未检测到最近的本机 Antigravity 会话。"',
+            'idleMins: "idle {m}m"',
+            'idleHours: "idle {h}h"',
+            'idleMins: "已闲置 {m} 分钟"',
+            'idleHours: "已闲置 {h} 小时"',
+        ):
+            self.assertIn(text, html, text)
+
+    def test_settings_ui_motion_in_place_dom_and_live_sessions_node_harness(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        html = (ROOT / "assets" / "settings-ui.html").read_text(encoding="utf-8")
+        scripts = re.findall(
+            r"<script(?![^>]*\bsrc\s*=)[^>]*>(.*?)</script>",
+            html,
+            re.S | re.I,
+        )
+        self.assertTrue(scripts)
+        script = scripts[0]
+        boot_marker = (
+            'if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);\n'
+            "  else boot();"
+        )
+        self.assertIn(boot_marker, script)
+        inject = (
+            "  globalThis.__ac = {\n"
+            "    I18N: I18N,\n"
+            "    UI_VERSION: UI_VERSION,\n"
+            "    renderLiveSessionsCard: renderLiveSessionsCard,\n"
+            "    renderDiagnosticsPanel: renderDiagnosticsPanel,\n"
+            "    renderSessionItem: renderSessionItem,\n"
+            "    formatIdleDuration: formatIdleDuration,\n"
+            "    selectTab: selectTab,\n"
+            "    setState: function (s) { state = s; },\n"
+            "    setDraft: function (d) { draft = d; },\n"
+            "    setBaseline: function (b) { baseline = b; },\n"
+            "    setUiLang: function (l) { uiLang = l; }\n"
+            "  };"
+        )
+        patched = script.replace(boot_marker, inject)
+        preamble = r"""
+const noop = () => {};
+const registry = [];
+function matchesSelector(node, sel) {
+  if (!node || !node.getAttribute) return false;
+  sel = String(sel || "").trim();
+  if (!sel) return false;
+  if (sel.indexOf(",") !== -1) return sel.split(",").some(function (s) { return matchesSelector(node, s); });
+  if (sel.charAt(0) === "#") return node.id === sel.slice(1);
+  if (sel.charAt(0) === ".") return node.classList.contains(sel.slice(1));
+  const m = /^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/.exec(sel);
+  if (m) {
+    const v = node.getAttribute(m[1]);
+    if (v === null) return false;
+    return m[2] === undefined ? true : v === m[2];
+  }
+  return false;
+}
+function FakeNode(tag) {
+  this.tagName = String(tag || "div").toUpperCase();
+  this.id = "";
+  this._attrs = {};
+  this._classes = new Set();
+  this.style = {};
+  this.children = [];
+  this.parentNode = null;
+  this.listeners = {};
+  this._text = "";
+  this.value = "";
+  this.disabled = false;
+  this.scrollWidth = 0;
+  this.clientWidth = 100;
+  this.scrollLeft = 0;
+  this._innerHTML = "";
+  this._innerHtmlSets = 0;
+  const self = this;
+  this.classList = {
+    add: function () { for (let i = 0; i < arguments.length; i++) self._classes.add(String(arguments[i])); },
+    remove: function () { for (let i = 0; i < arguments.length; i++) self._classes.delete(String(arguments[i])); },
+    toggle: function (cls, force) {
+      cls = String(cls);
+      if (force === undefined) { if (self._classes.has(cls)) self._classes.delete(cls); else self._classes.add(cls); }
+      else if (force) self._classes.add(cls); else self._classes.delete(cls);
+      return self._classes.has(cls);
+    },
+    contains: function (cls) { return self._classes.has(String(cls)); }
+  };
+}
+Object.defineProperty(FakeNode.prototype, "className", {
+  get: function () { return Array.from(this._classes).join(" "); },
+  set: function (v) { this._classes = new Set(String(v || "").split(/\s+/).filter(Boolean)); }
+});
+Object.defineProperty(FakeNode.prototype, "textContent", {
+  get: function () { return this._text; },
+  set: function (v) { this._text = String(v == null ? "" : v); this.children = []; }
+});
+Object.defineProperty(FakeNode.prototype, "innerHTML", {
+  get: function () { return this._innerHTML; },
+  set: function (v) { this._innerHTML = String(v == null ? "" : v); this._innerHtmlSets += 1; }
+});
+FakeNode.prototype.setAttribute = function (name, val) {
+  val = String(val);
+  if (name === "class") { this.className = val; return; }
+  if (name === "id") { this.id = val; }
+  this._attrs[name] = val;
+};
+FakeNode.prototype.getAttribute = function (name) {
+  if (name === "class") return this.className;
+  if (name === "id") return this.id || null;
+  return Object.prototype.hasOwnProperty.call(this._attrs, name) ? this._attrs[name] : null;
+};
+FakeNode.prototype.hasAttribute = function (name) { return this.getAttribute(name) !== null; };
+FakeNode.prototype.removeAttribute = function (name) {
+  delete this._attrs[name];
+  if (name === "id") this.id = "";
+};
+FakeNode.prototype.appendChild = function (child) {
+  child.parentNode = this;
+  this.children.push(child);
+  return child;
+};
+FakeNode.prototype.removeChild = function (child) {
+  const idx = this.children.indexOf(child);
+  if (idx !== -1) this.children.splice(idx, 1);
+  child.parentNode = null;
+  return child;
+};
+FakeNode.prototype.insertBefore = function (child, ref) {
+  child.parentNode = this;
+  const idx = this.children.indexOf(ref);
+  if (idx === -1) this.children.push(child); else this.children.splice(idx, 0, child);
+  return child;
+};
+FakeNode.prototype.addEventListener = function (type, fn) {
+  (this.listeners[type] = this.listeners[type] || []).push(fn);
+};
+FakeNode.prototype.removeEventListener = noop;
+FakeNode.prototype.focus = noop;
+FakeNode.prototype.select = noop;
+FakeNode.prototype.scrollIntoView = noop;
+FakeNode.prototype.closest = function (sel) {
+  let cur = this;
+  while (cur) {
+    if (matchesSelector(cur, sel)) return cur;
+    cur = cur.parentNode;
+  }
+  return null;
+};
+FakeNode.prototype.querySelector = function (sel) {
+  for (const c of this.children) {
+    if (matchesSelector(c, sel)) return c;
+    const deep = c.querySelector ? c.querySelector(sel) : null;
+    if (deep) return deep;
+  }
+  return null;
+};
+FakeNode.prototype.querySelectorAll = function (sel) {
+  const out = [];
+  for (const c of this.children) {
+    if (matchesSelector(c, sel)) out.push(c);
+    if (c.querySelectorAll) out.push(...c.querySelectorAll(sel));
+  }
+  return out;
+};
+const rootApp = new FakeNode("div");
+rootApp.setAttribute("id", "app");
+rootApp.className = "app-shell";
+registry.push(rootApp);
+function makeNode(tag, attrs, parent) {
+  const n = new FakeNode(tag);
+  if (attrs) {
+    Object.keys(attrs).forEach(function (k) {
+      if (k === "text") n.textContent = attrs[k];
+      else if (k === "className") n.className = attrs[k];
+      else n.setAttribute(k, attrs[k]);
+    });
+  }
+  if (parent) parent.appendChild(n);
+  registry.push(n);
+  return n;
+}
+const winStub = { addEventListener: noop, parent: null, scrollY: 0, scrollTo: noop, innerWidth: 420, innerHeight: 800 };
+winStub.parent = winStub;
+const docStub = {
+  readyState: "complete",
+  documentElement: new FakeNode("html"),
+  body: new FakeNode("body"),
+  title: "",
+  getElementById: function (id) {
+    for (const n of registry) if (n.id === id) return n;
+    return null;
+  },
+  querySelector: function (sel) {
+    for (const n of registry) if (matchesSelector(n, sel)) return n;
+    return null;
+  },
+  querySelectorAll: function (sel) {
+    return registry.filter(function (n) { return matchesSelector(n, sel); });
+  },
+  createElement: function (tag) { return new FakeNode(tag); },
+  createTextNode: function (text) { const n = new FakeNode("#text"); n.textContent = text; return n; },
+  addEventListener: noop,
+  execCommand: function () { return false; }
+};
+Object.defineProperty(globalThis, "window", { value: winStub, configurable: true, writable: true });
+Object.defineProperty(globalThis, "document", { value: docStub, configurable: true, writable: true });
+Object.defineProperty(globalThis, "navigator", {
+  value: { platform: "Win32", userAgent: "node-test", language: "en-US", clipboard: null },
+  configurable: true,
+  writable: true
+});
+function dispatchClick(node) {
+  const ev = { target: node, preventDefault: noop, stopPropagation: noop };
+  let cur = node;
+  while (cur) {
+    const fns = (cur.listeners && cur.listeners.click) || [];
+    for (const fn of fns) fn(ev);
+    cur = cur.parentNode;
+  }
+}
+"""
+        epilogue = r"""
+const ac = globalThis.__ac;
+const app = document.getElementById("app");
+const draft = {
+  enabled: true,
+  dryRun: false,
+  noticeStyle: "card",
+  desktopToast: false,
+  notifyOnSkip: true,
+  backgroundQueue: true,
+  backgroundWaitSeconds: 1800,
+  language: "en",
+  trigger: "55%",
+  resetBelow: "25%",
+  accountSwitchThreshold: "40%",
+  modelSwitchThreshold: "35%",
+  idleColdReadThreshold: "35%",
+  idleColdReadMinutes: 0,
+  idleColdReadMode: "advise",
+  accountSwitchGuard: "guard",
+  modelSwitchGuard: "guard",
+  autoHandoffMode: "off",
+  headlessHandoffThreshold: "70%",
+  headlessHandoffFallback: false,
+  maxAutoCompactions: 4,
+  afkAutoFocus: false,
+  thresholdsByModel: {}
+};
+const recent = [
+  { cidPrefix: "aaa111bbb222", title: "Alpha Task", modelName: "Claude Sonnet", pct: 18.4, totalInput: 94208, ctxCap: 512000, cacheHitPct: 82.5, compactionCount: 1, idleMinutes: 3, advice: "ok", adviceReason: "ready" },
+  { cidPrefix: "ccc333ddd444", title: "Beta Task", modelName: "Gemini Pro", pct: 61.2, totalInput: 251392, ctxCap: 512000, cacheHitPct: 12.0, compactionCount: 3, idleMinutes: 306, advice: "compact", adviceReason: "above_trigger" },
+  { cidPrefix: "eee555fff666", title: "Gamma Task", modelName: "Claude Opus", pct: 88.0, totalInput: 450560, ctxCap: 512000, cacheHitPct: 45.0, compactionCount: 4, idleMinutes: 12, advice: "handoff", adviceReason: "handoff_limit", handoffLimitReached: true }
+];
+ac.setDraft(draft);
+ac.setBaseline(null);
+ac.setState({
+  version: "1.10.0",
+  effectiveConfig: draft,
+  doctor: {
+    recentConversations: recent,
+    liveProbe: {},
+    accountSwitchStatus: {},
+    idleColdReadStatus: {},
+    healthWarnings: [],
+    backgroundQueueStatus: {},
+    historySummary: {}
+  }
+});
+const liveHtml = ac.renderLiveSessionsCard();
+const diagHtml = ac.renderDiagnosticsPanel();
+const betaItem = ac.renderSessionItem(recent[1], {});
+const liveChecks = {
+  cardId: liveHtml.indexOf('id="liveSessionsCard"') !== -1,
+  refreshBtn: liveHtml.indexOf('data-action="refresh-live"') !== -1,
+  refreshLabel: liveHtml.indexOf("Refresh live") !== -1,
+  detailsBtn: liveHtml.indexOf('data-tab="diagnostics"') !== -1 && liveHtml.indexOf(">Details<") !== -1,
+  title: liveHtml.indexOf("Live session context") !== -1,
+  ok: liveHtml.indexOf("Safe to send") !== -1,
+  compact: liveHtml.indexOf("Compact first") !== -1,
+  handoff: liveHtml.indexOf("Handoff advised") !== -1,
+  tok: liveHtml.indexOf("94.2k / 512k") !== -1,
+  idleM: liveHtml.indexOf("idle 3m") !== -1,
+  idleH: liveHtml.indexOf("idle 5.1h") !== -1,
+  titleText: liveHtml.indexOf("Alpha Task") !== -1,
+  cid: liveHtml.indexOf("aaa111bbb222") !== -1,
+  model: liveHtml.indexOf("Claude Sonnet") !== -1,
+  pct: liveHtml.indexOf("18.4%") !== -1
+};
+const diagChecks = {
+  ok: diagHtml.indexOf("Safe to send") !== -1,
+  compact: diagHtml.indexOf("Compact first") !== -1,
+  handoff: diagHtml.indexOf("Handoff advised") !== -1,
+  idle: diagHtml.indexOf("idle 5.1h") !== -1 && diagHtml.indexOf("idle 3m") !== -1,
+  sharedBeta: liveHtml.indexOf(betaItem) !== -1 && diagHtml.indexOf(betaItem) !== -1,
+  sharedOk: liveHtml.indexOf(ac.renderSessionItem(recent[0], {})) !== -1 && diagHtml.indexOf(ac.renderSessionItem(recent[0], {})) !== -1
+};
+ac.setUiLang("zh");
+const liveZh = ac.renderLiveSessionsCard();
+const zhChecks = {
+  title: liveZh.indexOf("实时会话上下文水位") !== -1,
+  refresh: liveZh.indexOf("刷新水位") !== -1,
+  details: liveZh.indexOf(">详情<") !== -1,
+  ok: liveZh.indexOf("可直接发送") !== -1,
+  compact: liveZh.indexOf("建议先 /compact") !== -1,
+  handoff: liveZh.indexOf("建议交接新会话") !== -1,
+  idleM: liveZh.indexOf("已闲置 3 分钟") !== -1,
+  idleH: liveZh.indexOf("已闲置 5.1 小时") !== -1
+};
+ac.setUiLang("en");
+const main = makeNode("main", { className: "tab-panels" }, app);
+const statusPill = makeNode("span", { id: "statusPill", className: "pill pill-ok", text: "Active" }, app);
+const heroEnabled = makeNode("div", { className: "hero-card active-ok", "data-hero": "enabled" }, app);
+const toggleEnabled = makeNode("button", { className: "switch", "data-action": "toggle-key", "data-key": "enabled", "aria-checked": "true" }, heroEnabled);
+const styleCard = makeNode("button", { className: "style-tile selected", "data-action": "set-style", "data-style": "card", "aria-pressed": "true" }, main);
+const styleCompact = makeNode("button", { className: "style-tile", "data-action": "set-style", "data-style": "compact", "aria-pressed": "false" }, main);
+const tierSkip = makeNode("button", { className: "active", "data-action": "preview-tier", "data-tier": "skip", "aria-pressed": "true" }, main);
+const tierHandoff = makeNode("button", { "data-action": "preview-tier", "data-tier": "handoff", "aria-pressed": "false" }, main);
+const previewCanvas = makeNode("div", { id: "previewCanvas", className: "preview-canvas" }, main);
+const tablist = makeNode("div", { className: "tablist" }, app);
+tablist.scrollWidth = 300;
+tablist.clientWidth = 300;
+const tabIds = ["overview", "queue", "safety", "diagnostics"];
+const tabs = {};
+const panels = {};
+tabIds.forEach(function (id, idx) {
+  tabs[id] = makeNode("button", { id: "tab-" + id, className: "tab-btn", "data-action": "select-tab", "data-tab": id, "aria-selected": idx === 0 ? "true" : "false" }, tablist);
+  panels[id] = makeNode("div", { id: "panel-" + id, className: "tab-panel" }, main);
+  if (idx !== 0) panels[id].setAttribute("hidden", "until-found");
+});
+const appHtmlSetsBefore = app._innerHtmlSets;
+const toggleRef = toggleEnabled;
+dispatchClick(toggleEnabled);
+const toggleResult = {
+  same: toggleEnabled === toggleRef,
+  aria: toggleEnabled.getAttribute("aria-checked"),
+  heroActive: heroEnabled.classList.contains("active-ok"),
+  status: statusPill.textContent,
+  draftEnabled: draft.enabled
+};
+const compactRef = styleCompact;
+dispatchClick(styleCompact);
+const styleResult = {
+  same: styleCompact === compactRef,
+  compactSel: styleCompact.classList.contains("selected"),
+  cardSel: styleCard.classList.contains("selected"),
+  compactPressed: styleCompact.getAttribute("aria-pressed"),
+  cardPressed: styleCard.getAttribute("aria-pressed"),
+  previewAnimated: previewCanvas.children.some(function (c) { return c.classList.contains("preview-enter"); })
+};
+const tierRef = tierHandoff;
+dispatchClick(tierHandoff);
+const tierResult = {
+  same: tierHandoff === tierRef,
+  handoffActive: tierHandoff.classList.contains("active"),
+  handoffPressed: tierHandoff.getAttribute("aria-pressed"),
+  skipActive: tierSkip.classList.contains("active"),
+  previewAnimated: previewCanvas.children.some(function (c) { return c.classList.contains("preview-enter"); })
+};
+const appHtmlSetsAfter = app._innerHtmlSets;
+dispatchClick(tabs.queue);
+const clickTabResult = {
+  fwd: panels.queue.classList.contains("panel-enter-fwd"),
+  bwd: panels.queue.classList.contains("panel-enter-bwd"),
+  panelHidden: panels.queue.getAttribute("hidden"),
+  overviewHidden: panels.overview.getAttribute("hidden") === "until-found",
+  tabSelected: tabs.queue.getAttribute("aria-selected") === "true"
+};
+ac.selectTab("safety", true);
+const keyTabResult = {
+  safetyFwd: panels.safety.classList.contains("panel-enter-fwd"),
+  safetyBwd: panels.safety.classList.contains("panel-enter-bwd"),
+  safetyHidden: panels.safety.getAttribute("hidden"),
+  queueHidden: panels.queue.getAttribute("hidden") === "until-found"
+};
+dispatchClick(tabs.overview);
+const bwdTabResult = {
+  overviewFwd: panels.overview.classList.contains("panel-enter-fwd"),
+  overviewBwd: panels.overview.classList.contains("panel-enter-bwd"),
+  safetyHidden: panels.safety.getAttribute("hidden") === "until-found"
+};
+console.log(JSON.stringify({
+  liveChecks: liveChecks,
+  diagChecks: diagChecks,
+  zhChecks: zhChecks,
+  toggle: toggleResult,
+  style: styleResult,
+  tier: tierResult,
+  htmlSetsUnchanged: appHtmlSetsAfter === appHtmlSetsBefore,
+  mainSame: main.parentNode === app,
+  clickTab: clickTabResult,
+  keyTab: keyTabResult,
+  bwdTab: bwdTabResult,
+  i18n: {
+    enOk: ac.I18N.en.adviceOk,
+    zhOk: ac.I18N.zh.adviceOk,
+    zhCompact: ac.I18N.zh.adviceCompact,
+    zhHandoff: ac.I18N.zh.adviceHandoff,
+    enTitle: ac.I18N.en.liveSessionsTitle,
+    zhTitle: ac.I18N.zh.liveSessionsTitle
+  }
+}));
+"""
+        harness_path = self.tmp / "settings-ui-live-motion-harness.js"
+        harness_path.write_text(preamble + "\n" + patched + "\n" + epilogue, encoding="utf-8")
+        proc = subprocess.run(
+            [node_bin, str(harness_path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+        for key, value in data["liveChecks"].items():
+            self.assertTrue(value, f"liveChecks.{key}")
+        for key, value in data["diagChecks"].items():
+            self.assertTrue(value, f"diagChecks.{key}")
+        for key, value in data["zhChecks"].items():
+            self.assertTrue(value, f"zhChecks.{key}")
+        self.assertTrue(data["toggle"]["same"])
+        self.assertEqual(data["toggle"]["aria"], "false")
+        self.assertFalse(data["toggle"]["heroActive"])
+        self.assertEqual(data["toggle"]["draftEnabled"], False)
+        self.assertIn("Paused", data["toggle"]["status"])
+        self.assertTrue(data["style"]["same"])
+        self.assertTrue(data["style"]["compactSel"])
+        self.assertFalse(data["style"]["cardSel"])
+        self.assertEqual(data["style"]["compactPressed"], "true")
+        self.assertEqual(data["style"]["cardPressed"], "false")
+        self.assertTrue(data["style"]["previewAnimated"])
+        self.assertTrue(data["tier"]["same"])
+        self.assertTrue(data["tier"]["handoffActive"])
+        self.assertEqual(data["tier"]["handoffPressed"], "true")
+        self.assertFalse(data["tier"]["skipActive"])
+        self.assertTrue(data["tier"]["previewAnimated"])
+        self.assertTrue(data["htmlSetsUnchanged"])
+        self.assertTrue(data["mainSame"])
+        self.assertTrue(data["clickTab"]["fwd"])
+        self.assertFalse(data["clickTab"]["bwd"])
+        self.assertIsNone(data["clickTab"]["panelHidden"])
+        self.assertTrue(data["clickTab"]["overviewHidden"])
+        self.assertTrue(data["clickTab"]["tabSelected"])
+        self.assertFalse(data["keyTab"]["safetyFwd"])
+        self.assertFalse(data["keyTab"]["safetyBwd"])
+        self.assertIsNone(data["keyTab"]["safetyHidden"])
+        self.assertTrue(data["keyTab"]["queueHidden"])
+        self.assertFalse(data["bwdTab"]["overviewFwd"])
+        self.assertTrue(data["bwdTab"]["overviewBwd"])
+        self.assertTrue(data["bwdTab"]["safetyHidden"])
+        self.assertEqual(data["i18n"]["enOk"], "Safe to send")
+        self.assertEqual(data["i18n"]["zhOk"], "可直接发送")
+        self.assertEqual(data["i18n"]["zhCompact"], "建议先 /compact")
+        self.assertEqual(data["i18n"]["zhHandoff"], "建议交接新会话")
+        self.assertEqual(data["i18n"]["enTitle"], "Live session context")
+        self.assertEqual(data["i18n"]["zhTitle"], "实时会话上下文水位")
+
 
 if __name__ == "__main__":
     unittest.main()

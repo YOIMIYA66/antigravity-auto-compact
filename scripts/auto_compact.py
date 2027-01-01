@@ -7182,60 +7182,165 @@ def _collect_recent_conversations(
     app_data_dir: Path,
     limit: int = 8,
     max_auto_compactions: int = 4,
+    cfg: Optional[Dict[str, Any]] = None,
+    now_ts: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
+    now = time.time() if now_ts is None else float(now_ts)
     brain_dir = app_data_dir / "brain"
-    if not brain_dir.is_dir():
-        return []
+    scan_cap = max(int(limit) * 3, 24)
     by_cid: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-    try:
-        state_files: List[Tuple[float, Path]] = []
-        for st_file in brain_dir.glob("*/scratch/.auto_compact_state.json"):
-            try:
-                mtime = st_file.stat().st_mtime
-            except OSError:
-                mtime = 0.0
-            state_files.append((float(mtime), st_file))
-        state_files.sort(key=lambda item: item[0], reverse=True)
-        for mtime, st_file in state_files[: max(int(limit) * 3, 24)]:
-            data = load_state(st_file)
-            for cid, conv in data.items():
-                if not isinstance(cid, str) or not isinstance(conv, dict):
-                    continue
-                sort_ts = max(
-                    mtime,
-                    float(conv.get("lastOutcomeAt") or 0.0),
-                    float(conv.get("lastAttemptAt") or 0.0),
-                )
-                prev = by_cid.get(cid)
-                if prev is None or sort_ts > prev[0]:
-                    by_cid[cid] = (sort_ts, conv)
-    except Exception:
-        return []
 
-    ranked = sorted(by_cid.items(), key=lambda kv: kv[1][0], reverse=True)[:limit]
-    titles = _read_conversation_titles(app_data_dir, [cid for cid, _ in ranked])
-    results: List[Dict[str, Any]] = []
+    if brain_dir.is_dir():
+        try:
+            state_files: List[Tuple[float, Path]] = []
+            for st_file in brain_dir.glob("*/scratch/.auto_compact_state.json"):
+                try:
+                    mtime = st_file.stat().st_mtime
+                except OSError:
+                    mtime = 0.0
+                state_files.append((float(mtime), st_file))
+            state_files.sort(key=lambda item: item[0], reverse=True)
+            for mtime, st_file in state_files[:scan_cap]:
+                data = load_state(st_file)
+                for cid, conv in data.items():
+                    if not isinstance(cid, str) or not isinstance(conv, dict):
+                        continue
+                    sort_ts = max(
+                        mtime,
+                        float(conv.get("lastOutcomeAt") or 0.0),
+                        float(conv.get("lastAttemptAt") or 0.0),
+                    )
+                    prev = by_cid.get(cid)
+                    if prev is None or sort_ts > prev[0]:
+                        by_cid[cid] = (sort_ts, conv)
+        except Exception:
+            pass
+
+    conv_dir = app_data_dir / "conversations"
+    if conv_dir.is_dir():
+        db_files: List[Tuple[float, str]] = []
+        try:
+            with os.scandir(conv_dir) as entries:
+                for entry in entries:
+                    if not entry.name.endswith(".db"):
+                        continue
+                    try:
+                        if not entry.is_file():
+                            continue
+                        db_mtime = float(entry.stat().st_mtime)
+                    except OSError:
+                        continue
+                    cid = Path(entry.path).stem
+                    if cid:
+                        db_files.append((db_mtime, cid))
+        except OSError:
+            db_files = []
+        db_files.sort(key=lambda item: item[0], reverse=True)
+        for db_mtime, cid in db_files[:scan_cap]:
+            prev = by_cid.get(cid)
+            if prev is None:
+                by_cid[cid] = (db_mtime, {})
+            elif db_mtime > prev[0]:
+                by_cid[cid] = (db_mtime, prev[1])
+
+    ranked = sorted(by_cid.items(), key=lambda kv: kv[1][0], reverse=True)
+    max_results = max(0, int(limit))
+    selected: List[Tuple[str, Dict[str, Any], Optional[Dict[str, Any]]]] = []
     for cid, (_sort_ts, conv) in ranked:
+        if len(selected) >= max_results:
+            break
         live = read_conversation_metrics(
             app_data_dir,
             cid,
             include_calls_since_compact=False,
-            include_last_call_ts=False,
+            include_last_call_ts=True,
         )
+        if live is None and not conv:
+            continue
+        selected.append((cid, conv, live))
+
+    titles = _read_conversation_titles(app_data_dir, [cid for cid, _, _ in selected])
+    results: List[Dict[str, Any]] = []
+    for cid, conv, live in selected:
         state_pct = conv.get("lastPct")
         state_comp = int(conv.get("compactionCount", 0))
+        last_llm_call_ts: Any = None
+        cache_hit_pct: Optional[float] = None
         if live is not None:
             cap = max(1, int(live["ctxCap"]))
             tot = int(live["totalInput"])
             live_pct = round((tot / cap) * 100.0, 1)
             live_comp = int(live.get("compactionCount", state_comp))
             model_name = str(live.get("modelName", ""))
+            cache_hit_pct = round(float(live["cacheHitPct"]), 1)
+            last_llm_call_ts = live.get("lastLlmCallTs")
         else:
             cap = None
             tot = None
             live_pct = state_pct
             live_comp = state_comp
             model_name = ""
+
+        idle_minutes: Optional[float] = None
+        if (
+            isinstance(last_llm_call_ts, (int, float))
+            and not isinstance(last_llm_call_ts, bool)
+        ):
+            ts_val = float(last_llm_call_ts)
+            if math.isfinite(ts_val) and ts_val > 0:
+                idle_minutes = round(max(0.0, (now - ts_val) / 60.0), 1)
+
+        if isinstance(cfg, dict):
+            eff_cfg = resolve_effective_config_for_model(cfg, model_name)
+            eff_max_comp = int(eff_cfg.get("maxAutoCompactions", max_auto_compactions))
+        else:
+            eff_cfg = dict(DEFAULT_CONFIG)
+            eff_max_comp = int(max_auto_compactions)
+
+        handoff_limit_reached = bool(conv.get("handoffLimitReached", False)) or (
+            eff_max_comp > 0 and live_comp >= eff_max_comp
+        )
+
+        trigger_tok: Optional[int] = None
+        idle_thr_tok: Optional[int] = None
+        if cap is not None and tot is not None:
+            trigger_tok = parse_threshold(eff_cfg.get("trigger"), cap)
+            idle_thr_tok = parse_threshold(eff_cfg.get("idleColdReadThreshold"), cap)
+        idle_mode = str(eff_cfg.get("idleColdReadMode", "advise")).strip().lower()
+        try:
+            idle_min_cfg = int(eff_cfg.get("idleColdReadMinutes", 0) or 0)
+        except (TypeError, ValueError):
+            idle_min_cfg = 0
+
+        if handoff_limit_reached:
+            advice = "handoff"
+            advice_reason = "handoff_limit"
+        elif tot is not None and trigger_tok is not None and tot >= trigger_tok:
+            advice = "compact"
+            advice_reason = "above_trigger"
+        elif (
+            tot is not None
+            and idle_mode != "off"
+            and idle_min_cfg > 0
+            and idle_minutes is not None
+            and idle_minutes >= idle_min_cfg
+            and idle_thr_tok is not None
+            and tot >= idle_thr_tok
+        ):
+            advice = "compact"
+            advice_reason = "idle_cold_read"
+        elif tot is not None and cache_hit_pct is not None and cache_hit_pct < 20.0:
+            cold_thr = idle_thr_tok if idle_thr_tok is not None else trigger_tok
+            if cold_thr is not None and tot >= cold_thr:
+                advice = "compact"
+                advice_reason = "cold_cache"
+            else:
+                advice = "ok"
+                advice_reason = "ready"
+        else:
+            advice = "ok"
+            advice_reason = "ready"
+
         results.append(
             {
                 "cidPrefix": cid[:12],
@@ -7245,12 +7350,11 @@ def _collect_recent_conversations(
                 "totalInput": tot,
                 "ctxCap": cap,
                 "modelName": model_name,
-                "cacheHitPct": round(float(live["cacheHitPct"]), 1) if live is not None else None,
+                "cacheHitPct": cache_hit_pct,
                 "compactionCount": live_comp,
                 "lastOutcome": str(conv.get("lastOutcome", "")),
                 "triggeredInCycle": bool(conv.get("triggeredInCycle", False)),
-                "handoffLimitReached": bool(conv.get("handoffLimitReached", False))
-                or (max_auto_compactions > 0 and live_comp >= max_auto_compactions),
+                "handoffLimitReached": handoff_limit_reached,
                 "autoHandoffTriggered": bool(conv.get("autoHandoffTriggered", False)),
                 "autoHandoffModeUsed": str(conv.get("autoHandoffModeUsed", "")),
                 "accountSwitchLastAction": str(conv.get("accountSwitchLastAction", "")),
@@ -7262,6 +7366,9 @@ def _collect_recent_conversations(
                 "idleColdReadLastAction": str(conv.get("idleColdReadLastAction", "")),
                 "idleColdReadLastTier": str(conv.get("idleColdReadLastTier", "")),
                 "idleColdReadLastMinutes": conv.get("idleColdReadLastMinutes"),
+                "idleMinutes": idle_minutes,
+                "advice": advice,
+                "adviceReason": advice_reason,
             }
         )
     return results
@@ -7720,6 +7827,7 @@ def run_doctor(
             resolved_app_dir,
             limit=8,
             max_auto_compactions=int(cfg.get("maxAutoCompactions", 4)),
+            cfg=cfg,
         ),
     }
 
