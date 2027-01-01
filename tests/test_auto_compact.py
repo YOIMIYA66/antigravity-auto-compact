@@ -6006,13 +6006,38 @@ class V170AutoHandoffAndAfkTests(unittest.TestCase):
         )
         self.assertEqual(
             ac.resolve_conversation_model_slug("Orchestrator (Neon)", "auto"),
-            "pro",
+            "gemini-4-neon-high",
         )
-        self.assertEqual(ac.resolve_conversation_model_slug("", "auto"), "pro")
+        self.assertEqual(
+            ac.resolve_conversation_model_slug("Orchestrator (Carbon)", "auto"),
+            "gemini-4-carbon-high",
+        )
+        self.assertEqual(
+            ac.resolve_conversation_model_slug("Orchestrator", "auto"),
+            "gemini-4-neon-high",
+        )
+        self.assertEqual(
+            ac.resolve_conversation_model_slug("", "auto"),
+            "gemini-4-neon-high",
+        )
+        self.assertEqual(
+            ac.resolve_conversation_model_slug("Unknown Model", "auto"),
+            "gemini-4-neon-high",
+        )
+        self.assertEqual(
+            ac.resolve_conversation_model_slug("pro", "auto"),
+            "gemini-4-neon-high",
+        )
         self.assertEqual(
             ac.resolve_conversation_model_slug("Gemini Neon (High)", "claude-sonnet-5-5-high"),
             "claude-sonnet-5-5-high",
         )
+        zh_auto = ac._build_auto_handoff_reason("auto", {"pct": 60.0}, "zh")
+        self.assertIn('model: "gemini-4-neon-high"', zh_auto)
+        self.assertIn("gemini-4-hydrogen-high", zh_auto)
+        en_ask = ac._build_auto_handoff_reason("ask", {"pct": 60.0}, "en")
+        self.assertIn('model: "gemini-4-neon-high"', en_ask)
+        self.assertIn("gemini-4-hydrogen-high", en_ask)
 
     def test_auto_handoff_stop_hook_auto_ask_guards_and_fail_open(self) -> None:
         with tempfile.TemporaryDirectory() as td:

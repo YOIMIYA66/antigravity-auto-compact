@@ -545,17 +545,22 @@ def resolve_conversation_model_slug(model_name: Optional[str], override: str = "
 
     raw = str(model_name or "").strip()
     if not raw:
-        return "pro"
+        return "gemini-4-neon-high"
 
     low = raw.lower()
-    if _MODEL_SLUG_RE.match(low) and ("-" in low or low in _KNOWN_TIER_SLUGS):
-        return low
-    if "orchestrator" in low:
-        return "pro"
-
     m_eff = _EFFORT_RE.search(low)
     effort = m_eff.group(1).lower() if m_eff else "high"
     tiered = "tiered" in low
+
+    if "orchestrator" in low:
+        if "carbon" in low:
+            c_eff = "high" if effort == "xhigh" else effort
+            return f"gemini-4-carbon-{c_eff}"
+        return f"gemini-4-neon-{effort}"
+    if low == "pro":
+        return "gemini-4-neon-high"
+    if _MODEL_SLUG_RE.match(low) and ("-" in low or low in _KNOWN_TIER_SLUGS):
+        return low
 
     if "neon" in low:
         return f"gemini-4-neon-{effort}"
@@ -581,7 +586,7 @@ def resolve_conversation_model_slug(model_name: Optional[str], override: str = "
         if "lite" in low:
             return "gemini-3.5-flash-lite"
         return "flash"
-    return "pro"
+    return "gemini-4-neon-high"
 
 
 def canonical_model_key(model_name: Optional[str]) -> str:
@@ -4922,7 +4927,7 @@ def _build_auto_handoff_reason(mode: str, info: Dict[str, Any], lang: str) -> st
     pct_i = int(round(float(info.get("pct", 0.0))))
     compactions = int(info.get("compactionCount", 0))
     threshold = int(info.get("effectiveMinCompactions", compactions))
-    model_slug = str(info.get("modelSlug", "pro") or "pro")
+    model_slug = str(info.get("modelSlug", "gemini-4-neon-high") or "gemini-4-neon-high")
     trigger_kind = str(info.get("triggerKind", "compaction_limit"))
     next_depth = max(1, int(info.get("nextDepth", 1)))
     depth_tag = f"handoff-depth-{next_depth}"
@@ -4959,7 +4964,7 @@ def _build_auto_handoff_reason(mode: str, info: Dict[str, Any], lang: str) -> st
                 f"1. 如已安装 `handoff` 技能，遵循其规范；在 `~/.agents/handoffs/<project-key>/` 下写入一份精炼且脱敏的交接文档（Meta 行显式标明 `resume: continue` 或 `resume: standby`，并包含目标与完成标准、权威来源、已定决策、已排除路径、已验证进度与未验证项、下一步可验证动作及开场提示词；严禁写入密钥或 PII）。开场提示词必须使用客观中性表述，严禁替用户伪造第一人称停机命令（如“汇报后等我指令”）。\n"
                 f"2. **按 `resume` 显式分流：**仅当标记为 `resume: continue`（确实存在用户已获批且未完成的任务需要继续推进）时，才调用 Antigravity 本地接口 `POST http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation`"
                 f"（请求头：`Content-Type: application/json`、`Connect-Protocol-Version: 1`、`x-antigravity-csrf-token: $ANTIGRAVITY_CSRF_TOKEN`），"
-                f"传入 `projectId`（如 `$ANTIGRAVITY_PROJECT_ID` 已设置）、简洁 `title`、`model: \"{model_slug}\"`、`tags: [\"handoff\", \"{depth_tag}\"]` 以及 `prompt: [{{\"text\": \"{depth_marker} <交接开场提示词>\"}}]`"
+                f"传入 `projectId`（如 `$ANTIGRAVITY_PROJECT_ID` 已设置）、简洁 `title`、`model: \"{model_slug}\"`（若当前账号无权调用该模型，则回退使用当前会话所选模型或 `gemini-4-hydrogen-high`）、`tags: [\"handoff\", \"{depth_tag}\"]` 以及 `prompt: [{{\"text\": \"{depth_marker} <交接开场提示词>\"}}]`"
                 f"（提示新对话先核对最新代码与 git 状态，再继续推进未完成任务）；"
                 f"创建成功后顺手调用 `GetConversation` 读取 `$ANTIGRAVITY_CONVERSATION_ID`，若父会话 `annotations.pinned == true` 或存在非空 `annotations.conversationGroupId`，则调用 `UpdateConversation` 复制到新会话（旧会话置顶状态保持不变）。"
                 f"**若标记为 `resume: standby`（当前任务/里程碑已经完成，或正在等待用户审批/决策），请跳过此步，绝对不要调用 `CreateConversation` 空开会话消耗冷启动额度。**"
@@ -4973,7 +4978,7 @@ def _build_auto_handoff_reason(mode: str, info: Dict[str, Any], lang: str) -> st
             f"Use neutral, state-driven wording in the opener — never invent fake first-person user stop-orders.\n"
             f"2. **Branch strictly on `resume`:** ONLY when `resume: continue` (genuinely approved, unfinished work remains to execute), open a fresh conversation via Antigravity's local `POST http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation` "
             f"(headers: `Content-Type: application/json`, `Connect-Protocol-Version: 1`, `x-antigravity-csrf-token: $ANTIGRAVITY_CSRF_TOKEN`) "
-            f"with `projectId` (`$ANTIGRAVITY_PROJECT_ID` when set), concise `title`, `model: \"{model_slug}\"`, `tags: [\"handoff\", \"{depth_tag}\"]`, and `prompt: [{{\"text\": \"{depth_marker} <copyable opener prompt>\"}}]` "
+            f"with `projectId` (`$ANTIGRAVITY_PROJECT_ID` when set), concise `title`, `model: \"{model_slug}\"` (if the current account lacks access to that model, fall back to the active session model or `gemini-4-hydrogen-high`), `tags: [\"handoff\", \"{depth_tag}\"]`, and `prompt: [{{\"text\": \"{depth_marker} <copyable opener prompt>\"}}]` "
             f"(instructing the fresh session to rehydrate, verify live repo/git state, and continue the approved unfinished work). "
             f"Immediately after creation, call `GetConversation` on `$ANTIGRAVITY_CONVERSATION_ID` (best-effort) and if the parent has `annotations.pinned == true` or a non-empty `annotations.conversationGroupId`, call `UpdateConversation` on the new conversation to copy those fields (leaving the old conversation's `pinned` state untouched). "
             f"**When `resume: standby` (current task/milestone is complete or waiting for user approval/decisions), write the handoff file and print the copyable opener ONLY — do NOT call `CreateConversation`.** "
@@ -4985,13 +4990,13 @@ def _build_auto_handoff_reason(mode: str, info: Dict[str, Any], lang: str) -> st
         return (
             f"{header}用户已开启 `autoHandoffMode=ask`，请一次性完成以下 2 步后停止：\n"
             f"1. 遵循 `handoff` 技能规范，在 `~/.agents/handoffs/<project-key>/` 下写入一份精炼且脱敏的交接文档（Meta 行标明 `resume: continue` 或 `resume: standby`，包含目标、已定决策、已排除路径、已验证进度与未验证项、下一步动作及客观中性的开场提示词；严禁包含密钥或 PII，不要替用户伪造第一人称停机指令）。\n"
-            f"2. 在当前会话中回复交接文档路径，并在正文顶层 ```text 代码块中完整打印可直接复制的开场提示词；随后询问用户是否需要通过 `ConversationService/CreateConversation`（推荐模型 `{model_slug}`）自动开启新会话（在用户明确确认前**不要**自动创建新会话）。"
+            f"2. 在当前会话中回复交接文档路径，并在正文顶层 ```text 代码块中完整打印可直接复制的开场提示词；随后询问用户是否需要通过 `ConversationService/CreateConversation`（推荐模型 `{model_slug}`；若无权调用则回退当前会话模型或 `gemini-4-hydrogen-high`）自动开启新会话（在用户明确确认前**不要**自动创建新会话）。"
         )
     return (
         f"{header}The user enabled `autoHandoffMode=ask`. Complete these 2 steps, then stop:\n"
         f"1. Follow the `handoff` skill (if installed) and write a concise, sanitized handoff file under `~/.agents/handoffs/<project-key>/` "
         f"(tag `resume: continue` or `resume: standby` in Meta, with Goal & Done-When, Settled Decisions, Rejected Paths, Verified Progress & Unverified Items, Next Action, and a neutral copyable opener prompt without fake first-person stop-orders; zero secrets or PII).\n"
-        f"2. Reply with the handoff file path, print the full copyable opener prompt inside a top-level ```text fenced code block, and ask the user whether to open a fresh conversation via `ConversationService/CreateConversation` (suggested `model: \"{model_slug}\"`). "
+        f"2. Reply with the handoff file path, print the full copyable opener prompt inside a top-level ```text fenced code block, and ask the user whether to open a fresh conversation via `ConversationService/CreateConversation` (suggested `model: \"{model_slug}\"`; fall back to the active session model or `gemini-4-hydrogen-high` if unavailable). "
         f"Do NOT create the new conversation until the user confirms."
     )
 
