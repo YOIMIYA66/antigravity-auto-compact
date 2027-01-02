@@ -102,6 +102,18 @@ _RESOLVABLE_MODEL_OVERRIDE_KEYS = _MODEL_OVERRIDE_KEYS + (
 )
 
 _VALID_NOTICE_STYLES = ("card", "compact", "detailed", "off")
+_VALID_LANGUAGES = ("auto", "client", "zh", "en")
+_APP_STORAGE_MAX_BYTES = 2 * 1024 * 1024
+_BCP47_TAG_RE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$")
+_LANG_UNSET = object()
+_LATIN_WORD_RE = re.compile(r"[A-Za-z]{2,}")
+_SYSTEM_INPUT_PREFIXES = (
+    "<system_message",
+    "<context_summary",
+    "<subagent",
+    "<background_task",
+    "[system",
+)
 _VALID_ACCOUNT_SWITCH_MODES = ("guard", "advise", "off")
 VALID_MODEL_SWITCH_MODES = ("guard", "advise", "off")
 _VALID_MODEL_SWITCH_MODES = VALID_MODEL_SWITCH_MODES
@@ -1083,7 +1095,12 @@ def _load_config_with_sources(
         max_value=MAX_AFK_IDLE_SECONDS,
     )
     lang_raw = cfg.get("language", "auto")
-    cfg["language"] = (lang_raw.strip().lower() if isinstance(lang_raw, str) else "") or "auto"
+    lang_norm = lang_raw.strip().lower() if isinstance(lang_raw, str) else ""
+    if lang_norm in ("zh-cn", "cn") or lang_norm.startswith("zh-"):
+        lang_norm = "zh"
+    elif lang_norm in ("en-us",) or lang_norm.startswith("en-"):
+        lang_norm = "en"
+    cfg["language"] = lang_norm if lang_norm in _VALID_LANGUAGES else "auto"
     cmd_text = cfg.get("commandText", DEFAULT_CONFIG["commandText"])
     if not _is_valid_command_text(cmd_text):
         cfg["commandText"] = DEFAULT_CONFIG["commandText"]
@@ -3598,13 +3615,273 @@ def compute_token_savings_and_attribution(
 # Language & skip-reason rendering (zero-injection user_markdown)
 # ---------------------------------------------------------------------------
 
-def detect_language(cfg_lang: str, text: str) -> str:
-    if cfg_lang in ("zh", "zh-cn", "cn"):
+def antigravity_app_storage_path(
+    platform_name: Optional[str] = None,
+    env: Optional[Dict[str, str]] = None,
+    home: Optional[Path] = None,
+) -> Path:
+    plat = platform_name if platform_name is not None else sys.platform
+    env_map = env if env is not None else os.environ
+    home_dir = home if home is not None else Path.home()
+    if plat == "win32":
+        appdata = str(env_map.get("APPDATA") or "").strip()
+        base = Path(appdata) if appdata else (home_dir / "AppData" / "Roaming")
+        return base / "Antigravity" / "app_storage.json"
+    if plat == "darwin":
+        return home_dir / "Library" / "Application Support" / "Antigravity" / "app_storage.json"
+    xdg = str(env_map.get("XDG_CONFIG_HOME") or "").strip()
+    base = Path(xdg) if xdg else (home_dir / ".config")
+    return base / "Antigravity" / "app_storage.json"
+
+
+def antigravity_argv_path(home: Optional[Path] = None) -> Path:
+    return (home if home is not None else Path.home()) / ".antigravity" / "argv.json"
+
+
+def _strip_jsonc_comments(raw: str) -> str:
+    """Strip // line comments, /* */ block comments, and trailing commas outside JSON strings."""
+    if not raw:
+        return ""
+    n = len(raw)
+    out: List[str] = []
+    in_str = False
+    escaped = False
+    i = 0
+    while i < n:
+        ch = raw[i]
+        if in_str:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+        elif ch == "/" and i + 1 < n and raw[i + 1] == "/":
+            i += 2
+            while i < n and raw[i] != "\n":
+                i += 1
+        elif ch == "/" and i + 1 < n and raw[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (raw[i] == "*" and raw[i + 1] == "/"):
+                i += 1
+            i = i + 2 if i + 1 < n else n
+        else:
+            out.append(ch)
+            i += 1
+
+    cleaned = "".join(out)
+    m = len(cleaned)
+    res: List[str] = []
+    in_str = False
+    escaped = False
+    i = 0
+    while i < m:
+        ch = cleaned[i]
+        if in_str:
+            res.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            res.append(ch)
+            i += 1
+        elif ch == ",":
+            j = i + 1
+            while j < m and cleaned[j] in " \t\r\n":
+                j += 1
+            if j < m and cleaned[j] in ("}", "]"):
+                i += 1
+                continue
+            res.append(ch)
+            i += 1
+        else:
+            res.append(ch)
+            i += 1
+    return "".join(res)
+
+
+def _normalize_client_locale(value: Any) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    s = value.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+        s = s[1:-1].strip()
+    low = s.lower()
+    if "@" in low:
+        low = low.split("@", 1)[0]
+    if "." in low:
+        low = low.split(".", 1)[0]
+    low = low.strip().replace("_", "-")
+    if not low or low in ("auto", "system", "default", "c", "posix"):
+        return None
+    if low == "zh" or low.startswith("zh-") or low.startswith("chinese"):
         return "zh"
-    if cfg_lang in ("en", "en-us"):
+    if low == "en" or low.startswith("en-") or low.startswith("english"):
+        return "en"
+    if _BCP47_TAG_RE.match(low):
+        return "en"
+    return None
+
+
+def detect_antigravity_locale(
+    storage_path: Optional[Path] = None,
+    argv_path: Optional[Path] = None,
+) -> Optional[str]:
+    s_path = storage_path if storage_path is not None else antigravity_app_storage_path()
+    try:
+        if s_path.is_file() and s_path.stat().st_size <= _APP_STORAGE_MAX_BYTES:
+            raw = s_path.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                loc = _normalize_client_locale(data.get("agy.locale"))
+                if loc in ("zh", "en"):
+                    return loc
+    except Exception:
+        pass
+
+    a_path = argv_path if argv_path is not None else antigravity_argv_path()
+    try:
+        if a_path.is_file() and a_path.stat().st_size <= _APP_STORAGE_MAX_BYTES:
+            raw = a_path.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
+            data = json.loads(_strip_jsonc_comments(raw))
+            if isinstance(data, dict):
+                loc = _normalize_client_locale(data.get("locale"))
+                if loc in ("zh", "en"):
+                    return loc
+    except Exception:
+        pass
+
+    return None
+
+
+def _detect_os_locale() -> Optional[str]:
+    for env_key in ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"):
+        raw = os.environ.get(env_key, "")
+        if not raw or not raw.strip():
+            continue
+        if env_key == "LANGUAGE":
+            for part in raw.split(":"):
+                part = part.strip()
+                if not part:
+                    continue
+                loc = _normalize_client_locale(part)
+                if loc in ("zh", "en"):
+                    return loc
+        else:
+            loc = _normalize_client_locale(raw)
+            if loc in ("zh", "en"):
+                return loc
+
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            lang_id = int(ctypes.windll.kernel32.GetUserDefaultUILanguage())
+            primary = lang_id & 0x3FF
+            if primary == 0x04:
+                return "zh"
+            if primary == 0x09:
+                return "en"
+        except Exception:
+            pass
+
+    try:
+        import locale as _locale
+
+        sys_loc = _locale.getlocale()[0]
+        loc = _normalize_client_locale(sys_loc)
+        if loc in ("zh", "en"):
+            return loc
+    except Exception:
+        pass
+
+    return None
+
+
+def _is_neutral_language_input(text: str) -> bool:
+    stripped = (text or "").strip()
+    if not stripped:
+        return True
+    if stripped.startswith("/"):
+        return True
+    low = stripped.lower()
+    if (
+        low.startswith(_SYSTEM_INPUT_PREFIXES)
+        or "<system_message>" in low
+        or "<context_summary>" in low
+    ):
+        return True
+    if len(_LATIN_WORD_RE.findall(stripped)) < 2:
+        return True
+    return False
+
+
+def infer_input_language(text: str) -> Optional[str]:
+    if text and _CJK_RE.search(text):
+        return "zh"
+    if _is_neutral_language_input(text):
+        return None
+    return "en"
+
+
+def detect_language(
+    cfg_lang: str,
+    text: str,
+    *,
+    session_lang: Optional[str] = None,
+    title: str = "",
+    client_locale: Any = _LANG_UNSET,
+    os_locale: Any = _LANG_UNSET,
+) -> str:
+    raw = str(cfg_lang or "").strip().lower()
+    if raw in ("zh", "zh-cn", "cn") or raw.startswith("zh-"):
+        return "zh"
+    if raw in ("en", "en-us") or raw.startswith("en-"):
+        return "en"
+    if raw == "client":
+        c = (
+            detect_antigravity_locale()
+            if client_locale is _LANG_UNSET
+            else _normalize_client_locale(client_locale)
+        )
+        if c in ("zh", "en"):
+            return c
+        o = (
+            _detect_os_locale()
+            if os_locale is _LANG_UNSET
+            else _normalize_client_locale(os_locale)
+        )
+        if o in ("zh", "en"):
+            return o
         return "en"
     if text and _CJK_RE.search(text):
         return "zh"
+    if _is_neutral_language_input(text):
+        if session_lang in ("zh", "en"):
+            return session_lang
+        if title and _CJK_RE.search(title):
+            return "zh"
+        c = (
+            detect_antigravity_locale()
+            if client_locale is _LANG_UNSET
+            else _normalize_client_locale(client_locale)
+        )
+        if c in ("zh", "en"):
+            return c
+        return "en"
     return "en"
 
 
@@ -5211,6 +5488,25 @@ def evaluate_stop_hook(
                 _set("compactionCount", compactions)
             remove_from_queue(queue_file_path(app_dir), conversation_id)
 
+        summary_cache_stop: Optional[Dict[str, Any]] = None
+
+        def _stop_summary_info() -> Dict[str, Any]:
+            nonlocal summary_cache_stop
+            if summary_cache_stop is None:
+                summary_cache_stop = read_summary_info(app_dir, conversation_id)
+            return summary_cache_stop
+
+        prev_lang_raw = conv_state.get("detectedLang")
+        prev_lang: Optional[str] = prev_lang_raw if prev_lang_raw in ("zh", "en") else None
+        inferred_lang = infer_input_language(last_input)
+        if inferred_lang in ("zh", "en") and inferred_lang != prev_lang:
+            is_sub_lang = False
+            if base_cfg.get("skipSubagents", True):
+                is_sub_lang = _stop_summary_info().get("nestingDepth", 0) > 0
+            if not is_sub_lang:
+                _set("detectedLang", inferred_lang)
+                prev_lang = inferred_lang
+
         max_auto = int(eff_cfg.get("maxAutoCompactions", 4))
         auto_ho_mode = str(eff_cfg.get("autoHandoffMode", "off")).strip().lower()
         if auto_ho_mode not in _VALID_AUTO_HANDOFF_MODES:
@@ -5280,7 +5576,7 @@ def evaluate_stop_hook(
         trigger_kind = ""
         stall_elapsed = 0.0
         if compaction_ho_eligible or headless_base_eligible:
-            summary_ho = read_summary_info(app_dir, conversation_id)
+            summary_ho = _stop_summary_info()
             if base_cfg.get("skipSubagents", True) and summary_ho.get("nestingDepth", 0) > 0:
                 _flush()
                 return allow
@@ -5361,7 +5657,12 @@ def evaluate_stop_hook(
             )
             parsed_depth = max(parsed_depth, state_depth)
             budget_path = handoff_budget_file_path(app_dir)
-            lang_hint = detect_language(str(eff_cfg.get("language", "auto")), last_input)
+            lang_hint = detect_language(
+                str(eff_cfg.get("language", "auto")),
+                last_input,
+                session_lang=prev_lang,
+                title=str(_stop_summary_info().get("title") or ""),
+            )
             budget_allowed = False
             ho_info: Dict[str, Any] = {}
 
@@ -5639,12 +5940,17 @@ def evaluate_stop_hook(
             _flush()
             return allow
 
-        summary = read_summary_info(app_dir, conversation_id)
+        summary = _stop_summary_info()
         if base_cfg.get("skipSubagents", True) and summary.get("nestingDepth", 0) > 0:
             _flush()
             return allow
 
-        lang_hint = detect_language(str(eff_cfg.get("language", "auto")), last_input)
+        lang_hint = detect_language(
+            str(eff_cfg.get("language", "auto")),
+            last_input,
+            session_lang=prev_lang,
+            title=str(summary.get("title") or ""),
+        )
         job = _build_desktop_compact_job(
             conversation_id,
             app_dir,
@@ -5817,8 +6123,10 @@ def evaluate_pre_hook(
 
     all_state, conv_state, has_existing_state = _load_state_snapshot()
     initial_conv_state = dict(conv_state)
+    lang_dirty = False
 
     def _commit_state(conv_snapshot: Dict[str, Any], *, raise_on_error: bool = False) -> None:
+        nonlocal lang_dirty
         changed = {
             key: value
             for key, value in conv_snapshot.items()
@@ -5834,6 +6142,8 @@ def evaluate_pre_hook(
             disk[conversation_id] = merged
             save_state(st_path, disk, raise_on_error=raise_on_error)
         initial_conv_state.update(changed)
+        if "detectedLang" in changed:
+            lang_dirty = False
 
     if dequeued:
         conv_state["queuedAt"] = 0
@@ -5997,7 +6307,47 @@ def evaluate_pre_hook(
             all_state[conversation_id] = conv_state
         return {}
 
-    lang = detect_language(str(cfg.get("language", "auto")), last_input)
+    summary_cache: Optional[Dict[str, Any]] = None
+
+    def _summary_info() -> Dict[str, Any]:
+        nonlocal summary_cache
+        if summary_cache is None:
+            summary_cache = read_summary_info(app_dir, conversation_id)
+        return summary_cache
+
+    def _flush_detected_lang() -> None:
+        nonlocal lang_dirty
+        if not lang_dirty or not cfg.get("enabled", True):
+            return
+        if cfg.get("skipSubagents", True) and _summary_info().get("nestingDepth", 0) > 0:
+            return
+        all_state[conversation_id] = conv_state
+        try:
+            _commit_state(conv_state)
+        except Exception:
+            pass
+
+    prev_lang_raw = conv_state.get("detectedLang")
+    prev_lang: Optional[str] = prev_lang_raw if prev_lang_raw in ("zh", "en") else None
+    inferred_lang = infer_input_language(last_input)
+    if inferred_lang in ("zh", "en") and inferred_lang != prev_lang:
+        conv_state["detectedLang"] = inferred_lang
+        lang_dirty = True
+    cfg_lang_norm = str(cfg.get("language", "auto")).strip().lower()
+    lang_title = ""
+    if (
+        cfg_lang_norm == "auto"
+        and _is_neutral_language_input(last_input)
+        and not (last_input and _CJK_RE.search(last_input))
+        and prev_lang is None
+    ):
+        lang_title = str(_summary_info().get("title") or "")
+    lang = detect_language(
+        cfg_lang_norm,
+        last_input,
+        session_lang=prev_lang,
+        title=lang_title,
+    )
     notice_style = str(cfg.get("noticeStyle", "card")).strip().lower()
     if notice_style not in _VALID_NOTICE_STYLES:
         notice_style = "card"
@@ -6011,13 +6361,6 @@ def evaluate_pre_hook(
         else {}
     )
     claim_dir = _shared_claim_dir(st_path, app_dir, conversation_id)
-    summary_cache: Optional[Dict[str, Any]] = None
-
-    def _summary_info() -> Dict[str, Any]:
-        nonlocal summary_cache
-        if summary_cache is None:
-            summary_cache = read_summary_info(app_dir, conversation_id)
-        return summary_cache
 
     sw_mode = str(cfg.get("accountSwitchGuard", "guard")).strip().lower()
     if sw_mode not in _VALID_ACCOUNT_SWITCH_MODES:
@@ -6762,6 +7105,7 @@ def evaluate_pre_hook(
                     }
 
     if not has_existing_state:
+        _flush_detected_lang()
         return {}
 
     if conv_state.get("handoffLimitReached") and not conv_state.get("handoffNotified"):
@@ -6980,6 +7324,7 @@ def evaluate_pre_hook(
             ]
         }
 
+    _flush_detected_lang()
     return {}
 
 
@@ -8109,8 +8454,8 @@ def _coerce_cli_value(key: str, raw: str) -> Any:
             raise ValueError(f"thresholdsByModel must be valid JSON ({exc})")
         return _coerce_cli_model_overrides(parsed)
     if key == "language":
-        if low not in ("auto", "zh", "en"):
-            raise ValueError("language must be one of: auto, zh, en")
+        if low not in _VALID_LANGUAGES:
+            raise ValueError(f"language must be one of: {', '.join(_VALID_LANGUAGES)}")
         return low
     if key == "commandText":
         if not raw.strip():

@@ -1251,8 +1251,9 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       notifySkip: "Notify when safety gate holds",
       notifySkipHint: "Display an inline reminder card if auto-compact defers safely.",
       language: "Notice language",
-      languageHint: "Auto follows your conversation language.",
+      languageHint: "Auto remembers your conversation language across system/command turns; Follow Antigravity syncs with the app UI language.",
       langAuto: "Auto (match conversation)",
+      langClient: "Follow Antigravity client",
       langZh: "中文",
       langEn: "English",
       thresholdsTitle: "Context thresholds",
@@ -1669,8 +1670,9 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
       notifySkip: "闸门拦截时显示提醒",
       notifySkipHint: "安全闸门延迟自动压缩时展示提示卡片。",
       language: "提醒语言",
-      languageHint: "自动模式会跟随对话语言。",
-      langAuto: "自动（跟随对话语言）",
+      languageHint: "自动模式会记住会话语言（后台任务/短指令不失忆）；跟随客户端模式与 Antigravity 界面语言严格同步。",
+      langAuto: "自动（智能跟随对话）",
+      langClient: "跟随 Antigravity 客户端",
       langZh: "中文",
       langEn: "English",
       thresholdsTitle: "上下文触发阈值",
@@ -3147,12 +3149,21 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     };
   }
 
+  function _resolveClientLang() {
+    var detected = state && state.detectedClientLanguage;
+    if (detected === "zh" || detected === "en") return detected;
+    var loc = String(hostLocale || (typeof navigator !== "undefined" ? navigator.language : "en")).toLowerCase();
+    return loc.indexOf("zh") === 0 ? "zh" : "en";
+  }
+
   function resolveLang() {
     var cfgLang = state && state.effectiveConfig ? state.effectiveConfig.language : null;
     if (userLangChosen) {
       // keep explicit toggle
     } else if (cfgLang === "zh" || cfgLang === "en") {
       uiLang = cfgLang;
+    } else if (cfgLang === "client") {
+      uiLang = _resolveClientLang();
     } else {
       var loc = String(hostLocale || (typeof navigator !== "undefined" ? navigator.language : "en")).toLowerCase();
       uiLang = loc.indexOf("zh") === 0 ? "zh" : "en";
@@ -3163,6 +3174,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
   function previewLang() {
     var lang = draft ? draft.language : "auto";
     if (lang === "zh" || lang === "en") return lang;
+    if (lang === "client") return _resolveClientLang();
     return uiLang === "zh" ? "zh" : "en";
   }
 
@@ -4182,7 +4194,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
         '<span class="style-desc">' + esc(hints[st] || "") + '</span></button>';
     }).join("");
 
-    var langOpts = [["auto", t("langAuto")], ["zh", t("langZh")], ["en", t("langEn")]].map(function (o) {
+    var langOpts = [["auto", t("langAuto")], ["client", t("langClient")], ["zh", t("langZh")], ["en", t("langEn")]].map(function (o) {
       return '<option value="' + o[0] + '"' + (draft.language === o[0] ? " selected" : "") + '>' + esc(o[1]) + '</option>';
     }).join("");
 
@@ -5484,7 +5496,7 @@ code, .mono { font-family: var(--mono); font-size: 0.9em; }
     busy = "toast";
     var seq = ++reqSeq;
     renderAll();
-    var args = { language: previewLang() };
+    var args = { language: (draft && draft.language === "client") ? "client" : previewLang() };
     var localeHint = hostLocale || (typeof navigator !== "undefined" ? navigator.language : "");
     if (localeHint) args.locale = String(localeHint);
     if (state.cwd) args.cwd = state.cwd;

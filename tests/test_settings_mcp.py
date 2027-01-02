@@ -53,6 +53,12 @@ class SettingsMcpTests(unittest.TestCase):
         )
         probe.start()
         self.addCleanup(probe.stop)
+        client_loc = mock.patch.object(ac, "detect_antigravity_locale", return_value=None)
+        client_loc.start()
+        self.addCleanup(client_loc.stop)
+        os_loc = mock.patch.object(ac, "_detect_os_locale", return_value=None)
+        os_loc.start()
+        self.addCleanup(os_loc.stop)
 
     def tearDown(self) -> None:
         os.environ.clear()
@@ -205,6 +211,8 @@ class SettingsMcpTests(unittest.TestCase):
             self.assertIn("accountSwitchStatus", snap["doctor"])
             self.assertIn("55%", snap["resolvedAt512k"]["trigger"]["label"])
             self.assertEqual(snap["validNoticeStyles"], ["card", "compact", "detailed", "off"])
+            self.assertEqual(snap["validLanguages"], ["auto", "client", "zh", "en"])
+            self.assertIsNone(snap["detectedClientLanguage"])
             self.assertEqual(
                 snap["modelOverrideKeys"],
                 [
@@ -2927,6 +2935,198 @@ console.log(JSON.stringify({
         self.assertEqual(data["i18n"]["zhHandoff"], "建议交接新会话")
         self.assertEqual(data["i18n"]["enTitle"], "Live session context")
         self.assertEqual(data["i18n"]["zhTitle"], "实时会话上下文水位")
+
+    def test_language_client_sync_snapshot_save_toast_and_ui_smoke(self) -> None:
+        # 1) Tool schema enum + save_settings validation
+        tools = {t["name"]: t for t in _call("tools/list")["result"]["tools"]}
+        self.assertEqual(
+            tools["test_toast"]["inputSchema"]["properties"]["language"]["enum"],
+            ["auto", "client", "zh", "en"],
+        )
+
+        saved = _tool("save_settings", {"updates": {"language": "client"}, "includeDoctor": False})
+        self.assertFalse(saved.get("isError", False))
+        self.assertEqual(saved["structuredContent"]["state"]["effectiveConfig"]["language"], "client")
+        self.assertEqual(saved["structuredContent"]["state"]["validLanguages"], ["auto", "client", "zh", "en"])
+
+        bad = _tool("save_settings", {"updates": {"language": "fr"}, "includeDoctor": False})
+        self.assertTrue(bad.get("isError", False))
+        self.assertIn("auto, client, zh, en", bad["structuredContent"]["error"])
+
+        # 2) build_state_snapshot surfaces detectedClientLanguage
+        with mock.patch.object(ac, "detect_antigravity_locale", return_value="zh"):
+            snap_zh = sm.build_state_snapshot(include_doctor=False)
+            self.assertEqual(snap_zh["validLanguages"], ["auto", "client", "zh", "en"])
+            self.assertEqual(snap_zh["detectedClientLanguage"], "zh")
+        with mock.patch.object(ac, "detect_antigravity_locale", return_value="en"):
+            snap_en = sm.build_state_snapshot(include_doctor=False)
+            self.assertEqual(snap_en["detectedClientLanguage"], "en")
+
+        # 3) test_toast resolves "client" via detect_antigravity_locale() -> locale -> _detect_os_locale()
+        with mock.patch.object(ac, "send_desktop_toast", return_value=True):
+            with mock.patch.object(ac, "detect_antigravity_locale", return_value="zh"):
+                res_client_zh = _tool("test_toast", {"language": "client", "locale": "en-US"})
+                self.assertEqual(res_client_zh["structuredContent"]["language"], "zh")
+                self.assertIn("测试通知", res_client_zh["structuredContent"]["title"])
+            with mock.patch.object(ac, "detect_antigravity_locale", return_value="en"):
+                res_client_en = _tool("test_toast", {"language": "client", "locale": "zh-CN"})
+                self.assertEqual(res_client_en["structuredContent"]["language"], "en")
+                self.assertIn("Test Toast", res_client_en["structuredContent"]["title"])
+            with mock.patch.object(ac, "detect_antigravity_locale", return_value=None):
+                res_fallback_loc = _tool("test_toast", {"language": "client", "locale": "zh-CN"})
+                self.assertEqual(res_fallback_loc["structuredContent"]["language"], "zh")
+            with mock.patch.object(ac, "detect_antigravity_locale", return_value=None), mock.patch.object(
+                ac, "_detect_os_locale", return_value="zh"
+            ):
+                res_fallback_os = _tool("test_toast", {"language": "client"})
+                self.assertEqual(res_fallback_os["structuredContent"]["language"], "zh")
+
+        # 4) UI JS smoke test: 4 language options, EN/ZH parity, previewLang & resolveLang for "client"
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node is not installed")
+        html = (ROOT / "assets" / "settings-ui.html").read_text(encoding="utf-8")
+        scripts = re.findall(r"<script(?![^>]*\bsrc\s*=)[^>]*>(.*?)</script>", html, re.S | re.I)
+        self.assertTrue(scripts)
+        script = scripts[0]
+        boot_marker = (
+            'if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);\n'
+            "  else boot();"
+        )
+        self.assertIn(boot_marker, script)
+        inject = (
+            "  globalThis.__ac = {\n"
+            "    I18N: I18N,\n"
+            "    previewLang: previewLang,\n"
+            "    resolveLang: resolveLang,\n"
+            "    renderOverviewPanel: renderOverviewPanel,\n"
+            "    getUiLang: function () { return uiLang; },\n"
+            "    setUiLang: function (l) { uiLang = l; },\n"
+            "    setUserLangChosen: function (v) { userLangChosen = !!v; },\n"
+            "    setState: function (s) { state = s; },\n"
+            "    setDraft: function (d) { draft = d; }\n"
+            "  };"
+        )
+        patched = script.replace(boot_marker, inject)
+        preamble = """
+const noop = () => {};
+function makeEl() {
+  return {
+    addEventListener: noop, removeEventListener: noop,
+    setAttribute: noop, removeAttribute: noop,
+    getAttribute: () => null, hasAttribute: () => false,
+    classList: { add: noop, remove: noop, toggle: noop, contains: () => false },
+    style: {}, focus: noop, select: noop, appendChild: noop, insertBefore: noop,
+    querySelector: () => null, querySelectorAll: () => [], closest: () => null,
+    innerHTML: "", textContent: ""
+  };
+}
+const winStub = { addEventListener: noop, parent: null, scrollY: 0, scrollTo: noop, innerWidth: 420, innerHeight: 800 };
+winStub.parent = winStub;
+const docStub = {
+  readyState: "complete",
+  documentElement: makeEl(),
+  body: makeEl(),
+  title: "",
+  getElementById: () => makeEl(),
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  createElement: () => makeEl(),
+  createTextNode: () => makeEl(),
+  addEventListener: noop,
+  execCommand: () => false
+};
+Object.defineProperty(globalThis, "window", { value: winStub, configurable: true, writable: true });
+Object.defineProperty(globalThis, "document", { value: docStub, configurable: true, writable: true });
+Object.defineProperty(globalThis, "navigator", {
+  value: { platform: "Win32", userAgent: "node-test", language: "en-US", clipboard: null },
+  configurable: true,
+  writable: true
+});
+"""
+        epilogue = """
+const ac = globalThis.__ac;
+const baseDraft = {
+  enabled: true, dryRun: false, noticeStyle: "card", desktopToast: false,
+  notifyOnSkip: true, backgroundQueue: true, backgroundWaitSeconds: 1800,
+  language: "client", trigger: "55%", resetBelow: "25%",
+  accountSwitchThreshold: "40%", modelSwitchThreshold: "35%",
+  idleColdReadThreshold: "35%", idleColdReadMinutes: 0, idleColdReadMode: "advise",
+  accountSwitchGuard: "guard", modelSwitchGuard: "guard",
+  autoHandoffMode: "off", headlessHandoffThreshold: "70%",
+  headlessHandoffFallback: false, maxAutoCompactions: 4, afkAutoFocus: false,
+  thresholdsByModel: {}
+};
+ac.setUserLangChosen(false);
+ac.setDraft(Object.assign({}, baseDraft, { language: "client" }));
+ac.setState({
+  version: "1.10.0",
+  detectedClientLanguage: "zh",
+  effectiveConfig: Object.assign({}, baseDraft, { language: "client" }),
+  doctor: { recentConversations: [] }
+});
+ac.resolveLang();
+const resolvedZh = ac.getUiLang();
+const previewClientZh = ac.previewLang();
+const overviewZhHtml = ac.renderOverviewPanel();
+
+ac.setState({
+  version: "1.10.0",
+  detectedClientLanguage: "en",
+  effectiveConfig: Object.assign({}, baseDraft, { language: "client" }),
+  doctor: { recentConversations: [] }
+});
+ac.resolveLang();
+const resolvedEn = ac.getUiLang();
+const previewClientEn = ac.previewLang();
+const overviewEnHtml = ac.renderOverviewPanel();
+
+ac.setState({
+  version: "1.10.0",
+  detectedClientLanguage: null,
+  effectiveConfig: Object.assign({}, baseDraft, { language: "client" }),
+  doctor: { recentConversations: [] }
+});
+const previewClientNull = ac.previewLang();
+
+console.log(JSON.stringify({
+  enKeys: Object.keys(ac.I18N.en).sort(),
+  zhKeys: Object.keys(ac.I18N.zh).sort(),
+  langClientEn: ac.I18N.en.langClient,
+  langClientZh: ac.I18N.zh.langClient,
+  resolvedZh: resolvedZh,
+  previewClientZh: previewClientZh,
+  resolvedEn: resolvedEn,
+  previewClientEn: previewClientEn,
+  previewClientNull: previewClientNull,
+  hasAllOptsEn: ['value="auto"', 'value="client"', 'value="zh"', 'value="en"'].every(v => overviewEnHtml.includes(v)),
+  hasClientLabelEn: overviewEnHtml.includes("Follow Antigravity client"),
+  hasClientLabelZh: overviewZhHtml.includes("跟随 Antigravity 客户端")
+}));
+"""
+        harness = self.tmp / "settings-ui-lang-sync.js"
+        harness.write_text(preamble + "\n" + patched + "\n" + epilogue, encoding="utf-8")
+        proc = subprocess.run(
+            [node_bin, str(harness)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        ui = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(ui["enKeys"], ui["zhKeys"])
+        self.assertEqual(ui["langClientEn"], "Follow Antigravity client")
+        self.assertEqual(ui["langClientZh"], "跟随 Antigravity 客户端")
+        self.assertEqual(ui["resolvedZh"], "zh")
+        self.assertEqual(ui["previewClientZh"], "zh")
+        self.assertEqual(ui["resolvedEn"], "en")
+        self.assertEqual(ui["previewClientEn"], "en")
+        self.assertEqual(ui["previewClientNull"], "en")
+        self.assertTrue(ui["hasAllOptsEn"])
+        self.assertTrue(ui["hasClientLabelEn"])
+        self.assertTrue(ui["hasClientLabelZh"])
 
 
 if __name__ == "__main__":
