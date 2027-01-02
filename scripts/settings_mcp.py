@@ -34,7 +34,9 @@ UI_PROTOCOL_VERSION = "2026-01-26"
 APP_URI = "ui://auto-compact/settings.html"
 APP_MIME = "text/html;profile=mcp-app"
 
-_VALID_LANGUAGES = ("auto", "zh", "en")
+_VALID_LANGUAGES = tuple(
+    getattr(ac, "_VALID_LANGUAGES", ("auto", "client", "zh", "en"))
+)
 _MAX_BG_WAIT = 86400
 
 _BOOL_KEYS = frozenset({
@@ -298,7 +300,7 @@ def _validate_config_value(key: str, value: Any) -> Any:
         return value.strip().lower()
     if key == "language":
         if not isinstance(value, str) or value.strip().lower() not in _VALID_LANGUAGES:
-            raise ValueError("language must be one of: auto, zh, en")
+            raise ValueError(f"language must be one of: {', '.join(_VALID_LANGUAGES)}")
         return value.strip().lower()
     if key == "commandText":
         if not isinstance(value, str) or not value.strip():
@@ -695,6 +697,8 @@ def build_state_snapshot(
         "resolvedAt200k": resolved_200k,
         "resolvedAt1M": resolved_1m,
         "validNoticeStyles": list(ac._VALID_NOTICE_STYLES),
+        "validLanguages": list(_VALID_LANGUAGES),
+        "detectedClientLanguage": ac.detect_antigravity_locale(),
         "validAccountSwitchModes": list(ac._VALID_ACCOUNT_SWITCH_MODES),
         "validModelSwitchModes": list(_VALID_MODEL_SWITCH_MODES),
         "validIdleColdReadModes": list(_VALID_IDLE_COLD_READ_MODES),
@@ -894,7 +898,7 @@ TEST_TOAST_TOOL = _tool_def(
             },
             "locale": {
                 "type": "string",
-                "description": "Optional UI locale hint (e.g. zh-CN) used when language resolves to auto.",
+                "description": "Optional UI locale hint (e.g. zh-CN) used when language resolves to auto or client.",
             },
             "cwd": _CWD_PROP,
         },
@@ -1052,7 +1056,7 @@ def _resolve_toast_language(cfg: Dict[str, Any], args: Dict[str, Any]) -> str:
     if explicit is not None:
         lang_cfg = str(explicit).strip().lower()
         if lang_cfg not in _VALID_LANGUAGES:
-            raise ValueError("language must be one of: auto, zh, en")
+            raise ValueError(f"language must be one of: {', '.join(_VALID_LANGUAGES)}")
     else:
         raw_cfg = str(cfg.get("language", "auto")).strip().lower()
         lang_cfg = raw_cfg if raw_cfg in _VALID_LANGUAGES else "auto"
@@ -1060,25 +1064,28 @@ def _resolve_toast_language(cfg: Dict[str, Any], args: Dict[str, Any]) -> str:
         return "zh"
     if lang_cfg == "en":
         return "en"
+
     explicit_locale = args.get("locale")
+    explicit_norm: Optional[str] = None
     if isinstance(explicit_locale, str) and explicit_locale.strip():
-        locale_low = explicit_locale.strip().lower()
-        if "zh" in locale_low:
-            return "zh"
-        if "en" in locale_low:
-            return "en"
-    locale_hint = " ".join(
-        filter(
-            None,
-            [
-                os.environ.get("LC_ALL", ""),
-                os.environ.get("LC_MESSAGES", ""),
-                os.environ.get("LANG", ""),
-                os.environ.get("LANGUAGE", ""),
-            ],
-        )
-    ).lower()
-    return "zh" if "zh" in locale_hint else "en"
+        explicit_norm = ac._normalize_client_locale(explicit_locale)
+
+    if lang_cfg == "client":
+        client_loc = ac.detect_antigravity_locale()
+        if client_loc in ("zh", "en"):
+            return client_loc
+        if explicit_norm in ("zh", "en"):
+            return explicit_norm
+        os_loc = ac._detect_os_locale()
+        return os_loc if os_loc in ("zh", "en") else "en"
+
+    if explicit_norm in ("zh", "en"):
+        return explicit_norm
+    client_loc = ac.detect_antigravity_locale()
+    if client_loc in ("zh", "en"):
+        return client_loc
+    os_loc = ac._detect_os_locale()
+    return os_loc if os_loc in ("zh", "en") else "en"
 
 
 def _handle_test_toast(args: Dict[str, Any]) -> Dict[str, Any]:

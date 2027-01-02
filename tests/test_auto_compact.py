@@ -170,7 +170,18 @@ def write_switch_log(tmpdir: Path, sw_dt) -> Path:
     return log_path
 
 
-class AutoCompactTests(unittest.TestCase):
+class _LocaleIsolatedTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        p_client = mock.patch.object(ac, "detect_antigravity_locale", return_value=None)
+        p_os = mock.patch.object(ac, "_detect_os_locale", return_value=None)
+        p_client.start()
+        p_os.start()
+        self.addCleanup(p_client.stop)
+        self.addCleanup(p_os.stop)
+
+
+class AutoCompactTests(_LocaleIsolatedTestCase):
     def test_flexible_threshold_parser(self) -> None:
         self.assertEqual(ac.parse_threshold("55%", 512_000), 281_600)
         self.assertEqual(ac.parse_threshold(55, 512_000), 281_600)
@@ -464,6 +475,8 @@ class AutoCompactTests(unittest.TestCase):
             env = dict(os.environ)
             env["PYTHONIOENCODING"] = "cp936"
             env["AUTO_COMPACT_CONFIG"] = str(tmp / "missing-user-config.json")
+            env["APPDATA"] = str(tmp / "isolated-appdata")
+            env["XDG_CONFIG_HOME"] = str(tmp / "isolated-xdg")
 
             # 1) Default "card" style (native GFM [!NOTE] + Unicode progress bar + CJK)
             proc = subprocess.run(
@@ -1026,6 +1039,8 @@ class AutoCompactTests(unittest.TestCase):
             # Subprocess smoke test with --doctor --cwd under cp936
             env = dict(os.environ)
             env["PYTHONIOENCODING"] = "cp936"
+            env["APPDATA"] = str(tmp / "isolated-appdata")
+            env["XDG_CONFIG_HOME"] = str(tmp / "isolated-xdg")
             proc = subprocess.run(
                 [sys.executable, str(ROOT / "scripts" / "auto_compact.py"), "--doctor", "--cwd", str(ws_dir)],
                 capture_output=True,
@@ -1976,7 +1991,7 @@ class AutoCompactTests(unittest.TestCase):
         self.assertEqual(ac._coerce_cli_value("resetBelow", "280k"), "280k")
         self.assertEqual(ac._coerce_cli_value("accountSwitchThreshold", "512000"), "512000")
 
-        for lang in ("auto", "zh", "en"):
+        for lang in ("auto", "client", "zh", "en"):
             self.assertEqual(ac._coerce_cli_value("language", lang.upper()), lang)
         with self.assertRaises(ValueError):
             ac._coerce_cli_value("language", "fr")
@@ -4098,7 +4113,7 @@ def _pre_payload(cid: str, art_dir: Path, text: str = "continue please") -> dict
     }
 
 
-class Wave1CoreHardeningTests(unittest.TestCase):
+class Wave1CoreHardeningTests(_LocaleIsolatedTestCase):
     """Regressions for Wave 1 P0/P1/P2 fixes (steps.idx vs gen_metadata.idx, soft retries, latch)."""
 
     def test_calls_since_compact_uses_steps_idx_not_gen_metadata_idx(self) -> None:
@@ -4315,7 +4330,7 @@ class Wave1CoreHardeningTests(unittest.TestCase):
             self.assertTrue(ac.load_state(st_path_s)[cid_same]["triggeredInCycle"])
 
 
-class Wave1WorkerAndGuardTests(unittest.TestCase):
+class Wave1WorkerAndGuardTests(_LocaleIsolatedTestCase):
     """Regressions for trigger_worker gates and account-switch / idle cold-read coordination."""
 
     def test_titles_match_untruncated_prefix_never_matches_but_cjk_truncation_does(self) -> None:
@@ -4534,7 +4549,7 @@ class Wave1WorkerAndGuardTests(unittest.TestCase):
             self.assertNotEqual(st_x["idleColdReadLastAction"], "manual_compact")
 
 
-class Wave1ClaimAndDetectionTests(unittest.TestCase):
+class Wave1ClaimAndDetectionTests(_LocaleIsolatedTestCase):
     """Regressions for the compact-guard claim contract and account-switch log scanning."""
 
     def _switch_env(self, tmp: Path, cid: str, last_call_offset: int, total: int = 220_000):
@@ -4801,7 +4816,7 @@ class Wave1ClaimAndDetectionTests(unittest.TestCase):
             self.assertLessEqual(sw_dst["timestamp"], dst_now + 300.0)
 
 
-class Wave1WorkerReliabilityTests(unittest.TestCase):
+class Wave1WorkerReliabilityTests(_LocaleIsolatedTestCase):
     """Regressions for worker backoff, watcher resilience and lockfile staleness rules."""
 
     def _job(self, app_dir: Path, st_path: Path, cid: str, **cfg) -> dict:
@@ -4951,7 +4966,7 @@ class Wave1WorkerReliabilityTests(unittest.TestCase):
             self.assertTrue(tw.acquire_worker_lock(lock, 7200.0, now_wall=lambda: now, pid_checker=lambda pid: False))
 
 
-class Wave1ConfigAndIOTests(unittest.TestCase):
+class Wave1ConfigAndIOTests(_LocaleIsolatedTestCase):
     """Regressions for strict CLI/config coercion, SQLite URI handling and tier floor fixes."""
 
     def test_cli_thresholds_by_model_inner_validation_and_tombstones(self) -> None:
@@ -5204,7 +5219,7 @@ class Wave1ConfigAndIOTests(unittest.TestCase):
             self.assertEqual(st_ho["accountSwitchLastAction"], "advised")
 
 
-class V161HardeningTests(unittest.TestCase):
+class V161HardeningTests(_LocaleIsolatedTestCase):
     """Regressions for v1.6.1 log rotation/TTL, Windows gates, watcher reliability and parity."""
 
     def test_rotated_log_growing_past_cache_detects_new_switch(self) -> None:
@@ -5964,7 +5979,7 @@ class V161HardeningTests(unittest.TestCase):
             self.assertEqual(st["triggeredGenIdx"], 7)
 
 
-class V170AutoHandoffAndAfkTests(unittest.TestCase):
+class V170AutoHandoffAndAfkTests(_LocaleIsolatedTestCase):
     """v1.7.0 auto-handoff, budget circuit-breakers, critical toasts, and opt-in AFK."""
 
     def test_resolve_conversation_model_slug_mappings(self) -> None:
@@ -7554,7 +7569,7 @@ class V170AutoHandoffAndAfkTests(unittest.TestCase):
             self.assertEqual((ok, reason), (False, "unsupported_os"))
             direct_fn.assert_not_called()
 
-class Wave1BackendReliabilityTests(unittest.TestCase):
+class Wave1BackendReliabilityTests(_LocaleIsolatedTestCase):
     """Regressions for Wave 1 AFK minimized restore, stall gating, latch reset, and telemetry."""
 
     @unittest.skipUnless(sys.platform == "win32", "Windows-only AFK auto-focus")
@@ -8287,7 +8302,7 @@ class Wave1BackendReliabilityTests(unittest.TestCase):
         self.assertIn("toast_sender", inspect.signature(tw.run_queue_watcher).parameters)
 
 
-class HandoffLimitArmedNoticeTests(unittest.TestCase):
+class HandoffLimitArmedNoticeTests(_LocaleIsolatedTestCase):
     """Handoff-limit notice/toast must reflect armed auto-handoff instead of 'paused'."""
 
     def _armed_info(self, mode: str) -> dict:
@@ -8591,7 +8606,7 @@ class HandoffLimitArmedNoticeTests(unittest.TestCase):
             )
 
 
-class ModelSwitchGuardTests(unittest.TestCase):
+class ModelSwitchGuardTests(_LocaleIsolatedTestCase):
     """Pre-call 0-token model-switch cold-read guard (e.g. Gemini -> Claude)."""
 
     def test_canonical_model_key_matches_display_names_and_slugs(self) -> None:
@@ -8879,7 +8894,7 @@ class ModelSwitchGuardTests(unittest.TestCase):
             self.assertIn("annotations.conversationGroupId", reason)
 
 
-class StandbyLatchRearmTests(unittest.TestCase):
+class StandbyLatchRearmTests(_LocaleIsolatedTestCase):
     """v1.9.0: auto-handoff latch re-arms after standby without breaking same-turn anti-loop."""
 
     _CFG = dict(
@@ -9289,7 +9304,7 @@ def _build_savings_db(
     return cdb
 
 
-class TokenSavingsAttributionTests(unittest.TestCase):
+class TokenSavingsAttributionTests(_LocaleIsolatedTestCase):
     """v1.9.0: incremental token-savings ROI + 5-category cache-miss attribution."""
 
     # (uncached, cached, model) -> see assertions for the expected bucket of each row.
@@ -9523,7 +9538,7 @@ class TokenSavingsAttributionTests(unittest.TestCase):
             self.assertIn("buckets", degraded["cacheMissAttribution"])
 
 
-class PreHookAutoScheduleCompactTests(unittest.TestCase):
+class PreHookAutoScheduleCompactTests(_LocaleIsolatedTestCase):
     """PreInvocation cold-read blocks auto-schedule desktop /compact at high tier."""
 
     def _idle_cfg(self, **overrides) -> dict:
@@ -10636,7 +10651,7 @@ class PreHookAutoScheduleCompactTests(unittest.TestCase):
             self.assertIn("handoff", handoff_idle_plain_manual)
 
 
-class LiveRecentConversationsWaterlineTests(unittest.TestCase):
+class LiveRecentConversationsWaterlineTests(_LocaleIsolatedTestCase):
     def test_db_only_discovery_merges_state_and_skips_empty_dbs(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
@@ -10880,6 +10895,396 @@ class LiveRecentConversationsWaterlineTests(unittest.TestCase):
             self.assertEqual(row["modelName"], "claude-sonnet-4")
             self.assertEqual(row["advice"], "compact")
             self.assertEqual(row["adviceReason"], "idle_cold_read")
+
+
+class ClientLocaleAndLanguageSyncTests(unittest.TestCase):
+    def test_antigravity_app_storage_and_argv_paths_cross_platform(self) -> None:
+        home = Path("/fake/home")
+        self.assertEqual(
+            ac.antigravity_app_storage_path(
+                platform_name="win32",
+                env={"APPDATA": "/win/roaming"},
+                home=home,
+            ),
+            Path("/win/roaming") / "Antigravity" / "app_storage.json",
+        )
+        self.assertEqual(
+            ac.antigravity_app_storage_path(
+                platform_name="win32",
+                env={},
+                home=home,
+            ),
+            home / "AppData" / "Roaming" / "Antigravity" / "app_storage.json",
+        )
+        self.assertEqual(
+            ac.antigravity_app_storage_path(
+                platform_name="darwin",
+                env={"XDG_CONFIG_HOME": "/ignored"},
+                home=home,
+            ),
+            home / "Library" / "Application Support" / "Antigravity" / "app_storage.json",
+        )
+        self.assertEqual(
+            ac.antigravity_app_storage_path(
+                platform_name="linux",
+                env={"XDG_CONFIG_HOME": "/xdg/cfg"},
+                home=home,
+            ),
+            Path("/xdg/cfg") / "Antigravity" / "app_storage.json",
+        )
+        self.assertEqual(
+            ac.antigravity_app_storage_path(
+                platform_name="linux",
+                env={},
+                home=home,
+            ),
+            home / ".config" / "Antigravity" / "app_storage.json",
+        )
+        self.assertEqual(
+            ac.antigravity_argv_path(home=home),
+            home / ".antigravity" / "argv.json",
+        )
+
+    def test_strip_jsonc_comments_preserves_strings_and_removes_trailing_commas(self) -> None:
+        raw = (
+            "// leading comment\n"
+            "{\n"
+            '  "url": "https://example.com/a//b/*not-comment*/,}", // inline comment\n'
+            '  "escaped": "quote \\"//still-inside\\" and slash \\\\", /* trailing block */\n'
+            "  /* multi-line\n"
+            "     block comment */\n"
+            '  "items": [1, 2, /* c */ ],\n'
+            '  "locale": "zh-cn", // trailing comma with comment\n'
+            "}\n"
+        )
+        parsed = json.loads(ac._strip_jsonc_comments(raw))
+        self.assertEqual(parsed["url"], "https://example.com/a//b/*not-comment*/,}")
+        self.assertEqual(parsed["escaped"], 'quote "//still-inside" and slash \\')
+        self.assertEqual(parsed["items"], [1, 2])
+        self.assertEqual(parsed["locale"], "zh-cn")
+
+    def test_normalize_client_locale_variants(self) -> None:
+        for raw, expected in (
+            ("zh", "zh"),
+            ("zh-cn", "zh"),
+            ("zh_TW.UTF-8", "zh"),
+            ("'zh-Hans'", "zh"),
+            ('"zh-CN"', "zh"),
+            ("Chinese (Simplified)_China.936", "zh"),
+            ("en", "en"),
+            ("en_US.UTF-8@euro", "en"),
+            ('"en-GB"', "en"),
+            ("English_United States.1252", "en"),
+            ("ja", "en"),
+            ("ja-JP", "en"),
+            ("ko-KR", "en"),
+            ("fr", "en"),
+            ("de-DE", "en"),
+            ("pt-BR", "en"),
+            ("", None),
+            ("   ", None),
+            ("auto", None),
+            ("system", None),
+            ("default", None),
+            ("C", None),
+            ("C.UTF-8", None),
+            ("POSIX", None),
+            ("not a valid locale!!!", None),
+            (None, None),
+            (123, None),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(ac._normalize_client_locale(raw), expected)
+
+    def test_detect_antigravity_locale_precedence_guards_and_fail_open(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            storage = tmp / "app_storage.json"
+            argv = tmp / "argv.json"
+
+            # Missing both files -> None
+            self.assertIsNone(ac.detect_antigravity_locale(storage_path=storage, argv_path=argv))
+
+            # app_storage.json agy.locale wins over argv.json locale
+            storage.write_text(json.dumps({"agy.locale": "zh-cn"}), encoding="utf-8")
+            argv.write_text('// argv\n{"locale": "en",}\n', encoding="utf-8")
+            self.assertEqual(ac.detect_antigravity_locale(storage_path=storage, argv_path=argv), "zh")
+
+            # Quoted values work
+            storage.write_text(json.dumps({"agy.locale": '"zh-CN"'}), encoding="utf-8")
+            self.assertEqual(ac.detect_antigravity_locale(storage_path=storage, argv_path=argv), "zh")
+
+            # Non-zh/en valid BCP-47 (ja/fr) returns "en" WITHOUT falling through to stale argv.json ("zh-cn")
+            argv.write_text('{"locale": "zh-cn",}\n', encoding="utf-8")
+            for non_zh in ("ja", "ja-JP", "fr", "de-DE"):
+                storage.write_text(json.dumps({"agy.locale": non_zh}), encoding="utf-8")
+                self.assertEqual(
+                    ac.detect_antigravity_locale(storage_path=storage, argv_path=argv),
+                    "en",
+                    non_zh,
+                )
+
+            # Empty / "auto" in app_storage.json falls through to JSONC argv.json
+            argv.write_text(
+                '// VS Code / Antigravity argv\n'
+                '{\n'
+                '  "crash-reporter-id": "http://example.com/a",\n'
+                '  "locale": "zh-cn", /* comment */\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            for sentinel in ("", "auto", "system"):
+                storage.write_text(json.dumps({"agy.locale": sentinel}), encoding="utf-8")
+                self.assertEqual(
+                    ac.detect_antigravity_locale(storage_path=storage, argv_path=argv),
+                    "zh",
+                    sentinel,
+                )
+
+            # > 2 MB size guard skips oversized app_storage.json and falls through to argv.json
+            storage.write_bytes(b" " * (ac._APP_STORAGE_MAX_BYTES + 16))
+            self.assertEqual(ac.detect_antigravity_locale(storage_path=storage, argv_path=argv), "zh")
+            argv.write_bytes(b" " * (ac._APP_STORAGE_MAX_BYTES + 16))
+            self.assertIsNone(ac.detect_antigravity_locale(storage_path=storage, argv_path=argv))
+
+            # Corrupt JSON fails open cleanly
+            storage.write_text("{corrupt json", encoding="utf-8")
+            argv.write_text("[1, 2, 3]", encoding="utf-8")
+            self.assertIsNone(ac.detect_antigravity_locale(storage_path=storage, argv_path=argv))
+
+    def test_detect_os_locale_env_and_fallback(self) -> None:
+        base_env = {"LC_ALL": "", "LC_MESSAGES": "", "LANG": "", "LANGUAGE": ""}
+        with mock.patch.dict(os.environ, dict(base_env, LC_ALL="zh_CN.UTF-8", LANG="en_US.UTF-8")):
+            self.assertEqual(ac._detect_os_locale(), "zh")
+        with mock.patch.dict(os.environ, dict(base_env, LANGUAGE=":zh_CN:en_US")):
+            self.assertEqual(ac._detect_os_locale(), "zh")
+        with mock.patch.dict(os.environ, dict(base_env, LANG="ja_JP.UTF-8")):
+            self.assertEqual(ac._detect_os_locale(), "en")
+        with mock.patch.dict(os.environ, base_env), mock.patch.object(sys, "platform", "linux"):
+            import locale as _locale
+
+            with mock.patch.object(_locale, "getlocale", return_value=("zh_CN", "UTF-8")):
+                self.assertEqual(ac._detect_os_locale(), "zh")
+            with mock.patch.object(_locale, "getlocale", return_value=(None, None)):
+                self.assertIsNone(ac._detect_os_locale())
+
+    def test_detect_language_all_four_modes_and_neutral_inputs(self) -> None:
+        # Forced zh / en
+        self.assertEqual(ac.detect_language("zh", "Please refactor auth", client_locale="en"), "zh")
+        self.assertEqual(ac.detect_language("zh-CN", "Please refactor auth", client_locale="en"), "zh")
+        self.assertEqual(ac.detect_language("en", "帮我重构鉴权模块", client_locale="zh"), "en")
+        self.assertEqual(ac.detect_language("en-US", "帮我重构鉴权模块", client_locale="zh"), "en")
+
+        # Client mode: strictly follows client_locale -> os_locale -> "en", ignoring user text
+        self.assertEqual(
+            ac.detect_language("client", "Please refactor auth middleware", client_locale="zh-cn", os_locale="en"),
+            "zh",
+        )
+        self.assertEqual(
+            ac.detect_language("client", "帮我重构鉴权中间件", client_locale="en", os_locale="zh"),
+            "en",
+        )
+        self.assertEqual(
+            ac.detect_language("client", "帮我重构鉴权中间件", client_locale="ja-JP", os_locale="zh"),
+            "en",
+        )
+        self.assertEqual(
+            ac.detect_language("client", "Please refactor auth middleware", client_locale=None, os_locale="zh_CN"),
+            "zh",
+        )
+        self.assertEqual(
+            ac.detect_language("client", "帮我重构鉴权中间件", client_locale=None, os_locale=None),
+            "en",
+        )
+
+        # Auto mode: explicit CJK / multi-word English prose
+        self.assertEqual(
+            ac.detect_language("auto", "请修复这个接口", session_lang="en", client_locale="en"),
+            "zh",
+        )
+        self.assertEqual(
+            ac.detect_language("auto", "Please refactor auth middleware", session_lang="zh", client_locale="zh"),
+            "en",
+        )
+
+        # Auto mode: neutral inputs preserve session_lang -> CJK title -> client_locale -> "en"
+        neutral_samples = (
+            "",
+            "   ",
+            "<SYSTEM_MESSAGE>Background task finished cleanly</SYSTEM_MESSAGE>",
+            "<context_summary>Compacted context summary</context_summary>",
+            "<subagent_result>done</subagent_result>",
+            "<background_task>complete</background_task>",
+            "[system] notification payload",
+            "/compact",
+            "/handoff",
+            "/plan",
+            "1",
+            "ok",
+            "go",
+            "yes",
+            "continue",
+        )
+        for sample in neutral_samples:
+            with self.subTest(sample=sample):
+                self.assertTrue(ac._is_neutral_language_input(sample))
+                self.assertIsNone(ac.infer_input_language(sample))
+                self.assertEqual(
+                    ac.detect_language("auto", sample, session_lang="zh", title="English Title", client_locale="en"),
+                    "zh",
+                )
+                self.assertEqual(
+                    ac.detect_language("auto", sample, session_lang="en", title="中文标题", client_locale="zh"),
+                    "en",
+                )
+                self.assertEqual(
+                    ac.detect_language("auto", sample, session_lang=None, title="排查登录超时", client_locale="en"),
+                    "zh",
+                )
+                self.assertEqual(
+                    ac.detect_language("auto", sample, session_lang=None, title="Auth Debug", client_locale="zh-cn"),
+                    "zh",
+                )
+                self.assertEqual(
+                    ac.detect_language("auto", sample, session_lang=None, title="Auth Debug", client_locale=None),
+                    "en",
+                )
+
+        # Backward-compatible 2-arg call
+        self.assertEqual(ac.detect_language("auto", "你好世界"), "zh")
+        self.assertEqual(ac.detect_language("auto", "Refactor auth middleware"), "en")
+
+    def test_e2e_session_sticky_pre_and_stop_hooks_client_mode_and_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            now_dt = datetime.datetime.now()
+            last_call = int(now_dt.timestamp()) - 120
+            sw_dt = datetime.datetime.fromtimestamp(last_call + 60)
+            log_path = write_switch_log(tmp, sw_dt)
+
+            # 1) Pre-hook: Turn 1 Chinese (no guard fires) -> Turn 2 English <SYSTEM_MESSAGE> stays Chinese
+            cid_pre = "cid-lang-sticky-pre"
+            app_pre, art_pre = create_switch_env(tmp / "pre", cid_pre, 220_000, last_call)
+            st_pre = art_pre / "scratch" / ".auto_compact_state.json"
+            with mock.patch.object(ac, "detect_antigravity_locale", return_value=None), mock.patch.object(
+                ac, "_detect_os_locale", return_value=None
+            ):
+                res_t1 = ac.evaluate_pre_hook(
+                    _pre_payload(cid_pre, art_pre, text="帮我排查一下这个登录超时问题"),
+                    cfg=dict(ac.DEFAULT_CONFIG, language="auto", accountSwitchGuard="off"),
+                    app_data_dir=app_pre,
+                    now=float(last_call + 70),
+                    ls_log_path=tmp / "missing.log",
+                )
+                self.assertEqual(res_t1, {})
+                self.assertEqual(ac.load_state(st_pre)[cid_pre]["detectedLang"], "zh")
+
+                res_t2 = ac.evaluate_pre_hook(
+                    _pre_payload(
+                        cid_pre,
+                        art_pre,
+                        text="<SYSTEM_MESSAGE>Background task finished with status OK</SYSTEM_MESSAGE>",
+                    ),
+                    cfg=dict(ac.DEFAULT_CONFIG, language="auto", accountSwitchGuard="guard"),
+                    app_data_dir=app_pre,
+                    now=float(last_call + 80),
+                    ls_log_path=log_path,
+                    launcher=lambda _job: True,
+                )
+                self.assertEqual(res_t2.get("terminationBehavior"), "terminate")
+                md_t2 = res_t2["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+                self.assertIn("切号", md_t2)
+
+                # Subagent Turn 1 must NOT write detectedLang state
+                cid_sub = "cid-lang-subagent"
+                app_sub, art_sub = create_switch_env(
+                    tmp / "sub", cid_sub, 100_000, last_call, nesting_depth=1
+                )
+                st_sub = art_sub / "scratch" / ".auto_compact_state.json"
+                ac.evaluate_pre_hook(
+                    _pre_payload(cid_sub, art_sub, text="子代理中文输入"),
+                    cfg=dict(ac.DEFAULT_CONFIG, language="auto", accountSwitchGuard="off"),
+                    app_data_dir=app_sub,
+                    now=float(last_call + 70),
+                    ls_log_path=tmp / "missing.log",
+                )
+                self.assertFalse(st_sub.exists())
+
+            # 2) Stop-hook: Turn 1 Chinese below trigger -> Turn 2 <SYSTEM_MESSAGE> above trigger keeps "zh"
+            cid_stop = "cid-lang-sticky-stop"
+            app_stop, art_stop = create_mock_env(tmp / "stop", cid_stop, 10_000, 100_000, title="Refactor Task")
+            launched_stop: list[dict] = []
+            with mock.patch.object(ac, "detect_antigravity_locale", return_value=None), mock.patch.object(
+                ac, "_detect_os_locale", return_value=None
+            ):
+                ac.evaluate_stop_hook(
+                    _stop_payload(cid_stop, art_stop, text="继续帮我优化这部分代码"),
+                    cfg=dict(ac.DEFAULT_CONFIG, language="auto", minCallsSinceCompact=0),
+                    app_data_dir=app_stop,
+                    now=1000.0,
+                    launcher=launched_stop.append,
+                )
+                self.assertEqual(launched_stop, [])
+                st_stop = art_stop / "scratch" / ".auto_compact_state.json"
+                self.assertEqual(ac.load_state(st_stop)[cid_stop]["detectedLang"], "zh")
+
+                create_mock_env(tmp / "stop", cid_stop, 10_000, 290_000, title="Refactor Task", gen_idx=5)
+                ac.evaluate_stop_hook(
+                    _stop_payload(
+                        cid_stop,
+                        art_stop,
+                        text="<SYSTEM_MESSAGE>Subagent completed build</SYSTEM_MESSAGE>",
+                    ),
+                    cfg=dict(ac.DEFAULT_CONFIG, language="auto", minCallsSinceCompact=0),
+                    app_data_dir=app_stop,
+                    now=1100.0,
+                    launcher=launched_stop.append,
+                )
+                self.assertEqual(len(launched_stop), 1)
+                self.assertEqual(launched_stop[0]["cfg"]["language"], "zh")
+
+            # 3) "client" mode strictly follows app_storage.json agy.locale even with opposite-language user input
+            storage_file = tmp / "app_storage.json"
+            missing_argv = tmp / "missing_argv.json"
+            storage_file.write_text(json.dumps({"agy.locale": "zh-cn"}), encoding="utf-8")
+            with mock.patch.object(ac, "antigravity_app_storage_path", return_value=storage_file), mock.patch.object(
+                ac, "antigravity_argv_path", return_value=missing_argv
+            ):
+                cid_cz = "cid-client-zh"
+                app_cz, art_cz = create_switch_env(tmp / "cz", cid_cz, 220_000, last_call)
+                res_cz = ac.evaluate_pre_hook(
+                    _pre_payload(cid_cz, art_cz, text="Please refactor the authentication middleware now"),
+                    cfg=dict(ac.DEFAULT_CONFIG, language="client", accountSwitchGuard="guard"),
+                    app_data_dir=app_cz,
+                    now=float(last_call + 80),
+                    ls_log_path=log_path,
+                    launcher=lambda _job: True,
+                )
+                md_cz = res_cz["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+                self.assertIn("切号", md_cz)
+
+                storage_file.write_text(json.dumps({"agy.locale": "en"}), encoding="utf-8")
+                cid_ce = "cid-client-en"
+                app_ce, art_ce = create_switch_env(tmp / "ce", cid_ce, 220_000, last_call)
+                res_ce = ac.evaluate_pre_hook(
+                    _pre_payload(cid_ce, art_ce, text="帮我重构一下身份认证中间件代码"),
+                    cfg=dict(ac.DEFAULT_CONFIG, language="client", accountSwitchGuard="guard"),
+                    app_data_dir=app_ce,
+                    now=float(last_call + 80),
+                    ls_log_path=log_path,
+                    launcher=lambda _job: True,
+                )
+                md_ce = res_ce["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"]
+                self.assertIn("Account-Switch", md_ce)
+
+            # 4) CLI --set language=client accepted, language=fr rejected with exact error
+            ufile = tmp / "cli-user-cfg.json"
+            self.assertEqual(ac.run_cli_config(["--set", "language=client"], user_cfg_file=ufile), 0)
+            self.assertEqual(json.loads(ufile.read_text(encoding="utf-8"))["language"], "client")
+            self.assertEqual(ac.run_cli_config(["--set", "language=fr"], user_cfg_file=ufile), 2)
+            with self.assertRaises(ValueError) as ctx_err:
+                ac._coerce_cli_value("language", "fr")
+            self.assertEqual(str(ctx_err.exception), "language must be one of: auto, client, zh, en")
 
 
 if __name__ == "__main__":
