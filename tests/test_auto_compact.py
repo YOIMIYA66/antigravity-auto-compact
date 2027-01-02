@@ -946,7 +946,9 @@ class AutoCompactTests(unittest.TestCase):
             tw,
             "_mac_run_osascript",
             side_effect=[(0, "Antigravity"), (0, "Refactor auth middleware - Antigravity")],
-        ), mock.patch.object(tw, "_mac_idle_seconds", return_value=0.5):
+        ), mock.patch.object(tw, "_mac_idle_seconds", return_value=0.5), mock.patch.object(
+            tw, "detect_antigravity_send_shortcut", return_value="enter"
+        ):
             self.assertEqual(tw.execute_macos_gates(job), (False, "user_active"))
 
         with mock.patch.object(
@@ -955,6 +957,8 @@ class AutoCompactTests(unittest.TestCase):
             side_effect=[(0, "Antigravity"), (0, "Refactor auth middleware - Antigravity")],
         ), mock.patch.object(tw, "_mac_idle_seconds", return_value=5.0), mock.patch.object(
             tw, "_mac_check_composer_empty", return_value=(False, "clipboard_non_text")
+        ), mock.patch.object(
+            tw, "detect_antigravity_send_shortcut", return_value="enter"
         ):
             self.assertEqual(tw.execute_macos_gates(job), (False, "clipboard_non_text"))
 
@@ -3097,6 +3101,8 @@ class AutoCompactTests(unittest.TestCase):
             tw,
             "_mac_pbcopy",
             side_effect=lambda text: copied.append(text) or True,
+        ), mock.patch.object(
+            tw, "detect_antigravity_send_shortcut", return_value="enter"
         ):
             ok, reason = tw._mac_inject_command_text("/compact ", focus_composer=False)
         self.assertTrue(ok)
@@ -3127,6 +3133,8 @@ class AutoCompactTests(unittest.TestCase):
             tw,
             "_mac_pbcopy",
             side_effect=lambda text: copied.append(text) or True,
+        ), mock.patch.object(
+            tw, "detect_antigravity_send_shortcut", return_value="enter"
         ):
             ok, reason = tw._mac_inject_command_text("/compact next", focus_composer=False)
         self.assertEqual((ok, reason), (True, "triggered"))
@@ -3140,6 +3148,164 @@ class AutoCompactTests(unittest.TestCase):
         self.assertIn("delay 0.16", paste_scripts[1])
         self.assertNotIn("key code 36", paste_scripts[1])
         self.assertTrue(key36_scripts[-1].strip().endswith("key code 36"))
+
+    def test_antigravity_app_storage_path_all_platforms(self) -> None:
+        home = Path("/fake/home")
+        tail = Path("Antigravity") / "app_storage.json"
+        self.assertEqual(
+            tw.antigravity_app_storage_path("win32", {"APPDATA": "/fake/roaming"}, home),
+            Path("/fake/roaming") / tail,
+        )
+        self.assertEqual(
+            tw.antigravity_app_storage_path("win32", {}, home),
+            home / "AppData" / "Roaming" / tail,
+        )
+        self.assertEqual(
+            tw.antigravity_app_storage_path("win32", {"APPDATA": ""}, home),
+            home / "AppData" / "Roaming" / tail,
+        )
+        self.assertEqual(
+            tw.antigravity_app_storage_path("darwin", {}, home),
+            home / "Library" / "Application Support" / tail,
+        )
+        self.assertEqual(
+            tw.antigravity_app_storage_path("linux", {"XDG_CONFIG_HOME": "/fake/xdg"}, home),
+            Path("/fake/xdg") / tail,
+        )
+        self.assertEqual(
+            tw.antigravity_app_storage_path("linux", {}, home),
+            home / ".config" / tail,
+        )
+        self.assertEqual(
+            tw.antigravity_app_storage_path("linux", {"XDG_CONFIG_HOME": ""}, home),
+            home / ".config" / tail,
+        )
+
+    def test_normalize_send_shortcut_aliases_and_fallbacks(self) -> None:
+        self.assertEqual(tw.normalize_send_shortcut("modEnter"), "modEnter")
+        self.assertEqual(tw.normalize_send_shortcut("enter"), "enter")
+        self.assertEqual(tw.normalize_send_shortcut('"modEnter"'), "modEnter")
+        self.assertEqual(tw.normalize_send_shortcut("'modEnter'"), "modEnter")
+        self.assertEqual(tw.normalize_send_shortcut(" Ctrl+Enter "), "modEnter")
+        self.assertEqual(tw.normalize_send_shortcut("cmdEnter"), "modEnter")
+        self.assertEqual(tw.normalize_send_shortcut("Mod+Enter"), "modEnter")
+        self.assertEqual(tw.normalize_send_shortcut("Cmd+Enter"), "modEnter")
+        self.assertEqual(tw.normalize_send_shortcut("METAENTER"), "modEnter")
+        self.assertEqual(tw.normalize_send_shortcut(None), "enter")
+        self.assertEqual(tw.normalize_send_shortcut(123), "enter")
+        self.assertEqual(tw.normalize_send_shortcut(["modEnter"]), "enter")
+        self.assertEqual(tw.normalize_send_shortcut({"mode": "modEnter"}), "enter")
+        self.assertEqual(tw.normalize_send_shortcut("unknown"), "enter")
+        self.assertEqual(tw.normalize_send_shortcut(""), "enter")
+        self.assertEqual(tw.normalize_send_shortcut("   "), "enter")
+        self.assertEqual(tw.normalize_send_shortcut('"enter"'), "enter")
+
+    def test_detect_antigravity_send_shortcut_fail_safe(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            self.assertEqual(
+                tw.detect_antigravity_send_shortcut(tmp / "missing.json"), "enter"
+            )
+            mod = tmp / "mod.json"
+            mod.write_text(json.dumps({"sendMessageShortcut": "modEnter"}), encoding="utf-8")
+            self.assertEqual(tw.detect_antigravity_send_shortcut(mod), "modEnter")
+            ent = tmp / "enter.json"
+            ent.write_text(json.dumps({"sendMessageShortcut": "enter"}), encoding="utf-8")
+            self.assertEqual(tw.detect_antigravity_send_shortcut(ent), "enter")
+            nonstr = tmp / "nonstr.json"
+            nonstr.write_text(json.dumps({"sendMessageShortcut": 123}), encoding="utf-8")
+            self.assertEqual(tw.detect_antigravity_send_shortcut(nonstr), "enter")
+            malformed = tmp / "bad.json"
+            malformed.write_text("{not valid json", encoding="utf-8")
+            self.assertEqual(tw.detect_antigravity_send_shortcut(malformed), "enter")
+            nondict = tmp / "list.json"
+            nondict.write_text(json.dumps(["modEnter"]), encoding="utf-8")
+            self.assertEqual(tw.detect_antigravity_send_shortcut(nondict), "enter")
+            big = tmp / "big.json"
+            with big.open("wb") as fh:
+                fh.truncate(2 * 1024 * 1024 + 1)
+            self.assertEqual(tw.detect_antigravity_send_shortcut(big), "enter")
+
+    def test_mac_submit_key_expr_helper(self) -> None:
+        self.assertEqual(tw._mac_submit_key_expr("modEnter"), "key code 36 using command down")
+        self.assertEqual(tw._mac_submit_key_expr("Mod+Enter"), "key code 36 using command down")
+        self.assertEqual(tw._mac_submit_key_expr("enter"), "key code 36")
+        self.assertEqual(tw._mac_submit_key_expr("weird"), "key code 36")
+
+    def test_macos_inject_command_text_modenter_chip_and_submit(self) -> None:
+        def _run(cmd_text: str, *, explicit=None, detected: str = "modEnter"):
+            scripts: list[str] = []
+            copied: list[str] = []
+
+            def fake_osa(script: str):
+                scripts.append(script)
+                if script == "clipboard info":
+                    return 0, "«class utf8», 12, Unicode text, 24"
+                return 0, ""
+
+            patchers = [
+                mock.patch.object(tw, "_mac_run_osascript", side_effect=fake_osa),
+                mock.patch.object(tw, "_mac_pbpaste", return_value=(0, "old clipboard")),
+                mock.patch.object(
+                    tw, "_mac_pbcopy", side_effect=lambda text: copied.append(text) or True
+                ),
+                mock.patch.object(
+                    tw, "detect_antigravity_send_shortcut", return_value=detected
+                ),
+            ]
+            for patcher in patchers:
+                patcher.start()
+                self.addCleanup(patcher.stop)
+            if explicit is None:
+                ok, reason = tw._mac_inject_command_text(cmd_text, focus_composer=False)
+            else:
+                ok, reason = tw._mac_inject_command_text(
+                    cmd_text, focus_composer=False, send_shortcut=explicit
+                )
+            return ok, reason, scripts, copied
+
+        ok, reason, scripts, copied = _run("/compact ")
+        self.assertEqual((ok, reason), (True, "triggered"))
+        self.assertEqual(copied, ["/compact", "old clipboard"])
+        chip_scripts = [s for s in scripts if 'keystroke "v" using command down' in s]
+        self.assertEqual(len(chip_scripts), 1)
+        self.assertIn("  key code 36\n", chip_scripts[0])
+        self.assertNotIn("key code 36 using command down", chip_scripts[0])
+        self.assertEqual(
+            scripts[-1],
+            'tell application "System Events" to key code 36 using command down',
+        )
+
+        ok, reason, scripts, copied = _run("/compact next")
+        self.assertEqual((ok, reason), (True, "triggered"))
+        self.assertEqual(copied, ["/compact", "next", "old clipboard"])
+        paste_scripts = [s for s in scripts if 'keystroke "v" using command down' in s]
+        self.assertEqual(len(paste_scripts), 2)
+        self.assertIn("  key code 36\n", paste_scripts[0])
+        self.assertNotIn("key code 36 using command down", paste_scripts[0])
+        self.assertEqual(
+            scripts[-1],
+            'tell application "System Events" to key code 36 using command down',
+        )
+
+        ok, reason, scripts, copied = _run("hello world")
+        self.assertEqual((ok, reason), (True, "triggered"))
+        self.assertEqual(copied, ["hello world", "old clipboard"])
+        paste_scripts = [s for s in scripts if 'keystroke "v" using command down' in s]
+        self.assertEqual(len(paste_scripts), 1)
+        self.assertIn("  key code 36 using command down\n", paste_scripts[0])
+
+        # Explicit send_shortcut overrides hardware detection
+        ok, reason, scripts, _ = _run("/compact ", explicit="modEnter", detected="enter")
+        self.assertEqual((ok, reason), (True, "triggered"))
+        self.assertEqual(
+            scripts[-1],
+            'tell application "System Events" to key code 36 using command down',
+        )
+        ok, reason, scripts, _ = _run("hello world", explicit="enter", detected="modEnter")
+        self.assertEqual((ok, reason), (True, "triggered"))
+        self.assertIn("  key code 36\nend tell", scripts[-1])
+        self.assertNotIn("using command down\nend tell", scripts[-1])
 
     def test_split_slash_command_helper(self) -> None:
         self.assertEqual(tw.split_slash_command("/compact"), ("/compact", ""))
@@ -5393,7 +5559,9 @@ class V161HardeningTests(unittest.TestCase):
                     tw, "_win_any_modifier_held", return_value=False
                 ), mock.patch.object(tw, "_win_idle_seconds", return_value=10.0), mock.patch.object(
                     tw, "_win_check_composer_empty", return_value=(True, "ok")
-                ), mock.patch.object(tw.time, "sleep"):
+                ), mock.patch.object(tw.time, "sleep"), mock.patch.object(
+                    tw, "detect_antigravity_send_shortcut", return_value="enter"
+                ):
                     ok, reason = tw.execute_windows_gates(job)
                 return ok, reason, send_text, send_vk
 
@@ -5462,7 +5630,9 @@ class V161HardeningTests(unittest.TestCase):
                 tw, "_win_idle_seconds", return_value=10.0
             ), mock.patch.object(
                 tw, "_win_check_composer_empty", return_value=(True, "ok")
-            ), mock.patch.object(tw.time, "sleep", side_effect=record_sleep):
+            ), mock.patch.object(tw.time, "sleep", side_effect=record_sleep), mock.patch.object(
+                tw, "detect_antigravity_send_shortcut", return_value="enter"
+            ):
                 ok, reason = tw.execute_windows_gates(job)
             return ok, reason, events
 
@@ -5556,7 +5726,9 @@ class V161HardeningTests(unittest.TestCase):
                 tw, "_win_idle_seconds", return_value=10.0
             ), mock.patch.object(
                 tw, "_win_check_composer_empty", return_value=(True, "ok")
-            ), mock.patch.object(tw.time, "sleep"):
+            ), mock.patch.object(tw.time, "sleep"), mock.patch.object(
+                tw, "detect_antigravity_send_shortcut", return_value="enter"
+            ):
                 ok, reason = tw.execute_windows_gates(job)
             return ok, reason, send_text, sent_vks
 
@@ -5589,6 +5761,148 @@ class V161HardeningTests(unittest.TestCase):
         self.assertEqual((ok3, reason3), (False, "not_foreground"))
         text3.assert_called_once_with("/compact")
         self.assertEqual(vks3, [(tw.VK_RETURN, False), (tw.VK_RETURN, True)])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows gate runner")
+    def test_windows_execute_gates_modenter_uses_ctrl_enter_submit(self) -> None:
+        def _run(cmd_text: str):
+            events: list = []
+            job = {
+                "expectedTitle": "Chat A",
+                "cfg": {
+                    "requireForeground": True,
+                    "requireTitleMatch": True,
+                    "idleSeconds": 2.5,
+                    "strictDraftCheck": True,
+                    "commandText": cmd_text,
+                    "dryRun": False,
+                },
+            }
+            fake_u32 = mock.MagicMock()
+            fake_u32.GetForegroundWindow.return_value = 4242
+
+            with mock.patch.object(
+                tw,
+                "_win_foreground_info",
+                side_effect=lambda: (4242, "antigravity.exe", "Chat A - Antigravity"),
+            ), mock.patch.object(
+                tw,
+                "_win_send_unicode_text",
+                side_effect=lambda text: events.append(("text", text)),
+            ), mock.patch.object(
+                tw,
+                "_win_send_vk",
+                side_effect=lambda vk, key_up=False: events.append(("vk", vk, key_up)),
+            ), mock.patch.object(tw, "user32", fake_u32), mock.patch.object(
+                tw, "_win_any_modifier_held", return_value=False
+            ), mock.patch.object(
+                tw, "_win_idle_seconds", return_value=10.0
+            ), mock.patch.object(
+                tw, "_win_check_composer_empty", return_value=(True, "ok")
+            ), mock.patch.object(
+                tw.time, "sleep", side_effect=lambda sec: events.append(("sleep", sec))
+            ), mock.patch.object(
+                tw, "detect_antigravity_send_shortcut", return_value="modEnter"
+            ):
+                ok, reason = tw.execute_windows_gates(job)
+            return ok, reason, events
+
+        ctrl_submit = [
+            ("vk", tw.VK_CONTROL, False),
+            ("sleep", 0.02),
+            ("vk", tw.VK_RETURN, False),
+            ("sleep", 0.02),
+            ("vk", tw.VK_RETURN, True),
+            ("sleep", 0.02),
+            ("vk", tw.VK_CONTROL, True),
+        ]
+        chip_accept = [
+            ("vk", tw.VK_RETURN, False),
+            ("sleep", 0.03),
+            ("vk", tw.VK_RETURN, True),
+            ("sleep", 0.25),
+        ]
+
+        ok1, reason1, events1 = _run("/compact ")
+        self.assertEqual((ok1, reason1), (True, "triggered"))
+        self.assertEqual(
+            events1,
+            [("text", "/compact"), ("sleep", 0.35)] + chip_accept + ctrl_submit,
+        )
+
+        ok2, reason2, events2 = _run("/compact 继续")
+        self.assertEqual((ok2, reason2), (True, "triggered"))
+        self.assertEqual(
+            events2,
+            [("text", "/compact"), ("sleep", 0.35)]
+            + chip_accept
+            + [("text", "继续"), ("sleep", 0.16)]
+            + ctrl_submit,
+        )
+
+        ok3, reason3, events3 = _run("hello world")
+        self.assertEqual((ok3, reason3), (True, "triggered"))
+        self.assertEqual(
+            events3,
+            [("text", "hello world"), ("sleep", 0.16)] + ctrl_submit,
+        )
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows gate runner")
+    def test_windows_execute_gates_modenter_abort_never_sends_ctrl_submit(self) -> None:
+        job = {
+            "expectedTitle": "Chat A",
+            "cfg": {
+                "requireForeground": True,
+                "requireTitleMatch": True,
+                "idleSeconds": 2.5,
+                "strictDraftCheck": True,
+                "commandText": "/compact",
+                "dryRun": False,
+            },
+        }
+        ok_fg = (4242, "antigravity.exe", "Chat A - Antigravity")
+        bad_fg = (4242, "antigravity.exe", "Chat B - Antigravity")
+
+        def _run(*, fg_sequence: list, modifier_sequence: list, fg_window_sequence: list):
+            sent_vks: list = []
+            fake_u32 = mock.MagicMock()
+            fake_u32.GetForegroundWindow.side_effect = fg_window_sequence
+            with mock.patch.object(
+                tw, "_win_foreground_info", side_effect=fg_sequence
+            ), mock.patch.object(
+                tw, "_win_send_unicode_text"
+            ), mock.patch.object(
+                tw,
+                "_win_send_vk",
+                side_effect=lambda vk, key_up=False: sent_vks.append((vk, key_up)),
+            ), mock.patch.object(tw, "user32", fake_u32), mock.patch.object(
+                tw, "_win_any_modifier_held", side_effect=modifier_sequence
+            ), mock.patch.object(
+                tw, "_win_idle_seconds", return_value=10.0
+            ), mock.patch.object(
+                tw, "_win_check_composer_empty", return_value=(True, "ok")
+            ), mock.patch.object(tw.time, "sleep"), mock.patch.object(
+                tw, "detect_antigravity_send_shortcut", return_value="modEnter"
+            ):
+                ok, reason = tw.execute_windows_gates(job)
+            return ok, reason, sent_vks
+
+        ok1, reason1, vks1 = _run(
+            fg_sequence=[ok_fg, ok_fg, ok_fg, bad_fg],
+            modifier_sequence=[False, False, False, False],
+            fg_window_sequence=[4242, 4242, 4242],
+        )
+        self.assertEqual((ok1, reason1), (False, "different_tab"))
+        self.assertEqual(vks1, [(tw.VK_RETURN, False), (tw.VK_RETURN, True)])
+        self.assertNotIn((tw.VK_CONTROL, False), vks1)
+
+        ok2, reason2, vks2 = _run(
+            fg_sequence=[ok_fg, ok_fg, ok_fg, ok_fg],
+            modifier_sequence=[False, False, False, True],
+            fg_window_sequence=[4242, 4242, 4242],
+        )
+        self.assertEqual((ok2, reason2), (False, "modifier_held"))
+        self.assertEqual(vks2, [(tw.VK_RETURN, False), (tw.VK_RETURN, True)])
+        self.assertNotIn((tw.VK_CONTROL, False), vks2)
 
     @unittest.skipUnless(sys.platform == "win32", "Windows keyboard helper")
     def test_win_send_vk_uses_map_virtual_key_scan_code_with_fallback(self) -> None:

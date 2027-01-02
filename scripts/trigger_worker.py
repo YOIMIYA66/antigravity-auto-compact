@@ -115,6 +115,71 @@ def classify_mac_clipboard_info(info_output: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Antigravity sendMessageShortcut auto-detection helpers (cross-platform)
+# ---------------------------------------------------------------------------
+
+_APP_STORAGE_MAX_BYTES = 2 * 1024 * 1024
+_MODENTER_ALIASES = frozenset({
+    "modenter",
+    "cmdenter",
+    "ctrlenter",
+    "metaenter",
+    "mod+enter",
+    "cmd+enter",
+    "ctrl+enter",
+})
+
+
+def antigravity_app_storage_path(
+    platform_name: Optional[str] = None,
+    env: Optional[Dict[str, str]] = None,
+    home: Optional[Path] = None,
+) -> Path:
+    """Resolve Antigravity's app_storage.json path for the given platform/environment."""
+    plat = sys.platform if platform_name is None else platform_name
+    environ = os.environ if env is None else env
+    home_dir = Path.home() if home is None else Path(home)
+    if plat == "win32":
+        appdata = environ.get("APPDATA")
+        base = Path(appdata) if appdata else home_dir / "AppData" / "Roaming"
+    elif plat == "darwin":
+        base = home_dir / "Library" / "Application Support"
+    else:
+        xdg_config = environ.get("XDG_CONFIG_HOME")
+        base = Path(xdg_config) if xdg_config else home_dir / ".config"
+    return base / "Antigravity" / "app_storage.json"
+
+
+def normalize_send_shortcut(value: Any) -> str:
+    """Normalize Antigravity's sendMessageShortcut value to 'modEnter' or 'enter'."""
+    if not isinstance(value, str):
+        return "enter"
+    cleaned = value.strip()
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ("'", '"'):
+        cleaned = cleaned[1:-1].strip()
+    if cleaned.lower() in _MODENTER_ALIASES:
+        return "modEnter"
+    return "enter"
+
+
+def detect_antigravity_send_shortcut(storage_path: Optional[Path] = None) -> str:
+    """Read Antigravity's app_storage.json and return 'modEnter' or 'enter' (fail-safe)."""
+    path = storage_path if storage_path is not None else antigravity_app_storage_path()
+    try:
+        p = Path(path)
+        if not p.is_file():
+            return "enter"
+        if p.stat().st_size > _APP_STORAGE_MAX_BYTES:
+            return "enter"
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return "enter"
+    if not isinstance(data, dict):
+        return "enter"
+    return normalize_send_shortcut(data.get("sendMessageShortcut"))
+
+
+# ---------------------------------------------------------------------------
 # Atomic per-conversation single-worker lockfile
 # ---------------------------------------------------------------------------
 
@@ -433,6 +498,14 @@ if sys.platform == "win32":
         time.sleep(0.02)
         _win_send_vk(mod_vk, True)
 
+    def _win_send_submit(send_shortcut: str) -> None:
+        if normalize_send_shortcut(send_shortcut) == "modEnter":
+            _win_send_combo(VK_CONTROL, VK_RETURN)
+            return
+        _win_send_vk(VK_RETURN, False)
+        time.sleep(0.03)
+        _win_send_vk(VK_RETURN, True)
+
     def _win_send_unicode_text(text: str) -> None:
         """Send exact Unicode characters via KEYEVENTF_UNICODE (immune to Chinese/CJK IMEs)."""
         import struct
@@ -618,6 +691,7 @@ if sys.platform == "win32":
         if pre_reason:
             return False, pre_reason
 
+        send_shortcut = detect_antigravity_send_shortcut()
         cmd_text = str(cfg.get("commandText", "/compact"))
         slash_cmd, trailing_args = split_slash_command(cmd_text)
 
@@ -646,10 +720,8 @@ if sys.platform == "win32":
             if reason:
                 return False, reason
 
-            # VK_RETURN #2 submits the composer.
-            _win_send_vk(VK_RETURN, False)
-            time.sleep(0.03)
-            _win_send_vk(VK_RETURN, True)
+            # Submit the composer (Ctrl+Enter when sendMessageShortcut == modEnter).
+            _win_send_submit(send_shortcut)
             return True, "triggered"
 
         _win_send_unicode_text(cmd_text)
@@ -657,9 +729,7 @@ if sys.platform == "win32":
         reason = _win_recheck_gates()
         if reason:
             return False, reason
-        _win_send_vk(VK_RETURN, False)
-        time.sleep(0.03)
-        _win_send_vk(VK_RETURN, True)
+        _win_send_submit(send_shortcut)
         return True, "triggered"
 
     def _win_enum_antigravity_windows(include_minimized: bool = False) -> List[Tuple[int, str]]:
@@ -909,7 +979,18 @@ end tell
         _mac_pbcopy(saved_text if kind == "text" else "")
 
 
-def _mac_inject_command_text(cmd_text: str, *, focus_composer: bool) -> Tuple[bool, str]:
+def _mac_submit_key_expr(send_shortcut: str) -> str:
+    if normalize_send_shortcut(send_shortcut) == "modEnter":
+        return "key code 36 using command down"
+    return "key code 36"
+
+
+def _mac_inject_command_text(
+    cmd_text: str,
+    *,
+    focus_composer: bool,
+    send_shortcut: Optional[str] = None,
+) -> Tuple[bool, str]:
     """Inject commandText via pbcopy + Cmd+V while preserving the user's clipboard."""
     rc_info, info_out = _mac_run_osascript("clipboard info")
     if rc_info != 0:
@@ -923,6 +1004,13 @@ def _mac_inject_command_text(cmd_text: str, *, focus_composer: bool) -> Tuple[bo
         rc_paste, saved_text = _mac_pbpaste()
         if rc_paste != 0:
             return False, "user_active"
+
+    shortcut = (
+        detect_antigravity_send_shortcut()
+        if send_shortcut is None
+        else normalize_send_shortcut(send_shortcut)
+    )
+    submit_expr = _mac_submit_key_expr(shortcut)
 
     slash_cmd, trailing_args = split_slash_command(str(cmd_text))
     try:
@@ -956,7 +1044,7 @@ def _mac_inject_command_text(cmd_text: str, *, focus_composer: bool) -> Tuple[bo
                 if rc2 != 0:
                     return False, "not_foreground"
 
-            rc3, _ = _mac_run_osascript('tell application "System Events" to key code 36')
+            rc3, _ = _mac_run_osascript(f'tell application "System Events" to {submit_expr}')
             return (True, "triggered") if rc3 == 0 else (False, "not_foreground")
 
         if not _mac_pbcopy(str(cmd_text)):
@@ -967,7 +1055,7 @@ def _mac_inject_command_text(cmd_text: str, *, focus_composer: bool) -> Tuple[bo
             lines.append("  delay 0.16")
         lines.append('  keystroke "v" using command down')
         lines.append("  delay 0.16")
-        lines.append("  key code 36")
+        lines.append(f"  {submit_expr}")
         lines.append("end tell")
         rc3, _ = _mac_run_osascript("\n".join(lines))
         return (True, "triggered") if rc3 == 0 else (False, "not_foreground")
